@@ -1,6 +1,6 @@
 /**
  * @file compile_lazy.cpp
- * @brief Lazy values in Vicon (ext.lazy): `delay e`, `!x` over a list, and
+ * @brief Lazy values in Vicon (ext.lazy): `delay e`, `!x`, and
  *        evaluating a value where something looks at it.
  *
  * Every Vicon value sits in a cell as that cell's own content, copied from
@@ -484,6 +484,71 @@ std::expected<void, CompileFailure> Compiler::finishDelays() {
   return {};
 }
 
+CellRef Compiler::emitCharacters(const CellRef value) {
+  auto &arena         = core_.arena();
+  const CellRef text  = arena.makeCell();
+  const CellRef is    = arena.makeCell();
+  const CellRef size  = arena.makeCell();
+  const CellRef at    = arena.makeCell();
+  const CellRef to    = arena.makeCell();
+  const CellRef byte  = arena.makeCell();
+  const CellRef wide  = arena.makeCell();
+  const CellRef there = arena.makeCell();
+  const CellRef item  = arena.makeCell();
+  std::vector<CellRef> chain;
+  const auto op = [&](const OpcodeKind kind, const std::string_view name,
+                      const std::initializer_list<CellRef> inputs,
+                      const std::initializer_list<CellRef> outputs) {
+    const CellRef made = mintOp(kind, name);
+    for (const CellRef input : inputs) core_.bindInput(made, input);
+    for (const CellRef output : outputs) core_.bindOutput(made, output);
+    if (!chain.empty()) spin(chain.back(), made);
+    chain.push_back(made);
+    return made;
+  };
+  const CellRef one = plumbing().one;
+  // Only a text is its own text.
+  op(OpcodeKind::ScalarToText, "VICON_BANG_TEXT", {value}, {text});
+  op(OpcodeKind::Eq, "VICON_BANG_IS_TEXT", {text, value}, {is});
+  op(OpcodeKind::Assert, "VICON_BANG_CHECK",
+     {is, arena.makeCell("!x generates the characters of a text, the elements "
+                         "of a list or the fields of a term; this is none of "
+                         "them")},
+     {});
+  op(OpcodeKind::StrLen, "VICON_BANG_SIZE", {text}, {size});
+  op(OpcodeKind::Add, "VICON_BANG_START", {one, plumbing().zero}, {at});
+  const CellRef head =
+      op(OpcodeKind::Lte, "VICON_BANG_AT", {at, size}, {there});
+  const CellRef end  = mintOp(OpcodeKind::Not, "VICON_BANG_OVER");
+  const CellRef over = arena.makeCell();
+  const CellRef done = mintOp(OpcodeKind::Fail, "VICON_BANG_TEXT_DONE");
+  core_.bindInput(end, there);
+  core_.bindOutput(end, over);
+  spin(head, end);
+  chain.push_back(end);
+  op(OpcodeKind::Branch, "VICON_BANG_STOP", {over, opref(done)}, {});
+  // A character is as many bytes as its first one says (UTF-8).
+  op(OpcodeKind::ByteAt, "VICON_BANG_BYTE", {text, at}, {byte});
+  op(OpcodeKind::Add, "VICON_BANG_TO", {at, plumbing().zero}, {to});
+  for (const std::int64_t lead : {0xC0, 0xE0, 0xF0}) {
+    op(OpcodeKind::Gte, "VICON_BANG_WIDE", {byte, mintScalar(lead)}, {wide});
+    op(OpcodeKind::Add, "VICON_BANG_TO", {to, wide}, {to});
+  }
+  op(OpcodeKind::Min, "VICON_BANG_TO", {to, size}, {to});
+  const CellRef step  = mintOp(OpcodeKind::Add, "VICON_BANG_STEP");
+  const CellRef again = mintOp(OpcodeKind::Jump, "VICON_BANG_AGAIN");
+  core_.bindInput(step, to);
+  core_.bindInput(step, one);
+  core_.bindOutput(step, at);
+  core_.bindInput(again, opref(head));
+  spin(step, again);
+  op(OpcodeKind::Choice, "VICON_BANG_CHOICE", {opref(guardedAlt(step))}, {});
+  const CellRef slice =
+      op(OpcodeKind::StrSlice, "VICON_BANG_ITEM", {text, at, to}, {item});
+  spin(slice, emitDeliver(item));
+  return chain.front();
+}
+
 std::expected<CellRef, CompileFailure> Compiler::emitElements(const EUnary &e) {
   auto &arena          = core_.arena();
   const CellRef in     = arena.makeCell();
@@ -518,26 +583,25 @@ std::expected<CellRef, CompileFailure> Compiler::emitElements(const EUnary &e) {
       op(OpcodeKind::SameCell, "VICON_BANG_SOME", {field, field}, {there});
   // The empty list has no elements; a scalar is no list at all. The runtime's
   // structural nil predicate distinguishes it from a user string "[]".
-  const CellRef end = op(OpcodeKind::Nop, "#IS_EMPTY_LIST", {term}, {isList});
-  const CellRef known =
-      op(OpcodeKind::Assert, "VICON_BANG_LIST",
-         {isList, arena.makeCell("!x generates the elements of a list or the "
-                                 "fields of a term; this is neither")},
-         {});
+  const CellRef end  = op(OpcodeKind::Nop, "#IS_EMPTY_LIST", {term}, {isList});
   const CellRef none = op(OpcodeKind::Fail, "VICON_BANG_NONE", {}, {});
+  const CellRef known =
+      op(OpcodeKind::Branch, "VICON_BANG_LIST", {isList, opref(none)}, {});
+  const CellRef text = emitCharacters(term);
   // One element, evaluated to its outermost layer; the next is the choice
   // point's, and only it looks at the rest of the list.
   const CellRef resume = op(OpcodeKind::Eq, "VICON_BANG_KIND",
                             {term, arena.makeCell(".")}, {isList});
   const CellRef next =
       op(OpcodeKind::Link, "VICON_BANG_NEXT", {field, step, one}, {field});
-  const CellRef take = op(OpcodeKind::Choice, "VICON_BANG_CHOICE",
-                          {opref(guardedAlt(resume))}, {});
+  const CellRef take =
+      op(OpcodeKind::Choice, "VICON_BANG_CHOICE", {opref(guardedAlt(resume))}, {});
   const CellRef look = op(OpcodeKind::Force, "VICON_BANG_ITEM",
                           {field, mintScalar(kHeld)}, {item});
   const CellRef enter =
       op(OpcodeKind::Branch, "VICON_BANG_ENTER", {there, opref(take)}, {});
-  then({open, first, some, enter, end, known, none, take, look});
+  then({open, first, some, enter, end, known, text});
+  then({take, look});
   spin(look, emitDeliver(item));
 
   // A list goes on with its tail, another term with its next field.

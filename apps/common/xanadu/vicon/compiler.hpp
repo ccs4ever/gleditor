@@ -318,7 +318,11 @@ private:
   /// `delay e`.
   std::expected<zigzag::CellRef, CompileFailure> emitDelay(const Expr &e,
                                                            SourceLocation loc);
-  /// `!x`: the elements of a list, or the fields of another term.
+  /// The characters of the text @p value holds, one at a time; stops at any
+  /// other value.
+  zigzag::CellRef emitCharacters(zigzag::CellRef value);
+  /// `!x`: the characters of a text, the elements of a list, or the fields of
+  /// another term.
   std::expected<zigzag::CellRef, CompileFailure> emitElements(const EUnary &e);
   /// Inside a delayed expression, the cell its name @p name is held in.
   [[nodiscard]] std::optional<zigzag::CellRef>
