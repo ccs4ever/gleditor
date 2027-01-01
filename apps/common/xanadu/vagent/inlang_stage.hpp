@@ -27,6 +27,11 @@ struct InlangStage {
   std::size_t maxCycles;
 };
 
+/// The source of the stage whose file is @p file, "checker", which the build put
+/// into the program.
+[[nodiscard]] std::expected<std::string_view, std::string>
+stageSource(std::string_view file);
+
 /// Runs @p stage over @p args and gives the cell it answers, or why it gave
 /// none. The module is compiled on the first call and kept, off the ranks that
 /// promote() walks, for the next.

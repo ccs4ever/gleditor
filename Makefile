@@ -1075,6 +1075,13 @@ $(ALL_OBJS): $(FLAGSTAMP)
 $(OBJDIR)/apps/gleditor/main.o $(OBJDIR)/apps/gleditor/main.dep: $(OBJDIR)/src/config.h
 $(OBJDIR)/apps/xuzz/main.o $(OBJDIR)/apps/xuzz/main.dep: $(OBJDIR)/src/config.h
 
+# The compiler stages written in VAgent go into every program that compiles
+# VAgent, so that one works from any folder.
+VAGENT_STAGES := $(sort $(wildcard apps/common/xanadu/vagent/stdlib/*.vagent))
+$(OBJDIR)/src/vagent_stages.inc: tools/vagent-stages.sh $(VAGENT_STAGES) | $(ALL_OBJ_DIRS)
+	@tools/vagent-stages.sh $@ $(VAGENT_STAGES)
+$(addprefix $(OBJDIR)/apps/common/xanadu/vagent/inlang_stage,.o .j .dep): $(OBJDIR)/src/vagent_stages.inc
+
 # The SPIR-V the Vulkan backend loads is produced from the same portable shader
 # bodies the GL backends compile at runtime, and through the same preamble
 # generator, so the two forms cannot drift apart.

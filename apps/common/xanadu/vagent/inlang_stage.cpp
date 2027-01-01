@@ -1,13 +1,11 @@
 #include "common/xanadu/vagent/inlang_stage.hpp"
 
-#include <filesystem>
+#include <algorithm>
 #include <format>
-#include <fstream>
-#include <map>
 #include <optional>
 #include <ranges>
-#include <sstream>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 
 #include "common/xanadu/vagent/decls.hpp"
@@ -31,22 +29,13 @@ using zigzag::vortex::VortexCore;
 using zigzag::vortex::VortexStdLib;
 using zigzag::vortex::VortexVM;
 
-std::expected<std::string, std::string>
-loadStageSource(const std::string_view file) {
-  static std::map<std::string, std::string, std::less<>> cached;
-  if (const auto found = cached.find(file); found != cached.end())
-    return found->second;
-  const std::string name =
-      std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", file);
-  for (const char *const up : {"", "../", "../../"}) {
-    std::ifstream input(up + name);
-    if (!input.is_open()) continue;
-    std::ostringstream text;
-    text << input.rdbuf();
-    return cached.emplace(file, text.str()).first->second;
-  }
-  return std::unexpected(std::format("unable to locate {}", name));
-}
+/// The stages' sources, as the build found them in stdlib/.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Woverlength-strings"
+constexpr std::pair<std::string_view, std::string_view> kSources[]{
+#include "vagent_stages.inc"
+};
+#pragma GCC diagnostic pop
 
 /// The module's declaration table. lowerProgram leaves a module's table as a
 /// free cell named by its path; ensureStage parks it on core.home()'s
@@ -238,7 +227,7 @@ std::expected<CellRef, std::string> ensureStage(ArenaManifold &arena,
     // not know, gives way to the one compiled now.
     unlinkRank(arena, *table, lineage);
   }
-  const auto source = loadStageSource(stage.file);
+  const auto source = stageSource(stage.file);
   if (!source) return std::unexpected(source.error());
   auto artifacts = compileArtifacts(*source);
   if (!artifacts)
@@ -272,6 +261,15 @@ std::expected<CellRef, std::string> ensureStage(ArenaManifold &arena,
 }
 
 } // namespace
+
+std::expected<std::string_view, std::string>
+stageSource(const std::string_view file) {
+  const auto found = std::ranges::find(
+      kSources, file, &std::pair<std::string_view, std::string_view>::first);
+  if (found == std::ranges::end(kSources))
+    return std::unexpected(std::format("there is no stage {}.vagent", file));
+  return found->second;
+}
 
 std::expected<CellRef, std::string>
 runInlangStage(ArenaManifold &arena, VortexCore &core, VortexVM &vm,
