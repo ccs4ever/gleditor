@@ -650,7 +650,7 @@ enum class PredicateOrigin : std::uint8_t { Program, Library };
 
 /// Whose clauses answer @p key: the program's, or the library's when the
 /// program has none of its name and arity (the other way round when
-/// @p fromLibrary). Nullopt when neither has a predicate of that name.
+/// @p fromLibrary). Nullopt when neither has one of that name and arity.
 [[nodiscard]] std::optional<PredicateOrigin>
 predicateOrigin(const CompileContext &ctx, const PredicateKey &key,
                 bool fromLibrary);
@@ -698,11 +698,10 @@ compileFrame(CompileContext &ctx, const PredicateKey &key,
 void emitFrameReturn(CompileContext &ctx, const FrameScope &scope,
                      Chain &chain);
 
-/// What the dispatch does with a functor nobody owns (no candidate predicate
-/// matched by name, no builtin, no relation). The old solver failed silently
-/// here: no candidate, so the goal simply had no solutions and raised nothing.
-/// P1 emits a branch to scope.failOp and raises no error. Until then it
-/// refuses naming the predicate.
+/// What the dispatch does with a name and arity nobody owns (no clauses, no
+/// builtin, no import, no relation): an existence error when the goal runs, as
+/// in ISO and as call/N has it. One the system knows but does not lower, or a
+/// relation at an arity it lacks, is refused before anything runs.
 void emitUnknownPredicate(CompileContext &ctx, FrameScope &scope, Chain &chain,
                           const PredicateKey &key);
 
@@ -731,7 +730,7 @@ makeCompileContext(VortexCore &core, VortexVM &vm, VortexStdLib &stdlib,
 /// Emits @p goal by the lookup order user predicates (P1), control and
 /// arithmetic builtins (P2), extensional relations (P3, P4). An unowned
 /// functor/arity goes to emitUnknownPredicate (P1), which names it in its
-/// refusal until P1 decides otherwise.
+/// error.
 void emitGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
               CellRef goal);
 

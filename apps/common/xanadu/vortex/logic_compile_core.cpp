@@ -45,12 +45,11 @@ namespace {
 constexpr std::string_view kQueryName = "<query>";
 
 // Standard (ISO and widely shipped) Prolog builtins that this compiler does
-// not lower. A program that calls one must be told so by name: failing like an
-// unknown user predicate turns `atom(a).` into a quiet `false.`, which reads as
-// a wrong answer. Names a user defines themselves never get here (user clauses
-// are tried first), and a name that is in no table keeps the recorded ruling:
-// an unknown predicate fails without an error. Delete a row when a card lowers
-// it; the dispatch then reaches that card's emitter first.
+// not lower. A program that calls one is refused by name before it runs, which
+// tells it more than the existence error of a name that is in no table. Names a
+// user defines themselves never get here (user clauses are tried first). Delete
+// a row when a card lowers it; the dispatch then reaches that card's emitter
+// first.
 // The widest relation (vortex_param/5) plus headroom for a
 // provider a later card adds; only bounds the wrong-arity lookup below.
 constexpr std::size_t kMaxRelationArity = 8;
@@ -604,18 +603,6 @@ std::optional<PredicateOrigin> predicateOrigin(const CompileContext &ctx,
       !clausesOf(ctx, ctx.libraryPredicates, key, true).empty();
   if (program && !(fromLibrary && library)) return PredicateOrigin::Program;
   if (library) return PredicateOrigin::Library;
-  // A predicate of that name with clauses of another arity is no unknown
-  // name: the goal simply has no solutions.
-  auto &arena      = arenaOf(ctx);
-  const auto named = [&](const CellRef pred) {
-    return arena.contains(pred) && arena.textOf(pred) == key.name &&
-           arena.linked(pred, ctx.core.dims().clause, DimVector::POS)
-               .has_value();
-  };
-  if (std::ranges::any_of(ctx.candidatePredicates, named))
-    return PredicateOrigin::Program;
-  if (std::ranges::any_of(ctx.libraryPredicates, named))
-    return PredicateOrigin::Library;
   return std::nullopt;
 }
 
@@ -628,17 +615,20 @@ void emitUnknownPredicate(CompileContext &ctx, FrameScope &scope, Chain &chain,
   if (isOwnedGoal(key))
     refuseUnlowered("P1", key.display() + " is not lowered to the VM");
   // A relation called at an arity it lacks is a mistake about a builtin the
-  // system does own, so it is named instead of failing like an unknown user
-  // predicate (which keeps the recorded fail-quietly ruling).
+  // system does own, so it is refused before anything runs.
   for (std::size_t arity = 0; arity <= kMaxRelationArity; ++arity) {
     if (arity != key.arity &&
         ctx.relations.find(PredicateKey{key.name, arity}) != nullptr)
       refuseUnlowered("P1", key.display() + " is not a relation; " + key.name +
                                 "/" + std::to_string(arity) + " is");
   }
-  GLEDITOR_LOG_DEBUG("vortex.logic",
-                     "unknown predicate {} fails without an error",
-                     key.display());
+  // ISO's existence error, raised when the goal runs: a clause that is never
+  // reached may name what is not there.
+  const std::array<CellRef, 2> inputs{
+      emitConstant(ctx, chain, false),
+      emitConstant(ctx, chain,
+                   "existence error: there is no predicate " + key.display())};
+  appendOp(ctx, chain, OpcodeKind::Assert, inputs);
   emitJumpToOp(ctx, chain, scope.failOp);
 }
 

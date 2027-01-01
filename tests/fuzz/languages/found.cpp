@@ -176,10 +176,11 @@ std::span<const FoundFault> vprologFound() {
       FoundFault{"a call of an unknown predicate fails in silence",
                  "A misspelt name gives `false`; through call/1 the same is an "
                  "existence error.",
-                 "?- undefined_thing(1).\n", fails("existence error")},
+                 "?- undefined_thing(1).\n", fails("existence error"), false},
       FoundFault{"an unknown predicate in a rule fails in silence",
                  "As above, where it is harder to see.",
-                 "p :- undefined_thing.\n?- p.\n", fails("existence error")},
+                 "p :- undefined_thing.\n?- p.\n", fails("existence error"),
+                 false},
       FoundFault{"= is read as associative",
                  "`=` is xfx, so this is a syntax error; it is read as an "
                  "equation of an equation and gives false.",

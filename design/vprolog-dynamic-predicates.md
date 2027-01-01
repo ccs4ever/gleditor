@@ -64,7 +64,7 @@ Each finding is a fact the design depends on.
 | F1  | Vprolog has no `assert`, `retract`, or `dynamic`. A directive but `import` and `signature` is refused.    `dynamic foo/1.` does not parse, because `dynamic` is an atom with no prefix-operator entry, though `dynamic(foo/1)` does.                                                                                                                                                                                                                          | `X/vprolog/compiler.cpp:131-134`; `X/vprolog/parser.cpp:102-115` (prefix operators are token kinds only), `:266-284`                                                      |
 | F2  | The REPL fakes `assert(` as a command line: it parses the clause, compiles it into the arena between queries, and appends it to a source list. It cannot run inside a query.                                                                                                                                                                                                                                                                                  | `apps/vprolog/main.cpp:360-374`, help text `:46`                                                                                                                          |
 | F3  | A query reads a predicate's `d.clause` rank once, when it lowers. The running code never re-reads a rank, so a lowered call is a snapshot.                                                                                                                                                                                                                                                                                                                    | `V/logic_compile_core.cpp:270-292` (`clausesOf`), `:732` (its only caller)                                                                                                |
-| F4  | `assert`, `asserta`, `assertz`, `retract`, `retractall`, and `abolish` are in the table of standard goals that the lowering refuses by name (`P1 ... is not lowered to the VM`). A goal that no table owns fails quietly: the recorded ruling is that an unknown predicate is a quiet failure.                                                                                                                                                                | `V/logic_compile_core.cpp:62-110` (rows at `:84-86`), `:611-628`                                                                                                          |
+| F4  | `assert`, `asserta`, `assertz`, `retract`, `retractall`, and `abolish` are in the table of standard goals that the lowering refuses by name (`P1 ... is not lowered to the VM`). A goal that no table owns is an existence error when it runs.                                                                                                                                                                                                                | `V/logic_compile_core.cpp:62-110` (rows at `:84-86`), `:611-628`                                                                                                          |
 | F5  | The goal dispatch tries user clauses, then control builtins, then `ctx.relations`, then the refusal. `RelationRegistry::add` and `CompileContext::relations` are public.                                                                                                                                                                                                                                                                                      | `V/logic_dispatch.cpp:40-58`; `V/logic_compile.hpp:168-208`                                                                                                               |
 | F6  | `RelationNext` is the VM's seam to state outside the arena. A relation answers one tuple at or after a position under a limit fixed by the first call. The emitted loop is `RelationNext; fail unless found; update position and limit; Choice retry; unify each argument with its answer`. The VM function for a relation name is set with the public `VortexVM::setRelationProvider`, and the registry's own installer knows only a fixed list of 16 names. | `V/logic_relations.cpp:1014-1086` (emitter), `:39-56` (name list), `:1093-1131` (`installRelationProvider`); `V/vortex_vm.hpp:811`; `V/vortex_vm.cpp:1318-1326,1328-1470` |
 | F7  | A provider is documented as a read-only accessor that may mint arena cells "only for its answers" and must not re-enter the VM. The documented contract does not forbid a host-side effect; it does not promise one is undone if the step then fails.                                                                                                                                                                                                         | `V/logic_compile.hpp:154-156`; `V/vortex_vm.hpp:90-96`; `V/opcode_kind.hpp:157-160`                                                                                       |
@@ -86,9 +86,9 @@ since its operator table is keyed by token kind (F1). `compileClause` routes a d
 handler. It joins `import/2` and `signature/1`; every other directive is refused by name, as today,
 because one that is skipped looks as if it had run. `dynamic/1` as a goal in a clause body or a
 query is refused at compile time with `dynamic/1 is a directive: write :- dynamic ...`, because an
-unknown goal would fail quietly (F4). The REPL sends a line that starts with `:-` to the directive
-handler and does not run it as a query (today it runs the goal, and `dynamic(foo/1)` would answer
-`false`).
+existence error (F4) would not say what to write. The REPL sends a line that starts with `:-` to the
+directive handler and does not run it as a query (today it runs the goal, and `dynamic(foo/1)` would
+answer `false`).
 
 A declaration is refused by name when the key is a control builtin (`isControlBuiltin`,
 `V/logic_compile_builtins.cpp:370`), shares its name with a relation of the context at any arity
@@ -132,7 +132,7 @@ declaration; "undefined" means neither.
 
 | Goal           | Declared dynamic | Static                                 | Undefined and undeclared                | Control builtin or relation |
 | -------------- | ---------------- | -------------------------------------- | --------------------------------------- | --------------------------- |
-| a call         | store            | compiled clauses                       | fails quietly (recorded ruling, F4)     | the builtin                 |
+| a call         | store            | compiled clauses                       | `existence error` (F4)                  | the builtin                 |
 | `assertz` etc. | adds             | `permission error: modify static` (D3) | refused: `not declared dynamic` (D1)    | `permission error`          |
 | `retract`      | erases           | `permission error: modify static` (D3) | fails (no clause, as ISO)               | `permission error`          |
 | `retractall`   | erases           | `permission error: modify static` (D3) | succeeds, creates nothing (ISO creates) | `permission error`          |
@@ -234,7 +234,7 @@ a runtime that has not enabled it (ext §3.2). OAF-40 enables the id; OAF-39 rev
 
 A Vprolog module also requires the extension when its source holds an update goal, declared
 predicate or not: `assertz(T)` with a variable `T` compiles to `'$assertz'`, which a lowering with
-no database would turn into a quiet failure (an unknown goal fails quietly, F4). So `instantiate`
+no database would turn into an existence error about a name no one wrote (F4). So `instantiate`
 gives **every module that requires `ext.logic-update` a database**, and the provider then refuses an
 undeclared target by name (D1). A runtime without the extension refuses the module by name. The
 composition root enables the id (ext §3.5): a Vprolog helper beside `Compiler::moduleOf` does it for
@@ -331,11 +331,10 @@ freed (a stale function left on a long-lived VM) fails by name and does not touc
   (§6, `PR-32`). A host that wants an all-or-nothing call instantiates anew.
 - **The write scan** (F9) watches arena writes to published cells. The database is not an arena
   write, so a run that asserts does not trip it. The seed cells are only read, at `instantiate`.
-- **`abolish/1` is not implemented.** ISO's `abolish` removes the clauses and the predicate. In this
-  system an unknown predicate fails quietly (F4), so an empty dynamic predicate and an abolished one
-  answer every call alike, and `retractall(p(_, ...))` does the removal. There is no
-  `current_predicate/1` to tell them apart. The row stays in the refused table with its message. No
-  consumer needs it, and a rarely used goal with an observable difference of zero is not justified.
+- **`abolish/1` is not implemented.** ISO's `abolish` removes the clauses and the predicate. A call
+  of an abolished one would be an existence error (F4) where an empty dynamic one fails, and
+  `retractall(p(_, ...))` does the removal. The row stays in the refused table with its message. No
+  consumer needs it.
 - **`clause/2`** is the same scan without the erase, and it is out of scope: no one asked, and a
   `$clause` relation costs one line when someone does.
 
@@ -422,10 +421,9 @@ and replay, are handled as follows:
   with a dynamic predicate would lose its candidate (§3.2) and answer from nothing, a silent wrong
   answer. The route must refuse: after `compileProgram` it throws if `compiler.hasDynamic()` or
   `compiler.hasUpdateGoals()` (the compiler records that its rewrite emitted a `$` goal, which this
-  route would lower as an unknown goal and fail quietly), with the message
-  `dynamic predicates are not available to remote programs`. This is a caller edit and not a
-  register entry. A remote program is untrusted and its determinism is the mesh's, so v1 does not
-  give it a database.
+  route would lower as an unknown goal), with the message `dynamic predicates are not available to
+  remote programs`. This is a caller edit and not a register entry. A remote program is untrusted
+  and its determinism is the mesh's, so v1 does not give it a database.
 - **A replay** of a module needs the seed's `ModuleId` and the sequence of calls. It needs nothing
   else (`ext.trace` is unfunded and adds no requirement here).
 
@@ -449,10 +447,10 @@ and replay, are handled as follows:
 ## 4. ISO conformance
 
 What Vprolog already targets, from the code: ISO arithmetic with named errors and no error terms
-(F13), ISO-shaped cut, `\+`, no occurs check (`design/vlog-logic-extension.md:309`), and a quiet
-failure for an unknown predicate where ISO raises `existence_error`. The new goals follow ISO
-13211-1 §7.5.4 (the logical update view) and §8.9 (`asserta/1`, `assertz/1`, `retract/1`,
-`abolish/1`; `retractall/1` is from Cor. 2) with these deviations, each stated once.
+(F13), ISO-shaped cut, `\+`, no occurs check (`design/vlog-logic-extension.md:309`), and an
+existence error for an unknown predicate. The new goals follow ISO 13211-1 §7.5.4 (the logical
+update view) and §8.9 (`asserta/1`, `assertz/1`, `retract/1`, `abolish/1`; `retractall/1` is from
+Cor. 2) with these deviations, each stated once.
 
 | ID  | Deviation                                                                                    | Reason                                                                                                                                                             |
 | --- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -460,7 +458,7 @@ failure for an unknown predicate where ISO raises `existence_error`. The new goa
 | D2  | A clause with a body other than `true` is refused. ISO accepts any callable body.            | Running a body needs `call/N`, not lowered (F13). A follow-up card, not in the dependency of this one (E-Q17).                                                     |
 | D3  | Errors are named aborts of the query, not catchable error terms.                             | `catch/3` and `throw/1` are not lowered (F13). The messages carry ISO's error class names (`permission error`, ...).                                               |
 | D4  | Interim only: writes go through relations (§3.4).                                            | Deleted by OAF-39.                                                                                                                                                 |
-| D5  | `abolish/1`, `clause/2`, and `dynamic/1` as a run-time goal are absent.                      | §3.5. `abolish/1` stays refused by name. `clause/2` stays an unknown goal, a quiet failure as today (F4). `dynamic/1` as a goal is refused at compile time (§3.1). |
+| D5  | `abolish/1`, `clause/2`, and `dynamic/1` as a run-time goal are absent.                      | §3.5. `abolish/1` stays refused by name. `clause/2` stays an unknown goal, an existence error (F4). `dynamic/1` as a goal is refused at compile time (§3.1).        |
 
 What conforms, each pinned by a test: the logical update view for calls and for `retract`; `assertz`
 at the end and `asserta` at the front; `retract` nondeterministic on backtracking, and erasing a
@@ -562,9 +560,9 @@ that, OAF-39 is a cleanup, and the owner may defer it again at no loss of functi
    id.
 1. **The id moves to `ext.logic-update.2`** (ext §3.3: an incompatible revision is a new id). A
    module built under OAF-40 contains `$assertz` goal terms; a runtime with only OAF-39 would
-   otherwise lower them as unknown goals and fail quietly. Requiring the old id refuses by name
-   instead, and the module is rebuilt. OAF-39 also keeps the four `$` names in the refused-goal
-   table for the same reason.
+   otherwise lower them as unknown goals. Requiring the old id refuses by name instead, and the
+   module is rebuilt. OAF-39 also keeps the four `$` names in the refused-goal table for the same
+   reason.
 
 **The update sink and E-Q13.** E-Q13 asks whether `ext.host-services` should be designed before
 OAF-39 so the contract executor, the link resolver, and the update sink share one seam. The recorded

@@ -39,6 +39,7 @@ constexpr std::string_view kPrint          = "print";
 constexpr std::string_view kWriteLine      = "writeln";
 constexpr std::string_view kNewLine        = "nl";
 constexpr std::string_view kFail           = "fail";
+constexpr std::string_view kFalse          = "false";
 constexpr std::string_view kLess           = "<";
 constexpr std::string_view kGreater        = ">";
 constexpr std::string_view kLessEqual      = "=<";
@@ -449,7 +450,8 @@ static bool isNegation(std::string_view name) {
 bool isControlBuiltin(const PredicateKey &key) {
   if (isPrinting(key)) return true;
   if (key.arity == kNoArguments)
-    return key.name == kTrue || key.name == kFail || key.name == kCut;
+    return key.name == kTrue || key.name == kFail || key.name == kFalse ||
+           key.name == kCut;
   if (key.arity == kUnary)
     return isNegation(key.name) || key.name == kNumberTest ||
            key.name == kInternalVarTest || key.name == kRaise ||
@@ -464,7 +466,7 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
                         const PredicateKey &key, CellRef goal) {
   if (!isControlBuiltin(key)) refuseUnlowered("P2", "builtin " + key.display());
   if (key.name == kTrue) return;
-  if (key.name == kFail) {
+  if (key.name == kFail || key.name == kFalse) {
     emitFailNow(ctx, scope, chain);
     return;
   }

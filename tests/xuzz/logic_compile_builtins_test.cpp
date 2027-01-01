@@ -67,6 +67,7 @@ TEST(LogicCompileBuiltinsTest, TrueSucceedsAndFailFails) {
   p.consult("ok :- true.\nno :- fail.\nyes(1).\n");
   EXPECT_TRUE(p.holds("true."));
   EXPECT_FALSE(p.holds("fail."));
+  EXPECT_FALSE(p.holds("false."));
   EXPECT_TRUE(p.holds("ok."));
   EXPECT_FALSE(p.holds("no."));
   EXPECT_EQ(p.all("yes(X), true.", "X"), (Strings{"1"}));

@@ -271,6 +271,33 @@ TEST(VprologLibraryTest, AnImportComesBeforeTheLibrary) {
   expectAll(p, {{"reverse(7, X)", {"7"}}, {"range(3, X)", {"1", "2", "3"}}});
 }
 
+TEST(VprologLibraryTest, APredicateThatIsNotThereIsAnExistenceError) {
+  Prolog p("p :- undefined_thing.\nq(1).\nq(2) :- nosuch(a, b).\n"
+           "never :- fail, nosuch.\nchosen(X) :- ( X = 1 ; nosuch ).\n"
+           "one(1).\n");
+  for (const auto &[goal, name] : {
+           std::pair{"undefined_thing(1)", "undefined_thing/1"},
+           std::pair{"p", "undefined_thing/0"},
+           std::pair{"q(2)", "nosuch/2"},
+           std::pair{"\\+ nosuch", "nosuch/0"},
+           std::pair{"findall(Y, nosuch(Y), _)", "nosuch/1"},
+           // The arity is part of what a predicate is called by.
+           std::pair{"one(1, 2)", "one/2"},
+           std::pair{"reverse([])", "reverse/1"},
+       }) {
+    const auto found = p.x(goal);
+    ASSERT_FALSE(found.empty()) << goal;
+    EXPECT_THAT(found.back(),
+                testing::AllOf(HasSubstr("existence error"), HasSubstr(name)))
+        << goal;
+  }
+  // It is the call that is wrong, not the clause that holds it.
+  EXPECT_THAT(p.x("never"), IsEmpty());
+  EXPECT_THAT(p.x("q(X)", 1), ElementsAre("1"));
+  EXPECT_THAT(p.x("chosen(X)", 1), ElementsAre("1"));
+  EXPECT_THAT(p.x("one(2)"), IsEmpty());
+}
+
 TEST(VprologLibraryTest, WhatIsLeftOutSaysSo) {
   Prolog p;
   for (const auto goal : {"catch(true, _, true)", "assertz(a)", "writeq(a)",

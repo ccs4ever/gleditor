@@ -136,13 +136,14 @@ TEST(LogicRelationErrorsTest, WellTypedArgumentsAreNotErrors) {
 }
 
 // A known relation called at an arity it does not have names the arities it
-// does; an unknown name still fails without an error (the recorded ruling).
+// does; a name that no one has is an existence error.
 TEST(LogicRelationErrorsTest, RelationAtTheWrongArityRefusesByName) {
   RelationHarness h;
   const std::string err = h.errorOf("cell_link(foo, 2, 3).");
   EXPECT_NE(err.find("cell_link/3"), std::string::npos) << err;
   EXPECT_NE(err.find("cell_link/4"), std::string::npos) << err;
-  EXPECT_EQ(h.errorOf("nosuch_relation(1, 2, 3)."), "");
+  EXPECT_NE(h.errorOf("nosuch_relation(1, 2, 3).").find("existence error"),
+            std::string::npos);
 }
 
 // The rule for a scan with an unbound cell argument: it visits the cells that
