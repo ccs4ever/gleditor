@@ -85,12 +85,14 @@ Lowered<Operand> lowerForced(LowerContext &ctx, const ExprNode &e) {
   return toWhnf(ctx, *operand, e.loc);
 }
 
-Operand emitBinary(LowerContext &ctx, OpcodeKind kind, Operand lhs,
-                   Operand rhs) {
+Operand emitBinary(LowerContext &ctx, OpcodeKind kind, Operand lhs, Operand rhs,
+                   bool wraps = false) {
   const auto out = ctx.newRegister();
   const auto op  = ctx.emitOp(kind, "#vlace_binop");
   ctx.emitInput(op, lhs.cell);
   ctx.emitInput(op, rhs.cell);
+  // A whole number that does not fit wraps around (spec §4.6).
+  if (wraps) ctx.emitInput(op, ctx.emitConstant(CellValue{true}).cell);
   ctx.emitOutput(op, out.cell);
   return Operand(out.cell, Evaluation::Whnf);
 }
@@ -209,7 +211,9 @@ Lowered<Operand> lowerBinOp(LowerContext &ctx, const EBinOp &e,
   if (!rhs) return rhs;
   if (*kind == OpcodeKind::Div || *kind == OpcodeKind::Mod)
     emitDivisorGuard(ctx, *rhs, loc);
-  return emitBinary(ctx, *kind, *lhs, *rhs);
+  const bool arithmetic =
+      e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" || e.op == "%";
+  return emitBinary(ctx, *kind, *lhs, *rhs, arithmetic);
 }
 
 /// Shared lowering of `if`: @p tail puts the `then` and `else` arms in tail

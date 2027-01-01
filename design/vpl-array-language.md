@@ -171,8 +171,15 @@ pinned to a microversion, stays refused by name (card V12, ruled 2026-11-18).
 
 **Enclose and outer product as built.** A box is a flag on one cell, not a depth, so enclosing an
 enclosed value refuses by name, and an outer product with an empty operand refuses by name because a
-view with no origin cannot carry the other axis's extent. A reversed axis travels with the box.
-Indices must be whole numbers on one axis, and `⍸` accepts only 0 and 1 (cards V9–V11).
+view with no origin cannot carry the other axis's extent. A reversed axis travels with the box, and
+the box of an empty array is empty. Indices must be whole numbers on one axis, and `⍸` and `~`
+accept only 0 and 1 (cards V9–V11).
+
+**`|` and `≢` as built.** `a | b` is what is left of `b` divided by `a`, as in APL: `3 | 10` is 1.
+It has the sign of `a`, keeps its fraction, and is all of `b` where `a` is 0: `7 | ¯3` is 4 and
+`2 | 2.5` is 0.5. Where a fraction is among the two and the quotient is past 2^53, the rest is 0,
+since a double has no fraction there. `≢` of one value is 1 for a number and the sum
+of its spans' lengths, in bytes, for a text (§4.4).
 
 **Programs as functions, and functions as operands.** A module's program that reads `⍺` or `⍵`
 before it sets them is a function of them, and one that reads `⍺⍺` or `⍵⍵` is an operator: these are
@@ -466,5 +473,6 @@ Editorial changes that alter no normative text bump neither.
 | 1.2     | *this* | 2026-12-24 | `-d.x` and `~d.x`; shapes in braces.                                                                             |
 | 1.3     | *this* | 2026-12-25 | `n ⍳ -d.x`; a name keeps a dimension from program to program, and the links of a cell a call answered.           |
 | 1.4     | *this* | 2026-12-25 | Functions in braces, `{⍺ + ⍵ × n}`.                                                                              |
+| 1.5     | *this* | 2026-12-31 | What `|` leaves, `≢` of a text, `~` of 0 and 1 only, the box of an empty array.                                  |
 
 [toc-01]: #1-the-collision-and-the-terminology-that-survives-it

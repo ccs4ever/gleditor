@@ -25,9 +25,6 @@ using zigzag::DimVector;
 using zigzag::DirectedDim;
 using zigzag::vortex::OpcodeKind;
 
-constexpr std::int64_t kBoolFalse = 0; ///< the integer value of a false cell
-constexpr std::int64_t kBoolTrue  = 1; ///< the integer value of a true cell
-
 constexpr std::string_view kIndexDimension =
     "VPL indexing with a dimension value is unsupported by the VM";
 constexpr std::string_view kIndexTargetDimension =
@@ -198,26 +195,11 @@ Maybe lowerWhereMonadic(LowerContext &ctx, const MonadicExpr &, CellRef rCell) {
 
   walkView(ctx, rCell, axis, [&](CellRef item) {
     // The spec defines where for booleans only, and a count-style reading of
-    // 2 0 3 would differ from APL's, so any cell that is not exactly 0 or 1 by
-    // value is refused. Neq on the stored types would also call the Bool
-    // false of a comparison unequal to the integer 0, hence order tests.
-    assertNumeric(ctx, item, "#WHERE_NUMBER", kWhereNotBoolean);
-    const auto isZero = emitBinaryOp(
-        ctx, OpcodeKind::And, "#WHERE_IS_ZERO",
-        emitBinaryOp(ctx, OpcodeKind::Lte, "#WHERE_ZERO_LTE", item, kBoolFalse),
-        emitBinaryOp(ctx, OpcodeKind::Gte, "#WHERE_ZERO_GTE", item,
-                     kBoolFalse));
-    const auto isOne = emitBinaryOp(
-        ctx, OpcodeKind::And, "#WHERE_IS_ONE",
-        emitBinaryOp(ctx, OpcodeKind::Lte, "#WHERE_ONE_LTE", item, kBoolTrue),
-        emitBinaryOp(ctx, OpcodeKind::Gte, "#WHERE_ONE_GTE", item, kBoolTrue));
-    assertCell(
-        ctx, emitBinaryOp(ctx, OpcodeKind::Or, "#WHERE_IS_BOOL", isZero, isOne),
-        "#WHERE_BOOLEAN", kWhereNotBoolean);
-    const auto isNonZero = isOne;
+    // 2 0 3 would differ from APL's, so any other cell is refused.
+    const auto isOne = assertTruthValue(ctx, item, kWhereNotBoolean);
 
     const auto skipLabel = emit::mintLabel(ctx, "#WHERE_SKIP");
-    emit::branchIfFalse(ctx, isNonZero, skipLabel, "#WHERE_BRANCH_SKIP");
+    emit::branchIfFalse(ctx, isOne, skipLabel, "#WHERE_BRANCH_SKIP");
     const auto fresh =
         emit::mintAfter(ctx, result.tail, dResult, DimVector::POS);
     emit::copyValue(ctx, iCell, fresh);
@@ -283,6 +265,9 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
   }
   if (expr.indices().size() > 1) {
     refuse(kIndexMultiDim);
+  }
+  if (!expr.indices().front()) {
+    throw std::invalid_argument("VPL indexing has an index missing");
   }
 
   // Computed positions get the same whole-number test a literal count does,

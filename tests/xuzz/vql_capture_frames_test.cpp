@@ -115,7 +115,7 @@ struct Harness {
 };
 
 TEST(VQLCaptureFrameTest,
-     DirectScalarCapturePreservesIdentityAndMissingStreamIsEmpty) {
+     DirectScalarCapturePreservesIdentityAndMissingStreamIsRefused) {
   Harness h;
   const auto direct = h.run("def pure read(): Cell := $outside; read()",
                             {{"outside", {h.second}}});
@@ -127,9 +127,9 @@ TEST(VQLCaptureFrameTest,
   const auto missing =
       h.run("def pure read(): Stream<Cell> := { for $item in $outside "
             "return $item; }; read()");
-  ASSERT_TRUE(missing.compiled) << missing.error;
-  ASSERT_TRUE(missing.executed) << missing.error;
-  EXPECT_TRUE(missing.values.empty());
+  EXPECT_FALSE(missing.compiled);
+  EXPECT_NE(missing.error.find("unknown name $outside"), std::string::npos)
+      << missing.error;
 }
 
 TEST(VQLCaptureFrameTest,

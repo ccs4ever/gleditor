@@ -2189,6 +2189,7 @@ void VortexVM::pushChoicePointImpl(const std::optional<CellRef> cursor,
           scopedFrames_.empty()
               ? std::nullopt
               : std::optional{scopedFrames_.back().assignmentTrail.size()},
+      .standingTail = standing_.size(),
   });
   // Finish all allocating snapshots before taking a LIFO arena mark.
   try {
@@ -2249,6 +2250,8 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
       return false;
     }
     ChoicePoint cp = choiceStack_.back();
+    if (standing_.size() > cp.standingTail)
+      keepStanding(cp, choiceStack_.size() - 1);
     choiceStack_.pop_back();
     if (!cursor || cp.cursor == cursor || !cp.cursor) {
       lastBacktrackedChoice_ = cp.choiceId;
@@ -2259,6 +2262,8 @@ bool VortexVM::backtrack(const std::optional<CellRef> cursor) {
       // Only the tables are swapped out; the Dewey path, alternative and stack
       // frame are read from cp below.
       restoreFrom(std::move(cp));
+      if (standing_.size() > cp.standingTail)
+        redoStanding(cp.standingTail, choiceStack_.size());
       if (cp.scoped || deweyTracking()) {
         currentDeweyPath_ = cp.deweyPath;
       }
@@ -2328,6 +2333,7 @@ void VortexVM::cut(std::size_t cutBarrier) {
       cutCallback_(formatDeweyPath(parentSpan));
     }
   }
+  mergeStanding();
   if (removedOrdinary && scopedFrames_.empty() && cutCallback_ &&
       choiceStack_.empty() && !currentDeweyPath_.empty()) {
     const auto parentSpan =
@@ -3401,6 +3407,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
                            .failingClause = opcode,
                            .errorMessage = "Signed integer overflow in opcode"};
   };
+  // Add, Sub, Mul, Div and Mod refuse a whole number that does not fit 64
+  // bits. A third operand that is true has it wrap around instead, for a
+  // language that defines its whole numbers so.
+  const bool wraps = inputs.size() > 2 && inputs[2] == CellValue{true};
   // P15's typed refusal (spec §6.5/M10): the funnel reports
   // WriteFault::OpcodeKind when a program-value write aims at an
   // opcodeMap_-registered cell's clone master — surfaced per site as
@@ -3514,7 +3524,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t result;
         if (__builtin_add_overflow(requireInteger(inputs[0]),
-                                   requireInteger(inputs[1]), &result)) {
+                                   requireInteger(inputs[1]), &result) &&
+            !wraps) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3532,7 +3543,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t result;
         if (__builtin_sub_overflow(requireInteger(inputs[0]),
-                                   requireInteger(inputs[1]), &result)) {
+                                   requireInteger(inputs[1]), &result) &&
+            !wraps) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3556,7 +3568,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t result;
         if (__builtin_mul_overflow(requireInteger(inputs[0]),
-                                   requireInteger(inputs[1]), &result)) {
+                                   requireInteger(inputs[1]), &result) &&
+            !wraps) {
           return overflowFailure();
         }
         outputs.emplace_back(result);
@@ -3704,8 +3717,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       } else {
         std::int64_t ib = requireInteger(inputs[1]);
         const auto a    = requireInteger(inputs[0]);
-        if (a == minInt && ib == -1) return overflowFailure();
-        outputs.emplace_back(ib != 0 ? a / ib : 0);
+        // The one quotient that does not fit wraps to its own dividend.
+        const bool tooLarge = a == minInt && ib == -1;
+        if (tooLarge && !wraps) return overflowFailure();
+        outputs.emplace_back(tooLarge ? a : ib != 0 ? a / ib : 0);
       }
     }
     break;
@@ -3729,8 +3744,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     if (inputs.size() >= 2) {
       std::int64_t b = requireInteger(inputs[1]);
       const auto a   = requireInteger(inputs[0]);
-      if (a == minInt && b == -1) return overflowFailure();
-      outputs.emplace_back(b != 0 ? a % b : 0);
+      if (a == minInt && b == -1 && !wraps) return overflowFailure();
+      outputs.emplace_back(b != 0 && b != -1 ? a % b : 0);
     }
     break;
   }
@@ -4747,6 +4762,10 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
       const bool emptied = whole && !c && core_.arena().contains(inCells[0]) &&
                            core_.arena().holdsAbsent(inCells[0]) &&
                            !cellReferences_.contains(inCells[0]);
+      const auto copies = whole && inputs.size() >= 5
+                              ? checkedValueIndex(inputs[4])
+                              : std::nullopt;
+      const bool stands = copies && (*copies & copyStands) != 0;
       const bool rebinds =
           emptied || (whole && valueReferenceSlots_.contains(inCells[0]) &&
                       cellReferences_.contains(inCells[0]));
@@ -4756,19 +4775,18 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
         WriteFault fault = WriteFault::None;
         const auto res   = core_.writeValue(inCells[0], 0, len, *repl, &fault);
         if (fault == WriteFault::OpcodeKind) return kindImmutabilityFault();
+        if (stands && res) noteStanding(*res);
         outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
                                  : absentAnswer());
       } else if (c) {
         if (repl) {
           WriteFault fault = WriteFault::None;
           // A copy of the whole value (origin.hpp).
-          const auto keeps =
-              inputs.size() >= 5 && *off == 0 && len.value_or(-1) < 0
-                  ? checkedValueIndex(inputs[4])
+          const auto keeps = copies.value_or(0) & ~copyStands;
+          const auto from =
+              keeps != 0
+                  ? resolveCell(inCells, {}, cellReferences_, 3, core_.arena())
                   : std::nullopt;
-          const auto from = keeps ? resolveCell(inCells, {}, cellReferences_, 3,
-                                                core_.arena())
-                                  : std::nullopt;
           const auto origin = from ? core_.originOf(*from) : std::nullopt;
           const auto res    = core_.writeValue(*c, *off, len, *repl, &fault);
           if (fault == WriteFault::OpcodeKind) {
@@ -4777,8 +4795,9 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           if (res && origin)
             core_.setOrigin(*c, *origin);
           else if (res && from && *from != inCells[3] &&
-                   *keeps == std::to_underlying(CopyOrigin::Name))
+                   keeps == std::to_underlying(CopyOrigin::Name))
             core_.setOrigin(*c, *from);
+          if (stands && res) noteStanding(*c);
           outputs.emplace_back(res ? CellValue{static_cast<std::int64_t>(*res)}
                                    : absentAnswer());
         } else {
@@ -6575,6 +6594,12 @@ ExecutionResult VortexVM::stepImpl(CellRef cursor) {
   // 9. Advance Cursor
   if (!jumped) {
     const auto nextOp = core_.arena().linked(*op, core_.dims().spin, false);
+    // A routine that an image call entered ends with its last op, and hands
+    // its answer back before the cursor is parked: parking it would take down
+    // the caller's frame, guards and groups.
+    if (const auto *calls = nextOp ? nullptr : liveImageCalls(cursor);
+        calls && calls->back().stop == ImageCallStop::Return)
+      if (auto handed = imageCallStep(cursor, std::nullopt)) return *handed;
     if (!nextOp && activationDepth(cursor) != 0)
       return {.success = false,
               .errorMessage =

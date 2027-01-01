@@ -236,6 +236,7 @@ TEST(VQLLambdaStepTest, MissingCurrentCellDoesNotBecomeCellZero) {
               R"(for $item in ##/d.items where $item/d.absent = "" return $item)")
           .empty());
 
+  engine.setVariable("missing", std::vector<zigzag::CellRef>{});
   const auto missingContains =
       engine.execute(R"(##/d.items/contains("item", $missing))");
   ASSERT_EQ(missingContains.size(), 1u);

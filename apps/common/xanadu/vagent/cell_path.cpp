@@ -136,7 +136,8 @@ void validateStep(const vql::PathStep &step, CellsPath &path,
                "computed creation values are not supported in cells "
                "literals",
                loc);
-      out.literals.push_back(create.literal);
+      const auto *text = std::get_if<std::string>(&create.literal.value);
+      out.literals.push_back(text ? *text : create.spelled);
     }
   }
   path.steps.push_back(std::move(out));

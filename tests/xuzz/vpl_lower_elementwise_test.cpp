@@ -181,8 +181,14 @@ TEST_F(VplLowerElementwiseTest, DyadicArithmeticOnRanksOfMatchingLength) {
 
   // Modulo (magnitude dyadic)
   {
-    const auto r = run("10 5 12 | 3 4 5");
+    const auto r = run("3 4 5 | 10 5 12");
     EXPECT_EQ(values(r.view), (Values{1, 1, 2}));
+    // The rest has the sign of what divides, and 0 leaves the whole of it.
+    const auto s = run("3 3 ¯3 ¯3 3 0 | 10 ¯10 10 ¯10 ¯9 7");
+    EXPECT_EQ(values(s.view), (Values{1, 2, -2, -1, 0, 7}));
+    const auto f = run("2 2 2.5 0 3 | 2.5 ¯2.5 5 5.5 1e300");
+    EXPECT_EQ(valuesDouble(f.view),
+              (std::vector<double>{0.5, 1.5, 0.0, 5.5, 0.0}));
   }
 
   // Ceiling and Floor
@@ -350,6 +356,34 @@ TEST_F(VplLowerElementwiseTest, RefusesUnsupportedOperandsAndVerbs) {
   // Unsupported dyadic verb on ranks (e.g. power)
   expectCompileRefusal("2 ^ (1 2 3)", "dyadic");
   expectCompileRefusal("(1 2 3) ^ 2", "dyadic");
+}
+
+// What the compiler works out of literals and what the program does are one.
+TEST_F(VplLowerElementwiseTest, ResidueIsTheSameFoldedAndRun) {
+  for (const std::string of :
+       {"10", "¯10", "0", "2.5", "¯2.5", "1e25", "1e300", "9000000000000000001",
+        "¯9000000000000000001", "9223372036854775807"})
+    for (const std::string by :
+         {"3", "¯3", "0", "1", "2", "0.75", "¯0.75", "9223372036854775807"}) {
+      const auto source = by + " | " + of;
+      const auto folded = executor->execute(source, kBudget, true);
+      const auto ran    = executor->execute(source, kBudget, false);
+      ASSERT_TRUE(folded && ran) << source;
+      const auto one = *folded->view.origin();
+      const auto two = *ran->view.origin();
+      EXPECT_EQ(arena.asInt64(one), arena.asInt64(two)) << source;
+      EXPECT_EQ(arena.asDouble(one), arena.asDouble(two)) << source;
+    }
+  // Past 2^53, where a double would lose the last digit.
+  EXPECT_EQ(run("2 | 9000000000000000001").view.scalarInt(), 1);
+}
+
+TEST_F(VplLowerElementwiseTest, NotTakesTruthValuesOnly) {
+  EXPECT_EQ(values(run("~ 1 2 3 = 1 0 3").view), (Values{0, 1, 0}));
+  EXPECT_EQ(run("~ 1.0").view.scalarInt(), 0);
+  EXPECT_EQ(run("~ ~ 0").view.scalarInt(), 0);
+  for (const auto *source : {"~ 2", "~ ¯1", "~ 0.5", "~ 'a'", "~ 0 1 2"})
+    expectRuntimeError(source, "DOMAIN ERROR");
 }
 
 } // namespace

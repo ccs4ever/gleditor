@@ -181,8 +181,9 @@ TEST(LogicCompileCoreTest, MutualRecursionAndArityMismatch) {
   EXPECT_TRUE(h.all("even(s(z)).", "X").empty());
   EXPECT_EQ(h.all("pair(X).", "X"), (std::vector<std::string>{"1"}));
   EXPECT_EQ(h.all("pair(X, Y).", "Y"), (std::vector<std::string>{"2"}));
-  EXPECT_TRUE(h.all("pair(X, Y, Z).", "X").empty());
-  EXPECT_TRUE(h.all("nosuch(X).", "X").empty());
+  // The arity is part of the name: pair/3 is as little there as nosuch/1.
+  EXPECT_THROW((void)h.all("pair(X, Y, Z).", "X"), std::runtime_error);
+  EXPECT_THROW((void)h.all("nosuch(X).", "X"), std::runtime_error);
 }
 
 TEST(LogicCompileCoreTest, MaxSolutionsAndCallbackStopTheSearch) {
@@ -353,7 +354,7 @@ TEST(LogicCompileCoreTest, DeepAcyclicListSolvesWithoutRecursion) {
   EXPECT_EQ(sols.front().formatted.at("L"), rendered);
 }
 
-TEST(LogicCompileCoreTest, UnloweredBuiltinsRefuseByNameButUnknownNamesFail) {
+TEST(LogicCompileCoreTest, UnloweredBuiltinsRefuseByNameAndUnknownNamesRaise) {
   PrologHarness h;
   // A user clause named like a builtin does not replace it: the old solver
   // tried its builtin arms before any clause. Until the owning card lowers
@@ -434,8 +435,17 @@ TEST(LogicCompileCoreTest, UnloweredBuiltinsRefuseByNameButUnknownNamesFail) {
   };
   for (const std::string &goal : lowered)
     EXPECT_NO_THROW((void)h.all(goal, "X")) << goal;
-  EXPECT_TRUE(h.all("nosuch(X).", "X").empty());
-  EXPECT_TRUE(h.all("nosuch(X, 1, 2).", "X").empty());
+  for (const auto &[goal, name] : {std::pair{"nosuch(X).", "nosuch/1"},
+                                   std::pair{"nosuch(X, 1, 2).", "nosuch/3"}}) {
+    try {
+      (void)h.all(goal, "X");
+      ADD_FAILURE() << goal << " did not raise";
+    } catch (const std::runtime_error &error) {
+      const std::string what = error.what();
+      EXPECT_NE(what.find("existence error"), std::string::npos) << what;
+      EXPECT_NE(what.find(name), std::string::npos) << what;
+    }
+  }
   EXPECT_EQ(h.all("known(X).", "X").size(), 1u);
 }
 

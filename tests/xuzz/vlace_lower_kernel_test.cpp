@@ -58,6 +58,10 @@ TEST(VlaceLowerKernelTest, LetShadowsAndNests) {
   EXPECT_EQ(run("let x = 1 in (fn x => x + 1) 10"), "11");
   EXPECT_EQ(run("let x = 4 in (fn y => let x = y * 2 in x + y) 3"), "9");
   EXPECT_EQ(run("let a = 1 + 1 ; b = a * 10 in b + a"), "22");
+  // A `let` sees what is before it, never itself: that is `letrec` (§5.2).
+  EXPECT_EQ(run("let x = 1 in let x = x + 1 in x"), "2");
+  EXPECT_EQ(run("let f = fn x => x + 1 in let f = fn x => f (f x) in f 1"),
+            "3");
 }
 
 TEST(VlaceLowerKernelTest, LetBindingsAreSharedNotRecomputed) {
@@ -277,17 +281,19 @@ TEST(VlaceLowerKernelTest, RecursionDeeperThanTheFrameBudgetIsRefusedCleanly) {
   auto deep = rig.eval("count 100000");
   ASSERT_FALSE(deep.has_value());
   EXPECT_EQ(deep.error().code, CompileError::BudgetExhausted);
+  // A list of some thousands is no deep recursion to who writes it.
+  EXPECT_EQ(rig.show("count 5000"), "5000");
 }
 
 // -- tail calls (ext.tail-call, design/vortex-module-abi-extensions.md §8.8)
 // ----------------------------------------------------------------------------
 
-// Beyond the frame-depth budget (512) by about an order of magnitude: enough
+// Beyond the frame-depth budget (10,000): enough
 // to prove the depth stays bounded, without every test below costing a full
 // 100,000-iteration VM run (the VM-level TailCallVmTest suite pins the
 // million-iteration cases; ATailRecursiveLoopRunsFarBeyondTheFrameBudget
 // below pins the 100,000 case the card calls for directly).
-constexpr std::string_view farBeyondFrameBudget = "5000";
+constexpr std::string_view farBeyondFrameBudget = "12000";
 
 TEST(VlaceLowerKernelTest, ATailRecursiveLoopRunsFarBeyondTheFrameBudget) {
   Rig rig;
@@ -314,6 +320,40 @@ TEST(VlaceLowerKernelTest, ATailRecursiveCaseRunsFarBeyondTheFrameBudget) {
             "0");
 }
 
+// What a call is sure to read is worked out before it, so a sum that is carried
+// along is a number and not a chain of waiting ones (spec §6.7).
+TEST(VlaceLowerKernelTest, ACarriedSumRunsFarBeyondTheFrameBudget) {
+  const std::string times(farBeyondFrameBudget);
+  EXPECT_EQ(run("letrec loop = fn n acc => if n == 0 then acc else "
+                "loop (n - 1) (acc + n) in loop " +
+                times + " 0"),
+            "72006000");
+  // Through a definition, a case, a guard, a let, `$` and a second function.
+  EXPECT_EQ(run("sum n acc = case n of 0 => acc ; "
+                "m if m > 0 => let next = acc + m in other next $ m - 1 ; "
+                "_ => acc ; "
+                "other acc n = sum n acc ; sum " +
+                times + " 0"),
+            "72006000");
+}
+
+TEST(VlaceLowerKernelTest, AnArgumentThatMayGoUnreadStillWaits) {
+  // Read on one way only, or only by a function that is not called.
+  EXPECT_EQ(run("pick c a b = if c then a else b ; pick True 3 (1 / 0)"), "3");
+  EXPECT_EQ(run("both a b = a && b ; both False (1 / 0 == 1)"), "False");
+  EXPECT_EQ(run("keep a b = let c = a + 1 in b ; keep (1 / 0) 4"), "4");
+  EXPECT_EQ(run("later a = fn b => a + b ; "
+                "case later (1 / 0) of _ => 5"),
+            "5");
+  // The name that is read is another one than the argument.
+  EXPECT_EQ(run("hide a = let a = 6 in a + 1 ; hide (1 / 0)"), "7");
+  EXPECT_EQ(run("hide a b = case b of a => a + 1 ; hide (1 / 0) 7"), "8");
+  // A function that stops before it reads it.
+  EXPECT_EQ(run("f n a = if n == 0 then 9 else f (n - 1) (a + 1) ; "
+                "f 3 (1 / 0)"),
+            "9");
+}
+
 TEST(VlaceLowerKernelTest,
      ATailCallThroughALetBodyRunsFarBeyondTheFrameBudget) {
   Rig rig;
@@ -332,10 +372,11 @@ TEST(VlaceLowerKernelTest,
   // frame (design §8.7, "Closures"): the loop only stops because `n` reaches
   // `bound`, not because the capture was lost.
   EXPECT_EQ(
-      rig.show("let bound = 0 in "
-               "let step = fn n => if n == bound then n else step (n - 1) in "
-               "step " +
-               std::string(farBeyondFrameBudget)),
+      rig.show(
+          "let bound = 0 in "
+          "letrec step = fn n => if n == bound then n else step (n - 1) in "
+          "step " +
+          std::string(farBeyondFrameBudget)),
       "0");
 }
 

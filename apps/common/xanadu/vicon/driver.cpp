@@ -59,17 +59,14 @@ std::optional<zigzag::CellRef> Driver::resume() {
   const auto run = vm.run(*cursor_);
   if (run.success && vm.getCursorOpcode(*cursor_) == program_.haltOp)
     return program_.resultCell;
-  // Dry when the drain lands on the sentinel. A program of Vicon alone takes a
-  // fault for Icon's failure; one that called another language does not, or
-  // the answers it lost would look like none.
-  if (!run.success &&
-      (program_.importing ||
-       run.faultKind() == zigzag::vortex::FaultKind::MissingService ||
-       run.waiting))
+  // Dry when the drain lands on the sentinel; a run that stops anywhere else
+  // met a mistake in the program, which is no failure to backtrack from.
+  if (!run.success)
     failure_ = DriverError{.code   = CompileError::UnsupportedConstruct,
                            .detail = run.errorMessage,
                            .loc    = {},
                            .phase  = "run"};
+  vm.dropStandingWrites();
   while (vm.choiceDepth() > 0 && vm.backtrack(*cursor_)) {
   }
   vm.clearChoicePoints();

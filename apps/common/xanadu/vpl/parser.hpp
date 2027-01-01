@@ -69,6 +69,8 @@ private:
   std::string_view parseFunction();
   /// The verb at the cursor, a function in braces by its name.
   Token takeVerb();
+  /// Takes the bracket that closes @p open, which the program has to have.
+  void close(TokenKind closing, const Token &open);
   /// `[a; b]` after @p node, however often.
   std::shared_ptr<AstNode> parseBrackets(std::shared_ptr<AstNode> node,
                                          const std::string *name);

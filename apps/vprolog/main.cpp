@@ -28,6 +28,7 @@
 #include "common/xanadu/store_stream.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
+#include "common/xanadu/vprolog/answer.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
@@ -407,8 +408,9 @@ void runREPL(Compiler &compiler, const xanadu::ProgramModules &modules,
 
       try {
         if (limits.refresh()) applyLimits(compiler, modules, limits.get());
-        CompiledQuery q = compiler.compileQuery(input);
-        auto sols       = compiler.solve(q, 100);
+        CompiledQuery q    = compiler.compileQuery(input);
+        const auto answers = answersTo(compiler, q, 100);
+        const auto &sols   = answers.solutions;
         lastResults.clear();
         hasQuery = true;
         for (const auto &sol : sols) {
@@ -432,19 +434,7 @@ void runREPL(Compiler &compiler, const xanadu::ProgramModules &modules,
             std::cout << "true.\n";
           } else {
             for (std::size_t i = 0; i < sols.size(); ++i) {
-              const auto &sol = sols[i];
-              std::string out;
-              for (std::size_t vi = 0; vi < q.variables.size(); ++vi) {
-                if (vi > 0) out += ", ";
-                const auto &varName = q.variables[vi].first;
-                auto it             = sol.formatted.find(varName);
-                std::string val =
-                    (it != sol.formatted.end()) ? it->second : "_";
-                out += varName;
-                out += " = ";
-                out += val;
-              }
-              std::cout << out;
+              std::cout << answers.shown[i];
 
               if (i + 1 < sols.size()) {
                 if (isatty(STDIN_FILENO)) {
@@ -677,7 +667,9 @@ int main(int argc, char *argv[]) {
     try {
       CompiledQuery query = compiler.compileQuery(evalQuery);
       const int maxSols   = program.get<int>("-m");
-      auto solutions = compiler.solve(query, static_cast<std::size_t>(maxSols));
+      const auto answers =
+          answersTo(compiler, query, static_cast<std::size_t>(maxSols));
+      const auto &solutions = answers.solutions;
       std::unique_ptr<xanadu::TemporaryStreamStore> streamStore;
       std::filesystem::path destination;
       if (!outputStore.empty()) {
@@ -720,18 +712,7 @@ int main(int argc, char *argv[]) {
           std::cout << "true.\n";
         } else {
           for (std::size_t i = 0; i < solutions.size(); ++i) {
-            const auto &sol = solutions[i];
-            std::string out;
-            for (std::size_t vi = 0; vi < query.variables.size(); ++vi) {
-              if (vi > 0) out += ", ";
-              const auto &varName = query.variables[vi].first;
-              auto it             = sol.formatted.find(varName);
-              std::string val = (it != sol.formatted.end()) ? it->second : "_";
-              out += varName;
-              out += " = ";
-              out += val;
-            }
-            std::cout << out;
+            std::cout << answers.shown[i];
             if (i + 1 < solutions.size()) {
               std::cout << " ;\n";
             } else {

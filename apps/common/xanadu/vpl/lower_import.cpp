@@ -24,6 +24,8 @@
  */
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -193,6 +195,58 @@ CellRef quotient(RoutineAssembler &as, const CellRef left,
                  {valueOf(as, OpcodeKind::Add, {left, none}), divisor});
 }
 
+/// Refuses an argument of `~` that emitNot does.
+void requireTruthValue(RoutineAssembler &as, const CellRef value) {
+  as.require(isNumeric(as, value), lower::msg::notNeedsTruth);
+  as.require(valueOf(as, OpcodeKind::Or,
+                     {areEqual(as, value, as.constant(std::int64_t{0})),
+                      areEqual(as, value, as.constant(std::int64_t{1}))}),
+             lower::msg::notNeedsTruth);
+}
+
+/// The residue, as emitResidue leaves it.
+CellRef residue(RoutineAssembler &as, const CellRef of, const CellRef by) {
+  const CellRef rest     = as.local();
+  const CellRef none     = as.constant(std::int64_t{0});
+  const CellRef most     = as.constant(lower::kLargestExactWhole);
+  const auto fractions   = as.label();
+  const auto done        = as.label();
+  const CellRef quotient = valueOf(as, OpcodeKind::Div, {of, by});
+  const CellRef near =
+      valueOf(as, OpcodeKind::Clamp,
+              {quotient, as.constant(-lower::kLargestExactWhole), most});
+  const CellRef whole =
+      valueOf(as, OpcodeKind::Mod,
+              {near, as.constant(std::numeric_limits<std::int64_t>::max())});
+  as.branchUnless(valueOf(as, OpcodeKind::Eq, {near, whole}), fractions);
+  as.op(OpcodeKind::Mod, {of, by}, {rest});
+  as.jump(done).placeLabel(fractions);
+  as.op(OpcodeKind::Add, {of, none}, {rest});
+  as.branchUnless(valueOf(as, OpcodeKind::Or,
+                          {valueOf(as, OpcodeKind::Lt, {by, none}),
+                           valueOf(as, OpcodeKind::Gt, {by, none})}),
+                  done);
+  const CellRef realBy =
+      valueOf(as, OpcodeKind::Add, {by, as.constant(lower::kZeroDouble)});
+  as.op(OpcodeKind::Sub, {of, valueOf(as, OpcodeKind::Mul, {realBy, whole})},
+        {rest});
+  as.op(OpcodeKind::Mul,
+        {rest, valueOf(as, OpcodeKind::Lt,
+                       {valueOf(as, OpcodeKind::Abs, {quotient}), most})},
+        {rest});
+  as.placeLabel(done);
+  const auto against = [&](const OpcodeKind restIs, const OpcodeKind byIs) {
+    return valueOf(
+        as, OpcodeKind::And,
+        {valueOf(as, restIs, {rest, none}), valueOf(as, byIs, {by, none})});
+  };
+  const CellRef wrong = valueOf(as, OpcodeKind::Or,
+                                {against(OpcodeKind::Lt, OpcodeKind::Gt),
+                                 against(OpcodeKind::Gt, OpcodeKind::Lt)});
+  return valueOf(as, OpcodeKind::Add,
+                 {rest, valueOf(as, OpcodeKind::Mul, {by, wrong})});
+}
+
 /// The opcode of @p verb with one argument that is a number.
 std::optional<OpcodeKind> monadicOpcode(const TokenKind verb) {
   switch (verb) {
@@ -229,7 +283,9 @@ CellRef VPLCompiler::compileVerbFunction(const TokenKind verb,
       if (verb == TokenKind::Divide)
         return arity == 1 ? quotient(as, as.constant(1.0), given[0])
                           : quotient(as, given[0], given[1]);
+      if (verb == TokenKind::Not) requireTruthValue(as, given[0]);
       if (arity == 1) return valueOf(as, *monadic, {given[0]});
+      if (verb == TokenKind::Magnitude) return residue(as, given[1], given[0]);
       if (verb == TokenKind::Equal) return areEqual(as, given[0], given[1]);
       if (verb == TokenKind::NotEqual)
         return valueOf(as, OpcodeKind::Not, {areEqual(as, given[0], given[1])});

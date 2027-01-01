@@ -65,11 +65,18 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
   const auto chargeString = [&charge](const std::string &value) {
     charge(value.size());
   };
+  const auto chargeCreates = [&charge](const std::vector<CreateValue> &made) {
+    charge(multiplyWork(made.size(), sizeof(CreateValue)));
+    for (const auto &create : made) {
+      charge(create.spelled.size());
+      if (const auto *text = std::get_if<std::string>(&create.literal.value))
+        charge(text->size());
+    }
+  };
   if (const auto *dimension =
           std::get_if<SignedDimensionStep>(&step.selector)) {
     chargeString(dimension->dimName);
-    charge(multiplyWork(dimension->creates.size(), sizeof(CreateValue)));
-    for (const auto &create : dimension->creates) chargeString(create.literal);
+    chargeCreates(dimension->creates);
   } else if (const auto *group =
                  std::get_if<std::shared_ptr<MacroDimensionGroup>>(
                      &step.selector);
@@ -105,10 +112,7 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
     chargeString(morphism->perspective);
     if (morphism->dimension) {
       chargeString(morphism->dimension->dimName);
-      charge(multiplyWork(morphism->dimension->creates.size(),
-                          sizeof(CreateValue)));
-      for (const auto &create : morphism->dimension->creates)
-        chargeString(create.literal);
+      chargeCreates(morphism->dimension->creates);
     }
     charge(multiplyWork(morphism->targets.size(), sizeof(ValueExpr)));
     for (const auto &target : morphism->targets)
@@ -120,10 +124,7 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
   } else if (const auto *virtualDimension =
                  std::get_if<VirtualDimensionStep>(&step.selector)) {
     chargeString(virtualDimension->dimStep.dimName);
-    charge(multiplyWork(virtualDimension->dimStep.creates.size(),
-                        sizeof(CreateValue)));
-    for (const auto &create : virtualDimension->dimStep.creates)
-      chargeString(create.literal);
+    chargeCreates(virtualDimension->dimStep.creates);
     chargeValueCopyWork(virtualDimension->expr, charge);
   } else if (const auto *root = std::get_if<RootSelectorStep>(&step.selector))
     chargeString(root->name);

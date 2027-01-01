@@ -1,6 +1,7 @@
 #include "author_catalog.hpp"
 
 #include "bencode.hpp"
+#include "lmdb_environment.hpp"
 #include <algorithm>
 #include <libtorrent/hasher.hpp>
 #include <limits>
@@ -87,8 +88,7 @@ std::mutex &catalogWriters() {
 }
 struct CatalogDb {
   std::unique_lock<std::mutex> lock{catalogWriters()};
-  std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env{nullptr,
-                                                         mdb_env_close};
+  LmdbEnvironment env;
   std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn{nullptr,
                                                          mdb_txn_abort};
   MDB_dbi db{};
@@ -96,13 +96,11 @@ struct CatalogDb {
     if (directory.empty())
       throw std::invalid_argument("Author catalog directory is required");
     std::filesystem::create_directories(directory);
-    MDB_env *raw{};
-    checkDb(mdb_env_create(&raw));
-    env.reset(raw);
-    checkDb(mdb_env_set_mapsize(raw, 64ULL * 1024 * 1024));
-    checkDb(mdb_env_open(raw, directory.string().c_str(), 0, 0600));
+    auto opened = openLmdb(directory, {.mapSize = 64ULL * 1024 * 1024});
+    if (!opened) checkDb(opened.error());
+    env = std::move(*opened);
     MDB_txn *transaction{};
-    checkDb(mdb_txn_begin(raw, nullptr, 0, &transaction));
+    checkDb(mdb_txn_begin(env.get(), nullptr, 0, &transaction));
     txn.reset(transaction);
     checkDb(mdb_dbi_open(transaction, nullptr, 0, &db));
   }

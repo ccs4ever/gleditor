@@ -90,5 +90,21 @@ TEST_F(VplEncloseTest, DimensionOperandsRefuseByName) {
   expectCompileRefusal("⊃ d.1", "dimension value");
 }
 
+TEST_F(VplEncloseTest, AnEmptyRowGivesAnEmptyBox) {
+  const auto box = run("B ← ⊂ ⍳ 0\nB");
+  EXPECT_TRUE(box.view.isEnclosed());
+  ASSERT_NE(box.view.enclosedView(), nullptr);
+  EXPECT_EQ(box.view.enclosedView()->shape(arena),
+            (std::vector<std::size_t>{0}));
+  // In the program that made the box, and in a later one.
+  EXPECT_EQ(run("⊃ ⊂ ⍳ 0").view.shape(arena), (std::vector<std::size_t>{0}));
+  EXPECT_EQ(run("⊃ B").view.shape(arena), (std::vector<std::size_t>{0}));
+}
+
+TEST_F(VplEncloseTest, ABoxMadeAgainKeepsNothingOfTheLastOne) {
+  EXPECT_EQ(run("f ← {+/ ⊃ ⊂ ⍵}\n(f[1 2 3]) + 10 × f[⍳ 0]").view.scalarInt(),
+            6);
+}
+
 } // namespace
 } // namespace xanadu::vpl

@@ -12,6 +12,10 @@
 namespace xanadu::vql {
 
 namespace {
+constexpr auto holdsLet = [](const auto &binding) {
+  return std::holds_alternative<LetClause>(binding);
+};
+
 /// An unknown name is a ContextualTypeIdent, kept for the engine to refuse by
 /// name rather than misread here.
 BasicType::Kind basicTypeKind(std::string_view name) {
@@ -89,11 +93,43 @@ Token Parser::consume(TokenKind kind, std::string_view errorMessage) {
 }
 
 bool Parser::isNextTokenComparisonOperand() {
-  Token tok = peekToken();
-  return tok.is(TokenKind::IntegerLiteral) || tok.is(TokenKind::FloatLiteral) ||
-         tok.is(TokenKind::StringLiteral) || tok.is(TokenKind::KwTrue) ||
-         tok.is(TokenKind::KwFalse) || tok.is(TokenKind::Variable) ||
-         tok.is(TokenKind::OpenParen) || tok.is(TokenKind::Identifier);
+  const Token next = peekToken();
+  // The anchors begin a statement too, so after a line's end `$x>` is a
+  // dereference and they are the next query.
+  const bool sameLine = next.loc.line == current_.loc.line;
+  const auto after    = [this] { return Lexer{lexer_}.nextToken(); };
+  switch (next.kind) {
+  case TokenKind::IntegerLiteral:
+  case TokenKind::FloatLiteral:
+  case TokenKind::StringLiteral:
+  case TokenKind::KwTrue:
+  case TokenKind::KwFalse:
+  case TokenKind::Variable:
+  case TokenKind::OpenParen:
+  case TokenKind::Identifier:
+    return true;
+  case TokenKind::Home:
+  case TokenKind::NamedStore:
+  case TokenKind::Root:
+  case TokenKind::Cursor:
+  case TokenKind::NamedCursor:
+  case TokenKind::AllCursors:
+  case TokenKind::AllNamedCursors:
+  case TokenKind::TypedVersionLiteral:
+    return sameLine;
+  case TokenKind::Dot:
+    // `$x>.[0, 1]` slices what was dereferenced.
+    return sameLine && !after().is(TokenKind::OpenBracket);
+  case TokenKind::Plus:
+  case TokenKind::Minus: {
+    // `. > +d.n` names a dimension; `$x> + d.n` adds.
+    const Token name = after();
+    return sameLine && name.is(TokenKind::Identifier) &&
+           name.loc.offset == next.loc.offset + next.text.size();
+  }
+  default:
+    return false;
+  }
 }
 
 QueryExpression parseFile(const std::string_view source) {
@@ -429,9 +465,7 @@ DefDeclaration Parser::parseDefDeclaration() {
   consume(TokenKind::Assign, "Expected ':=' after parameter list in 'def'");
 
   if (check(TokenKind::OpenBrace) && isBlockBody()) {
-    consume(TokenKind::OpenBrace, "Expected '{'");
-    ScriptBody body = parseScriptBody();
-    consume(TokenKind::CloseBrace, "Expected '}' after block body");
+    ScriptBody body = parseBlockBody();
     return DefDeclaration{
         .effect     = effect,
         .name       = std::string(nameTok.text),
@@ -451,6 +485,7 @@ DefDeclaration Parser::parseDefDeclaration() {
 }
 
 PathExpression Parser::parsePathExpression(bool allowCloneTail) {
+  const std::size_t start = current_.loc.offset;
   // A leading '/' has no anchor to read from: PartialPathFunctor (§4.12.3).
   const bool isFunctor = check(TokenKind::Slash);
   bool implicitContext = false;
@@ -552,6 +587,11 @@ PathExpression Parser::parsePathExpression(bool allowCloneTail) {
       break;
     }
   }
+
+  // `{` before a keyword, and `find` with no '(', begin a path and no part of
+  // one. A caller that reads paths until a bracket closes would wait for ever.
+  if (current_.loc.offset == start)
+    throw ParseError("Expected a path", current_.loc);
 
   std::optional<CloneTail> cloneTail;
   if (allowCloneTail && check(TokenKind::CloneJoin)) {
@@ -797,23 +837,7 @@ AnchorNode Parser::parseAnchorNode() {
         !check(TokenKind::CloseBrace) && !check(TokenKind::CloseParen) &&
         !check(TokenKind::Percent) && !check(TokenKind::CloneJoin) &&
         !check(TokenKind::EndOfFile)) {
-      if (check(TokenKind::StringLiteral)) {
-        Token sTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = sTok.stringValue;
-      } else if (check(TokenKind::IntegerLiteral)) {
-        Token iTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::to_string(iTok.intValue);
-      } else if (check(TokenKind::FloatLiteral)) {
-        Token fTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::to_string(fTok.floatValue);
-      } else if (check(TokenKind::Identifier)) {
-        Token idTok = advance();
-        cv.kind     = CreateValue::Kind::Literal;
-        cv.literal  = std::string(idTok.text);
-      }
+      if (auto written = parseCreateLiteral()) cv = std::move(*written);
     }
     AnchorNode node{.kind = AnchorKind::Create, .createValue = std::move(cv)};
     if (check(TokenKind::GreaterThan) && !isNextTokenComparisonOperand()) {
@@ -867,11 +891,7 @@ PathStep Parser::parsePathStep(bool requireSlash) {
       continue;
     }
 
-    Token next         = peekToken();
-    const bool isClamp = next.is(TokenKind::IntegerLiteral) ||
-                         next.is(TokenKind::Minus) || next.is(TokenKind::Plus);
-
-    if (isClamp) {
+    if (beginsRangeClamp()) {
       clamp = parseRangeClamp();
     } else {
       consume(TokenKind::OpenBracket, "Expected '['");
@@ -1111,26 +1131,15 @@ StepSelector Parser::parseStepSelector() {
         !check(TokenKind::CloseBrace) && !check(TokenKind::CloseParen) &&
         !check(TokenKind::Percent) && !check(TokenKind::CloneJoin) &&
         !check(TokenKind::EndOfFile)) {
-      if (check(TokenKind::StringLiteral)) {
-        Token sTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = sTok.stringValue;
-      } else if (check(TokenKind::Variable)) {
+      if (check(TokenKind::Variable)) {
         cv.kind = CreateValue::Kind::Expression;
         cv.expr = std::make_shared<ValueExpr>(parseValueExpr());
-      } else if (check(TokenKind::Identifier)) {
-        Token idTok = advance();
-        cv.kind     = CreateValue::Kind::Literal;
-        cv.literal  = std::string(idTok.text);
-      } else if (check(TokenKind::IntegerLiteral) ||
-                 check(TokenKind::FloatLiteral)) {
-        Token numTok = advance();
-        cv.kind      = CreateValue::Kind::Literal;
-        cv.literal   = std::string(numTok.text);
+      } else if (auto written = parseCreateLiteral()) {
+        cv = std::move(*written);
       } else {
         Token bTok = advance();
         cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::string(bTok.text);
+        cv.literal = {std::string(bTok.text)};
       }
     }
     creates.push_back(std::move(cv));
@@ -1143,6 +1152,18 @@ StepSelector Parser::parseStepSelector() {
       .placement = placement,
       .creates   = std::move(creates),
   };
+}
+
+bool Parser::beginsRangeClamp() {
+  // `[2]` and `[1, -2]` are places on the stream; `[1 < 2]` and `[+d.t]` begin
+  // as they do and are conditions.
+  const Token first = peekToken();
+  Lexer ahead{lexer_};
+  const bool isSigned = first.is(TokenKind::Minus) || first.is(TokenKind::Plus);
+  const Token number  = isSigned ? ahead.nextToken() : first;
+  if (!number.is(TokenKind::IntegerLiteral)) return false;
+  const Token after = ahead.nextToken();
+  return after.is(TokenKind::CloseBracket) || after.is(TokenKind::Comma);
 }
 
 RangeClamp Parser::parseRangeClamp() {
@@ -1203,35 +1224,42 @@ YieldMode Parser::parseYield() {
   return YieldMode::Default;
 }
 
+std::optional<CreateValue> Parser::parseCreateLiteral() {
+  CreateValue made{.kind = CreateValue::Kind::Literal};
+  if (check(TokenKind::StringLiteral)) {
+    made.literal.value = advance().stringValue;
+  } else if (check(TokenKind::Identifier)) {
+    made.literal.value = std::string(advance().text);
+  } else if (check(TokenKind::IntegerLiteral)) {
+    made.spelled       = current_.text;
+    made.literal.value = advance().intValue;
+  } else if (check(TokenKind::FloatLiteral)) {
+    made.spelled       = current_.text;
+    made.literal.value = advance().floatValue;
+  } else {
+    return std::nullopt;
+  }
+  return made;
+}
+
 CloneTail Parser::parseCloneTail() {
   std::vector<CloneOperand> operands;
   while (match(TokenKind::CloneJoin)) {
     CloneOperand op;
     if (match(TokenKind::Percent)) {
       CreateValue cv;
-      if (check(TokenKind::StringLiteral)) {
-        Token sTok = advance();
-        cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = sTok.stringValue;
-      } else if (check(TokenKind::Variable)) {
+      if (check(TokenKind::Variable)) {
         cv.kind = CreateValue::Kind::Expression;
         cv.expr = std::make_shared<ValueExpr>(parseValueExpr());
-      } else if (check(TokenKind::Identifier)) {
-        Token idTok = advance();
-        cv.kind     = CreateValue::Kind::Literal;
-        cv.literal  = std::string(idTok.text);
-      } else if (check(TokenKind::IntegerLiteral) ||
-                 check(TokenKind::FloatLiteral)) {
-        Token numTok = advance();
-        cv.kind      = CreateValue::Kind::Literal;
-        cv.literal   = std::string(numTok.text);
+      } else if (auto written = parseCreateLiteral()) {
+        cv = std::move(*written);
       } else if (!check(TokenKind::CloneJoin) && !check(TokenKind::Comma) &&
                  !check(TokenKind::CloseBrace) &&
                  !check(TokenKind::CloseParen) &&
                  !check(TokenKind::EndOfFile)) {
         Token bTok = advance();
         cv.kind    = CreateValue::Kind::Literal;
-        cv.literal = std::string(bTok.text);
+        cv.literal = {std::string(bTok.text)};
       }
       op.bareCreate = std::move(cv);
     } else {
@@ -1269,9 +1297,11 @@ ExecutionBlock Parser::parseExecutionBlock() {
   if (check(TokenKind::KwReturn) || check(TokenKind::KwWeave) ||
       check(TokenKind::KwIf)) {
     action = parseActionClause();
-  } else if (!bindings.empty() &&
+  } else if (!where && std::ranges::all_of(bindings, holdsLet) &&
              (check(TokenKind::Semicolon) || check(TokenKind::CloseBrace) ||
               check(TokenKind::EndOfFile))) {
+    // What a `let` names is there for the statements after it, and at the end
+    // of a query for the session's next ones.
     action = ActionClause{.clause = ReturnClause{}};
   } else {
     action = parseActionClause();
@@ -2126,15 +2156,30 @@ bool Parser::isBlockBody() {
   return false;
 }
 
+ScriptBody Parser::parseBlockBody() {
+  consume(TokenKind::OpenBrace, "Expected '{'");
+  ScriptBody body = parseScriptBody();
+  // Its names go with the call, so a last `let` is of no use to anything.
+  const auto *last = body.statements.empty()
+                         ? nullptr
+                         : std::get_if<ExecutionBlock>(&body.statements.back());
+  const auto *returned =
+      last ? std::get_if<ReturnClause>(&last->action.clause) : nullptr;
+  if (returned && returned->items.empty())
+    throw ParseError("Expected 'return', 'weave' or 'if' after the last 'let' "
+                     "of a block body",
+                     current_.loc);
+  consume(TokenKind::CloseBrace, "Expected '}' after block body");
+  return body;
+}
+
 PathLambda Parser::parsePathLambda() {
   consume(TokenKind::OpenParen, "Expected '(' after '\\'");
   std::vector<LambdaParam> params = parseLambdaParams();
   consume(TokenKind::CloseParen, "Expected ')' after lambda parameter list");
 
   if (check(TokenKind::OpenBrace) && isBlockBody()) {
-    consume(TokenKind::OpenBrace, "Expected '{'");
-    ScriptBody body = parseScriptBody();
-    consume(TokenKind::CloseBrace, "Expected '}' after block body");
+    ScriptBody body = parseBlockBody();
     return PathLambda{
         .params = std::move(params),
         .body   = std::make_shared<ScriptBody>(std::move(body)),

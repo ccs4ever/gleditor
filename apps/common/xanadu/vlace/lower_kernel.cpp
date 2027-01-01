@@ -252,28 +252,29 @@ Pattern clonePattern(const PatternNode &p) {
 
 Expr cloneExpr(const ExprNode &e) {
   const DepthGuard depth;
-  auto out  = std::make_unique<ExprNode>();
-  out->loc  = e.loc;
-  out->node = std::visit(
+  auto out    = std::make_unique<ExprNode>();
+  out->loc    = e.loc;
+  out->needed = e.needed;
+  out->node   = std::visit(
       [](const auto &n) -> decltype(ExprNode::node) {
         using T = std::decay_t<decltype(n)>;
         if constexpr (std::is_same_v<T, ELet>) {
           ELet l{.recursive = n.recursive, .bindings = {}, .body = nullptr};
           for (const auto &b : n.bindings)
             l.bindings.push_back(Binding{.pattern = clonePattern(*b.pattern),
-                                         .value   = cloneExpr(*b.value)});
+                                           .value   = cloneExpr(*b.value)});
           l.body = cloneExpr(*n.body);
           return l;
         } else if constexpr (std::is_same_v<T, EIf>) {
           return EIf{.cond = cloneExpr(*n.cond),
-                     .then = cloneExpr(*n.then),
-                     .elze = cloneExpr(*n.elze)};
+                       .then = cloneExpr(*n.then),
+                       .elze = cloneExpr(*n.elze)};
         } else if constexpr (std::is_same_v<T, ECase>) {
           ECase c{.scrutinee = cloneExpr(*n.scrutinee), .alts = {}};
           for (const auto &a : n.alts) {
             Alt alt{.pattern = clonePattern(*a.pattern),
-                    .guard   = std::nullopt,
-                    .body    = cloneExpr(*a.body)};
+                      .guard   = std::nullopt,
+                      .body    = cloneExpr(*a.body)};
             if (a.guard) alt.guard = cloneExpr(**a.guard);
             c.alts.push_back(std::move(alt));
           }
@@ -286,7 +287,7 @@ Expr cloneExpr(const ExprNode &e) {
           return EApp{.fn = cloneExpr(*n.fn), .arg = cloneExpr(*n.arg)};
         } else if constexpr (std::is_same_v<T, EBinOp>) {
           return EBinOp{
-              .op = n.op, .lhs = cloneExpr(*n.lhs), .rhs = cloneExpr(*n.rhs)};
+                .op = n.op, .lhs = cloneExpr(*n.lhs), .rhs = cloneExpr(*n.rhs)};
         } else if constexpr (std::is_same_v<T, EList>) {
           EList l;
           for (const auto &x : n.elems) l.elems.push_back(cloneExpr(*x));
@@ -1587,9 +1588,6 @@ namespace {
 Lowered<std::optional<Operand>> lowerLetCore(LowerContext &ctx, const ELet &e,
                                              bool tail) {
   const DepthGuard depth;
-  // The type checker and the evaluator this replaces both treat `let` as a
-  // recursive group, so every right-hand side sees every name; `recursive` is
-  // not consulted.
   for (const auto &b : e.bindings) {
     if (!std::holds_alternative<PVar>(b.pattern->node)) {
       return fail(CompileError::NonExhaustiveMatch,
@@ -1599,27 +1597,38 @@ Lowered<std::optional<Operand>> lowerLetCore(LowerContext &ctx, const ELet &e,
     }
   }
   const auto scope = ctx.pushScope(ScopeKind::Block);
-  std::vector<std::optional<Operand>> thunks;
-  thunks.reserve(e.bindings.size());
-  for (const auto &b : e.bindings) {
-    const auto &name = std::get<PVar>(b.pattern->node).name;
-    if (std::holds_alternative<ELiteral>(b.value->node)) {
-      // A literal cannot refer to any name, so it needs no thunk.
-      auto constant = lowerExpr(ctx, *b.value);
-      if (!constant) return std::unexpected(constant.error());
-      ctx.bind(name, *constant);
-      thunks.emplace_back(std::nullopt);
-      continue;
+  if (e.recursive) {
+    // Every right-hand side sees every name, so the cells they name are there
+    // before any code is.
+    std::vector<std::optional<Operand>> thunks;
+    thunks.reserve(e.bindings.size());
+    for (const auto &b : e.bindings) {
+      const auto &name = std::get<PVar>(b.pattern->node).name;
+      if (std::holds_alternative<ELiteral>(b.value->node)) {
+        // A literal cannot refer to any name, so it needs no thunk.
+        auto constant = lowerExpr(ctx, *b.value);
+        if (!constant) return std::unexpected(constant.error());
+        ctx.bind(name, *constant);
+        thunks.emplace_back(std::nullopt);
+        continue;
+      }
+      const auto cell = freshThunkCell(ctx);
+      ctx.bind(name, cell);
+      thunks.emplace_back(cell);
     }
-    const auto cell = freshThunkCell(ctx);
-    ctx.bind(name, cell);
-    thunks.emplace_back(cell);
-  }
-  for (std::size_t i = 0; i < e.bindings.size(); ++i) {
-    if (!thunks[i]) continue;
-    if (auto installed = installThunk(ctx, *thunks[i], *e.bindings[i].value);
-        !installed)
-      return std::unexpected(installed.error());
+    for (std::size_t i = 0; i < e.bindings.size(); ++i) {
+      if (!thunks[i]) continue;
+      if (auto installed = installThunk(ctx, *thunks[i], *e.bindings[i].value);
+          !installed)
+        return std::unexpected(installed.error());
+    }
+  } else {
+    // A right-hand side sees the names before it (§5.2), not its own.
+    for (const auto &b : e.bindings) {
+      auto value = lowerLazy(ctx, *b.value);
+      if (!value) return std::unexpected(value.error());
+      ctx.bind(std::get<PVar>(b.pattern->node).name, *value);
+    }
   }
   if (tail) return lowerExprTail(ctx, *e.body);
   auto body = lowerExpr(ctx, *e.body);
@@ -2835,7 +2844,10 @@ bool isDeclaredHere(LowerContext &ctx, const std::string_view name) {
   return found != top.end() && found->second.decl != nullptr;
 }
 
-Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
+namespace {
+
+/// lowerLazy, whether or not the value is sure to be read.
+Lowered<Operand> lowerWaiting(LowerContext &ctx, const ExprNode &e) {
   if (const auto *var = std::get_if<EVar>(&e.node)) {
     // A variable names an existing thunk or value; delaying it again would
     // only add a layer.
@@ -2852,6 +2864,16 @@ Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
   }
   if (isStaticWhnf(ctx, e)) return lowerExpr(ctx, e);
   return delayedThunk(ctx, e);
+}
+
+} // namespace
+
+Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
+  auto value = lowerWaiting(ctx, e);
+  if (!value || !e.needed) return value;
+  // The cell goes on as it is, and holds its value from here on.
+  if (auto forced = forceOperand(ctx, *value, e.loc); !forced) return forced;
+  return value;
 }
 
 Lowered<Operand> forceOperand(LowerContext &ctx, Operand value,

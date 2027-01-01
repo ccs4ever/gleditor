@@ -224,11 +224,7 @@ VQLCompiler::compileBuiltinInvocation(const FunctionInvocation &invocation,
   emitInput(op, input);
   const CellRef result = core_.arena().makeCell();
   emitOutput(op, result);
-  const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
-  emitInput(box, result);
-  const CellRef boxed = core_.arena().makeCell();
-  emitOutput(box, boxed);
-  return boxed;
+  return emitBoxed(result);
 }
 
 std::vector<CellRef>
@@ -244,7 +240,7 @@ VQLCompiler::compileArgument(const ValueExpr &argument,
              found != varBindings_.end() && found->second)
       held = {*found->second};
     else
-      refuseUnboundSelf(*name);
+      refuseUnboundName(*name);
     if (!shapeUse.consumes) refuseShapeCells(held, shapeUse.use);
     refuseForeignViews(held);
     return held;
@@ -351,11 +347,11 @@ std::vector<CellRef> VQLCompiler::compileClosureInvocation(
   // A call through a name has no anchor to refuse an unbound `$self` at, so
   // the callee is read here.
   if (const auto *name = std::get_if<std::string>(&invocation.callee.kind))
-    refuseUnboundSelf(*name);
+    refuseUnboundName(*name);
   else if (const auto *path = std::get_if<std::shared_ptr<PathExpression>>(
                &invocation.callee.kind);
            path && *path && namesBareVariable(**path))
-    refuseUnboundSelf((*path)->anchor.name);
+    refuseUnboundName((*path)->anchor.name);
   const auto calleeValues    = compileArgument(invocation.callee, context);
   const CellRef calleeStream = normalizeFrameStream(calleeValues);
   const std::vector<CellRef> contextValues =
@@ -1251,9 +1247,14 @@ std::vector<CellRef> VQLCompiler::compileReusableFrameCall(
     std::vector<std::string> requiredProgramCaptureNames,
     const bool tailPosition) {
   const auto callerCaptureCells = [this](const std::string &name) {
-    // A def has no closure of its own to name: its free `$self` is the
-    // caller's, and a caller with none has nothing to give it.
-    refuseUnboundSelf(name);
+    // A def's free name is the caller's, and a caller with none has nothing
+    // to give it. A name that a default of rest arguments reads is needed only
+    // by a call that has some, and that call is refused on its own.
+    if (!std::ranges::any_of(frameConditionalRequiredDefaultCaptureBindings_,
+                             [&name](const auto &entry) {
+                               return std::ranges::contains(entry.second, name);
+                             }))
+      refuseUnboundName(name);
     if (const auto found = streamBindings_.find(name);
         found != streamBindings_.end())
       return found->second;

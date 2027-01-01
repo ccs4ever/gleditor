@@ -169,7 +169,8 @@ TEST(EmittedShapeConformanceTest, VqlExecutableAndModule) {
       // A destructuring contract: its scopes cut to ChoiceDepth and to the
       // depth offsets VQL adds to it.
       "def reveal($items: Stream<Cell { .: $title: String }>): String := "
-      "$title; let $p := %\"paper\"; $p/d.items%\"first\"; "
+      "$title; let $title := \"outer\"; let $p := %\"paper\"; "
+      "$p/d.items%\"first\"; "
       "reveal($p/d.items)",
       // A def that writes keeps its parameter guard (a read-only def omits it,
       // TAILGEN-a), so this case reaches the guard's cut barrier.

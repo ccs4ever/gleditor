@@ -336,7 +336,11 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
           return std::abs(value);
       }
     }
-    if (mon->verb() == TokenKind::Not) {
+    // Anything but 0 and 1 is left for the emitted check to refuse.
+    if (mon->verb() == TokenKind::Not &&
+        (std::holds_alternative<bool>(*foldedR) ||
+         *foldedR == CellValue{std::int64_t{0}} ||
+         *foldedR == CellValue{std::int64_t{1}})) {
       return !zigzag::vortex::VortexCore::evaluateTruthiness(*foldedR);
     }
   }
@@ -407,13 +411,9 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
       if (r == 0.0) return std::nullopt;
       return CellValue(toD(*lVal) / r);
     }
-    case TokenKind::Magnitude: {
-      std::int64_t mod = toI(*rVal);
-      if (mod == 0 ||
-          (toI(*lVal) == std::numeric_limits<std::int64_t>::min() && mod == -1))
-        return std::nullopt;
-      return CellValue(toI(*lVal) % mod);
-    }
+    case TokenKind::Magnitude:
+      if (isFloat) return lower::foldedResidue(toD(*rVal), toD(*lVal));
+      return lower::foldedResidue(toI(*rVal), toI(*lVal));
     case TokenKind::Ceiling:
       return isFloat ? CellValue(std::max(toD(*lVal), toD(*rVal)))
                      : CellValue(std::max(toI(*lVal), toI(*rVal)));
@@ -591,6 +591,12 @@ std::optional<CellRef> VPLCompiler::compileVector(const VectorExpr &expr) {
     return lower::lowerVectorOfRanks(ctx, expr, cells);
   }
   LowerContext ctx(*this);
+  // A literal's cell is its own already, and rankOfCells copies each value
+  // into a new cell in the body of a function.
+  if (!inWritten_)
+    for (std::size_t index = 0; index < cells.size(); ++index)
+      if (dynamic_cast<const ScalarExpr *>(elements[index].get()) == nullptr)
+        cells[index] = lower::ownCell(ctx, cells[index]);
   const auto first   = lower::rankOfCells(ctx, cells, core_.dims().step);
   auto &dependencies = rankDependencies_[first];
   for (const auto cell : cells) {
@@ -960,11 +966,8 @@ std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
     return out;
   }
   case TokenKind::Not: {
-    CellRef op  = emitOp(OpcodeKind::Not, "#NOT");
-    CellRef out = core_.arena().makeCell();
-    emitInput(op, *rCell);
-    emitOutput(op, out);
-    return out;
+    LowerContext scalarCtx(*this);
+    return lower::emitNot(scalarCtx, *rCell);
   }
   case TokenKind::Divide: {
     // Reciprocal on doubles, refusing a zero and text as the dyadic form does.
@@ -1167,6 +1170,7 @@ void VPLCompiler::start(const CompilationOptions &options) {
   lastResultBounds_.clear();
   lastResultDependencies_.clear();
   version_.clear();
+  innerCode_.clear();
   inWritten_ = false;
 
   for (const auto &[name, binding] : options.initialBindings) {

@@ -218,6 +218,128 @@ TEST(VlaceTextIsNotNumericTest, ArithmeticOnNonNumbersIsRejected) {
   EXPECT_EQ(code("0 - \"x\""), "TypeMismatch");
 }
 
+// -- Definitions are typed one after the other (§5.5) -------------------------
+
+// A function that another one uses at one type is still general for the rest,
+// wherever each of them stands.
+TEST(VlaceTypesTest, ADefinitionKeepsItsGenerality) {
+  EXPECT_EQ(ty("i x = x ; g y = i 1 ; i \"a\""), "String");
+  EXPECT_EQ(ty("g y = i 1 ; i x = x ; i \"a\""), "String");
+  EXPECT_EQ(ty("letrec i = fn x => x ; g = fn y => i 1 in i \"a\""), "String");
+  // As std:fun has them: reverse uses foldl and flip at list types.
+  const std::string library =
+      "flip f x y = f y x ; "
+      "foldl f z xs = case xs of [] => z ; (h : t) => foldl f (f z h) t ; "
+      "reverse xs = foldl (flip cons) [] xs ; cons h t = h : t ; ";
+  EXPECT_EQ(ty(library + "flip"), "(a -> b -> c) -> b -> a -> c");
+  EXPECT_EQ(ty(library + "foldl (fn a b => a + b) 0 [1, 2]"), "Int");
+}
+
+// Definitions that use each other have one type among themselves.
+TEST(VlaceTypesTest, DefinitionsThatNeedEachOtherAreTypedTogether) {
+  EXPECT_EQ(ty("even n = if n == 0 then True else odd (n - 1) ; "
+               "odd n = if n == 0 then False else even (n - 1) ; odd"),
+            "Int -> Bool");
+  EXPECT_EQ(code("f x = g 1 ; g y = f \"a\" ; f 1"), "TypeMismatch");
+  // A name bound inside is no use of the definition.
+  EXPECT_EQ(ty("f x = (fn g => g 1) (fn n => n) ; g y = f y ; (f \"a\", g 1)"),
+            "Tuple Int Int");
+}
+
+TEST(VlaceTypesTest, ALetDoesNotSeeItself) {
+  EXPECT_EQ(ty("let x = \"a\" in let x = (x, 1) in x"), "Tuple String Int");
+  EXPECT_EQ(code("let f = fn n => f n in f 1"), "UnboundIdentifier");
+  EXPECT_EQ(ty("let a = 1 ; b = (a, a) in b"), "Tuple Int Int");
+  EXPECT_EQ(ty("letrec f = fn n => if n == 0 then 0 else f (n - 1) in f"),
+            "Int -> Int");
+}
+
+// -- A `type` names a type (§5.5) ---------------------------------------------
+
+TEST(VlaceTypesTest, ATypeDeclarationIsAnotherNameForAType) {
+  EXPECT_EQ(ty("type N = Int ; data W = W N ; W 3"), "W");
+  EXPECT_EQ(ty("data W = W N ; type N = Int ; W"), "Int -> W");
+  EXPECT_EQ(ty("type L a = [a] ; type F a b = a -> L b ; "
+               "data W = W { f :: F Int Bool } ; f"),
+            "W -> Int -> [Bool]");
+  EXPECT_EQ(code("type N = Int ; data W = W N ; W \"a\""), "TypeMismatch");
+}
+
+TEST(VlaceTypesTest, ATypeDeclarationThatMeansNothingIsRefused) {
+  EXPECT_EQ(code("type A = B ; type B = A ; 1"), "OccursCheckFailed");
+  EXPECT_EQ(code("type A = [A] ; 1"), "OccursCheckFailed");
+  EXPECT_EQ(code("type L a = [a] ; data W = W L ; 1"), "TypeMismatch");
+  EXPECT_EQ(code("type N = Int ; data W = W (N Int) ; 1"), "TypeMismatch");
+}
+
+// -- A case covers every value (§5.5) -----------------------------------------
+
+// The refusal of @p src, whole, or its type.
+std::string refusal(std::string_view src) {
+  const auto prog = Parser(src).parseProgram();
+  if (!prog) return "parse: " + prog.error().detail;
+  const auto type = TypeChecker{}.checkProgram(*prog);
+  return type ? *type
+              : std::string(compileErrorName(type.error().code)) + ": " +
+                    type.error().detail;
+}
+
+TEST(VlaceTypesTest, ACaseThatLeavesValuesOutIsRefused) {
+  const auto misses = [](const std::string &what) {
+    return "NonExhaustiveMatch: case on " + what;
+  };
+  EXPECT_EQ(refusal("f x = case x of (Some y) => y ; 1"),
+            misses("Option a misses None"));
+  EXPECT_EQ(refusal("case [1] of [] => 0 ; [x] => 1"),
+            misses("[Int] misses (_ : (_ : _))"));
+  EXPECT_EQ(refusal("case 1 of 1 => 2"), misses("Int misses _"));
+  EXPECT_EQ(refusal("case (1, True) of (1, _) => 1 ; (_, True) => 2"),
+            misses("Tuple Int Bool misses (_, False)"));
+  EXPECT_EQ(refusal("data T = A | B | C ; f x = case x of A => 1 ; C => 2 ; f"),
+            misses("T misses B"));
+  EXPECT_EQ(refusal("data P = P { x :: Int, y :: Bool } ; "
+                    "f p = case p of P { y = True } => 1 ; f"),
+            misses("P misses (P _ False)"));
+  // A guard may be false.
+  EXPECT_EQ(refusal("f x = case x of Some n if n > 0 => 1 ; None => 2 ; f"),
+            misses("Option Int misses (Some _)"));
+  EXPECT_EQ(refusal("case 1 of n if True => 1"), misses("Int misses _"));
+}
+
+TEST(VlaceTypesTest, ACaseThatCoversItsTypeNeedsNoCatchAll) {
+  EXPECT_EQ(ty("case [1] of [] => 0 ; [x] => 1 ; (x : y : t) => 2"), "Int");
+  EXPECT_EQ(ty("case (1, True) of (1, _) => 1 ; (_, True) => 2 ; "
+               "(n, False) => n"),
+            "Int");
+  EXPECT_EQ(ty("f x = case x of Some n if n > 0 => 1 ; None => 2 ; "
+               "Some _ => 3 ; f"),
+            "Option Int -> Int");
+  EXPECT_EQ(ty("data T a = L | B (T a) a (T a) ; "
+               "f t = case t of L => 0 ; B L _ _ => 1 ; B _ _ L => 2 ; "
+               "B (B _ _ _) _ (B _ _ _) => 3 ; f"),
+            "T a -> Int");
+  EXPECT_EQ(ty("data P = P { x :: Int, y :: Bool } ; "
+               "f p = case p of P { y = True } => 1 ; P { x = n } => n ; f"),
+            "P -> Int");
+}
+
+// A long literal and patterns that double the work with each column end.
+TEST(VlaceTypesTest, TheCheckOfACaseIsBounded) {
+  std::string source  = "case t of ";
+  constexpr int width = 24;
+  for (int row = 0; row < width; ++row) {
+    source += "(";
+    for (int column = 0; column < width; ++column)
+      source +=
+          std::string(column == 0 ? "" : ", ") + (column == row ? "True" : "_");
+    source += ") => 1 ; ";
+  }
+  EXPECT_NE(refusal("f t = " + source + "_ => 0 ; f"), "");
+  std::string list = "case [1] of [1";
+  for (int i = 0; i < 3000; ++i) list += ", 1";
+  EXPECT_NE(refusal(list + "] => 1 ; _ => 0"), "");
+}
+
 // -- Long and deep programs do not crash the host ----------------------------
 
 namespace {
@@ -235,6 +357,17 @@ std::string intList(std::size_t count) {
   }
   return src + "]";
 }
+// A parameter has one pattern, so that is to fit every value (spec §5.5).
+TEST(VlaceTypesTest, AParameterFitsEveryValue) {
+  for (const auto *const source :
+       {"f 0 = 1 ; f 0", "fn (Some x) => x", "f (x : t) = x ; f [1]",
+        "f (a, True) = a ; f (1, True)"})
+    EXPECT_NE(ty(source).find("NonExhaustiveMatch"), std::string::npos)
+        << source;
+  EXPECT_EQ(ty("f (a, b) _ = a ; f (1, 2) 3"), "Int");
+  EXPECT_EQ(ty("data Box a = Box a ; f (Box x) = x ; f (Box 1)"), "Int");
+}
+
 } // namespace
 
 // A list literal of n elements used to parse into n nested `:` nodes that the

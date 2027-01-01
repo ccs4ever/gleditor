@@ -4,6 +4,9 @@
  */
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
+#include <string_view>
 #include <vector>
 
 #include "common/xanadu/vlace/lexer.hpp"
@@ -139,6 +142,81 @@ TEST(VlaceLexerTest, PrimedIdentifier) {
   auto b = lex.nextToken();
   EXPECT_EQ(b.kind, TokenKind::Identifier);
   EXPECT_EQ(b.text, "acc1");
+}
+
+// A `-` right before a digit is the sign of a literal where a value is wanted,
+// and subtracts after one.
+TEST(VlaceLexerTest, NegativeLiterals) {
+  const auto ofLiterals = [](const std::string_view source) {
+    std::vector<std::int64_t> out;
+    for (const auto &token : Lexer(source).tokenizeAll())
+      if (token.is(TokenKind::IntegerLiteral)) out.push_back(token.intValue);
+    return out;
+  };
+  using Values = std::vector<std::int64_t>;
+  EXPECT_EQ(ofLiterals("= -1"), (Values{-1}));
+  EXPECT_EQ(ofLiterals("(-1, -2) [-3] => -4 ; -5 in -6"),
+            (Values{-1, -2, -3, -4, -5, -6}));
+  EXPECT_EQ(ofLiterals("3 - -4"), (Values{3, -4}));
+  EXPECT_EQ(ofLiterals("3 -4 x-5 (x) -6 [x]-7"), (Values{3, 4, 5, 6, 7}));
+  EXPECT_EQ(ofLiterals("= - 1"), (Values{1}));
+  constexpr auto lowest = std::numeric_limits<std::int64_t>::min();
+  EXPECT_EQ(ofLiterals("= -9223372036854775808"), (Values{lowest}));
+  EXPECT_EQ(ofLiterals("= -0x8000000000000000, -0xFF"), (Values{lowest, -255}));
+  EXPECT_EQ(ofLiterals("= 0x8000000000000000, 9223372036854775808"), Values{});
+
+  Lexer fraction("-1.5e1");
+  const auto token = fraction.nextToken();
+  EXPECT_EQ(token.kind, TokenKind::FloatLiteral);
+  EXPECT_DOUBLE_EQ(token.floatValue, -15.0);
+}
+
+TEST(VlaceLexerTest, ACharacterByItsNumber) {
+  Lexer lex(R"('\u00e9' '\u0041' '\u20AC')");
+  const auto accented = lex.nextToken();
+  EXPECT_EQ(accented.kind, TokenKind::CharLiteral);
+  EXPECT_EQ(accented.intValue, 0xE9);
+  EXPECT_EQ(accented.stringValue, "\xC3\xA9");
+  const auto letter = lex.nextToken();
+  EXPECT_EQ(letter.intValue, 'A');
+  EXPECT_EQ(letter.stringValue, "A");
+  const auto euro = lex.nextToken();
+  EXPECT_EQ(euro.intValue, 0x20AC);
+  EXPECT_EQ(euro.stringValue, "\xE2\x82\xAC");
+
+  for (const std::string_view wrong :
+       {R"('\u')", R"('\u00e')", R"('\u00eg')", R"('\ud800')", R"('\u00e99')"})
+    EXPECT_EQ(Lexer(wrong).nextToken().kind, TokenKind::Error) << wrong;
+}
+
+TEST(VlaceLexerTest, ACharacterAsItIs) {
+  Lexer lex("'\xC3\xA9' '\xE2\x82\xAC' '\xF0\x9F\x98\x80' 'a'");
+  for (const auto &[code, text] :
+       {std::pair{0xE9, "\xC3\xA9"}, std::pair{0x20AC, "\xE2\x82\xAC"},
+        std::pair{0x1F600, "\xF0\x9F\x98\x80"}, std::pair{'a' + 0, "a"}}) {
+    const auto token = lex.nextToken();
+    EXPECT_EQ(token.kind, TokenKind::CharLiteral) << text;
+    EXPECT_EQ(token.intValue, code);
+    EXPECT_EQ(token.stringValue, text);
+  }
+  // Two characters, and bytes that are none.
+  for (const std::string_view wrong :
+       {"'ab'", "'\xC3\xA9x'", "'\xC3'", "'\xA9'", "'\xC0\x80'",
+        "'\xED\xA0\x80'", "'\xF4\x90\x80\x80'", "'\xFF'"})
+    EXPECT_EQ(Lexer(wrong).nextToken().kind, TokenKind::Error) << wrong;
+}
+
+TEST(VlaceLexerTest, ATextNamesCharactersByTheirNumber) {
+  Lexer lex(R"("caf\u00e9 \u20AC\n" "\\u0041")");
+  EXPECT_EQ(lex.nextToken().stringValue, "caf\xC3\xA9 \xE2\x82\xAC\n");
+  EXPECT_EQ(lex.nextToken().stringValue, "\\u0041");
+  for (const std::string_view wrong :
+       {R"("\u12")", R"("\u")", R"("\uzzzz")", R"("\ud800")"}) {
+    const auto token = Lexer(wrong).nextToken();
+    EXPECT_EQ(token.kind, TokenKind::Error) << wrong;
+    EXPECT_NE(token.stringValue.find("four hexadecimal digits"),
+              std::string::npos);
+  }
 }
 
 } // namespace

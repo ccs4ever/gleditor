@@ -250,4 +250,98 @@ TEST(VlaceParserTest, DollarLowestPrecedence) {
   EXPECT_TRUE(std::holds_alternative<EBinOp>(top.rhs->node)); // x + 1
 }
 
+// Text that no expression can go on with is refused, not dropped.
+TEST(VlaceParserTest, NothingMayFollowTheProgramsExpression) {
+  for (const std::string_view source :
+       {"7 ) 3", "7 ; 3", "1 <+> 2", "f x = x ; f 1 ] 2", "1 ? 2"}) {
+    const auto program = Parser(source).parseProgram();
+    ASSERT_FALSE(program.has_value()) << source;
+    EXPECT_NE(program.error().detail.find("after the program's expression"),
+              std::string::npos)
+        << source << ": " << program.error().detail;
+    EXPECT_FALSE(Parser(source).parseExpressionOnly().has_value()) << source;
+  }
+  EXPECT_TRUE(Parser("f x = x ; f 1 ;").parseProgram().has_value());
+  EXPECT_TRUE(Parser("7 ; -- a comment").parseProgram().has_value());
+}
+
+// a `f` b is f a b, binds tighter than the operators of the table and goes
+// from left to right.
+TEST(VlaceParserTest, AFunctionInBackticksIsAnOperator) {
+  const auto argumentOf = [](const Expr &call) -> const Expr & {
+    return std::get<EApp>(call->node).arg;
+  };
+  const auto functionOf = [](const Expr &call) -> const Expr & {
+    return std::get<EApp>(call->node).fn;
+  };
+  auto e = parseExpr("a `f` b `M.g` c * 2");
+  ASSERT_TRUE(e);
+  ASSERT_TRUE(std::holds_alternative<EBinOp>(e->node));
+  const Expr &outer = std::get<EBinOp>(e->node).lhs;
+  ASSERT_TRUE(std::holds_alternative<EApp>(outer->node));
+  EXPECT_EQ(std::get<EVar>(argumentOf(outer)->node).name, "c");
+  EXPECT_EQ(std::get<EVar>(functionOf(functionOf(outer))->node).name, "M.g");
+  const Expr &inner = argumentOf(functionOf(outer));
+  ASSERT_TRUE(std::holds_alternative<EApp>(inner->node));
+  EXPECT_EQ(std::get<EVar>(argumentOf(inner)->node).name, "b");
+  EXPECT_EQ(std::get<EVar>(functionOf(functionOf(inner))->node).name, "f");
+
+  for (const std::string_view source : {"1 `2` 3", "1 `f 2", "1 `f`"})
+    EXPECT_FALSE(Parser(source).parseExpressionOnly().has_value()) << source;
+}
+
+// A guard may hold any expression: what is in it does not end the case.
+TEST(VlaceParserTest, AGuardMayHoldALetAFunctionOrACase) {
+  for (const std::string_view guard :
+       {"(let x = 0 in True)", "let x = 0 in True", "(fn x => x) True",
+        "(case n of 0 => True ; _ => False)", "f n"}) {
+    const auto source =
+        "case 0 of 1 => 2 ; n if " + std::string{guard} + " => 3 ; _ => 4";
+    for (const auto &written : {source, "(" + source + ")"}) {
+      auto e = parseExpr(written);
+      ASSERT_TRUE(e) << written;
+      ASSERT_TRUE(std::holds_alternative<ECase>(e->node)) << written;
+      EXPECT_EQ(std::get<ECase>(e->node).alts.size(), 3U) << written;
+    }
+  }
+  // What follows the case is still what follows it.
+  const auto program =
+      parseProg("f n = case n of 0 => 1 ; _ => 2 ; if True then f 0 else 3");
+  EXPECT_EQ(program.decls.size(), 1U);
+  EXPECT_TRUE(program.result.has_value());
+  // A definition that is an `if` has one behind what may be a pattern.
+  EXPECT_EQ(parseProg("f n = case n of 0 => 1 ; _ => 2 ; "
+                      "x = if True then f 0 else 3 ; x")
+                .decls.size(),
+            2U);
+}
+
+// One let or letrec binds a name once; a let inside may bind it again.
+TEST(VlaceParserTest, ALetBindsANameOnce) {
+  for (const auto *const source :
+       {"let x = 1 ; x = 2 in x", "letrec x = 1 ; y = 2 ; x = 3 in x",
+        "let (a, b) = (1, 2) ; b = 3 in b"}) {
+    const auto twice = Parser(source).parseExpressionOnly();
+    ASSERT_FALSE(twice.has_value()) << source;
+    EXPECT_EQ(twice.error().code, CompileError::DuplicateDefinition) << source;
+  }
+  for (const auto *const source :
+       {"let x = 1 in let x = 2 in x", "let _ = 1 ; _ = 2 in 3",
+        "let x = (let y = 1 in y) ; y = 2 in x + y"})
+    EXPECT_TRUE(Parser(source).parseExpressionOnly().has_value()) << source;
+}
+
+// A function is not written in clauses: the second would hide the first.
+TEST(VlaceParserTest, ANameIsDefinedOnce) {
+  const auto twice =
+      Parser("f 0 = 1 ;\nf n = n * f (n - 1) ;\nf 3").parseProgram();
+  ASSERT_FALSE(twice.has_value());
+  EXPECT_EQ(twice.error().code, CompileError::DuplicateDefinition);
+  EXPECT_EQ(twice.error().loc.line, 2U);
+  EXPECT_NE(twice.error().detail.find("'f' is defined twice"),
+            std::string::npos);
+  // A name bound inside is another name.
+  EXPECT_TRUE(Parser("f x = x ; g f = f 1 ; g f").parseProgram().has_value());
+}
+
 } // namespace

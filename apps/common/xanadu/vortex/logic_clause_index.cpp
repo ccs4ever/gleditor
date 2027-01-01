@@ -31,6 +31,8 @@
 
 #include "common/xanadu/vortex/logic_clause_index.hpp"
 
+#include "common/xanadu/vortex/string_mark.hpp"
+
 namespace zigzag::vortex::logic {
 
 namespace {
@@ -144,7 +146,9 @@ CellRef copyGround(VortexCore &core, const VortexStdLib &stdlib, CellRef term) {
     default:
       break;
     }
-    return arena.makeCell(arena.textOf(actual));
+    const CellRef text = arena.makeCell(arena.textOf(actual));
+    if (isString(core, actual)) markString(core, text);
+    return text;
   };
   std::vector<Open> stack;
   std::optional<CellRef> result;

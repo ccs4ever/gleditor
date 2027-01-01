@@ -26,6 +26,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/routine_assembler.hpp"
+#include "common/xanadu/vortex/string_mark.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
 
@@ -39,8 +40,9 @@ constexpr std::string_view kBodyFrame = "$body";
 /// The most arguments call/N adds to its goal.
 constexpr std::size_t kMaxCallExtras = 7;
 
-constexpr std::array<std::string_view, 7> kTypeTests{
-    "atom", "atomic", "number", "integer", "float", "compound", "callable"};
+constexpr std::array<std::string_view, 8> kTypeTests{
+    "atom",  "atomic",   "number",   "integer",
+    "float", "compound", "callable", "string"};
 
 struct OrderTest {
   std::string_view name;
@@ -270,7 +272,19 @@ void emitTypeTestOf(CompileContext &ctx, FrameScope &scope, Chain &chain,
                {term, widened}));
     return;
   }
-  if (name == "atom" || name == "callable") refuse(numeric);
+  if (name == "atom" || name == "callable" || name == "string") {
+    const CellRef marked =
+        present(ctx, scope, chain,
+                op(ctx, scope, chain, OpcodeKind::Link,
+                   {term, ctx.core.findOrMintDimension(stringMarkDimension),
+                    constant(ctx, chain, 1)}));
+    if (name == "string") {
+      require(marked);
+      return;
+    }
+    refuse(marked);
+    refuse(numeric);
+  }
   if (name == "callable") return;
   const CellRef compound =
       present(ctx, scope, chain,

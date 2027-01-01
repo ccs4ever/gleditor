@@ -358,7 +358,10 @@ them:
 integers are a later-version prelude module, not a core type. `Bool` is an ordinary ADT, which is
 why `if` lowers to a two-alt `case` on it (§5.6) rather than being primitive. A `Char` is a scalar
 cell distinct from a one-character `String`, as in Haskell. Numeric and comparison operators map to
-VM opcodes per the table in §5.1.
+VM opcodes per the table in §5.1. A `-` right before a digit is the literal's sign where a value is
+wanted, and subtracts after one: `n -7` is `n - 7`, and a call takes `f (-7)`. `\u` and four
+hexadecimal digits name a character in a `Char` and in a `String`, and either takes it as it is, in
+UTF-8: `'é'` is `'\u00e9'`.
 
 ______________________________________________________________________
 
@@ -392,9 +395,9 @@ program may not redefine these levels, though §5.8 lets a module declare new op
 | 0     | `$`                         | right  | low-precedence application (`f $ x` = `f x`)          |
 
 A parenthesised operator is a function (`(+)  :  Int -> Int -> Int`); a backtick turns a function
-into an infix operator (`` x `div` y ``). The **list type is an ordinary ADT**,
-`data List a = Nil | Cons a (List a)`, with `[]` sugar for `Nil`, `(:)` the infix spelling of
-`Cons`, and `[a, b, c]` sugar for `a : b : c : []`; the cons *pattern* `(h : t)` and the
+into an infix operator (`` x `div` y ``), left-associative at level 9. The **list type is an
+ordinary ADT**, `data List a = Nil | Cons a (List a)`, with `[]` sugar for `Nil`, `(:)` the infix
+spelling of `Cons`, and `[a, b, c]` sugar for `a : b : c : []`; the cons *pattern* `(h : t)` and the
 list-literal pattern `[a, b]` desugar the same way (§5.6). This is why §9.1's `(h : t)` both parses
 and lowers.
 
@@ -480,7 +483,10 @@ Vortex §4's associative scope used verbatim: a name on `d.vars`, its binding on
 their right-hand sides are built, so a right-hand side can reference them, and because the bindings
 are thunks (unforced), the forward reference is not yet a cycle to be computed, only a cell to be
 pointed at. A recursive `letrec fib = fn n => ...` is a thunk whose body mentions a `d.vars` cell
-that already exists.
+that already exists. A plain `let` sees the names before it and not its own, so
+`let x = 1 in let x = x + 1 in x` is 2; the bindings of one `let` are there one after the other, as
+`let x = 1 in let y = x in …` is for `let x = 1 ; y = x in …`. One `let` or `letrec` binds a name
+once: a second binding of it is a `CompileError::DuplicateDefinition`.
 
 Because a binding is a thunk on `d.values` and not an assignment, there is no mutation and no order
 dependence beyond data dependence; `let` is sugar over the `std:fun/let` combinator (§7.2), which is
@@ -560,9 +566,12 @@ evaluation order, which this rule does not depend on.
 
 **Exhaustiveness.** The checker verifies that every `case` covers its scrutinee's constructors; a
 non-exhaustive `case` without a catch-all is rejected as `CompileError::NonExhaustiveMatch` (§8.2).
-Guards (§5.4) make exhaustiveness undecidable in general, so a `case` with guards must end in an
-unguarded catch-all (`_ => …`) or be rejected; this keeps the guarantee that a *well-typed* program
-never reaches §6.6's partial-match trap except through the quarantined unchecked mode.
+Guards (§5.4) make exhaustiveness undecidable in general, so an alternative with a guard covers
+nothing: those without one are to cover every value among themselves, with a catch-all (`_ => …`) or
+without. A parameter of a function has one pattern, so that is to fit every value: `f (a, b) = …`
+does, and `f 0 = …` is refused, as is `fn (Some x) => …`. This keeps the guarantee that a *well-typed* program never reaches §6.6's partial-match
+trap except through the quarantined unchecked mode. `head` of `std:fun` is the one exception: it has
+nothing to answer for an empty list, and fails there.
 
 Typeclasses/traits are out of scope for 1.1; §11 records why (dictionary passing is more front end
 than this version specifies — the manifold would carry a dictionary as an ordinary record cell,
@@ -868,6 +877,10 @@ Three operational points v1.0 left implicit and an implementer cannot:
   `let`) and emits a frame-reusing `#Call`; a tail call retains no `mark()`, so the arena does not
   grow across the loop either. This is the single property that decides whether non-trivial
   recursion runs in bounded space, and v1.1 makes it normative.
+  An argument that waits would undo this: in the loop above each `acc + n` waits for the one before
+  it, and reading the last takes a frame for each. So where a function of the program is called by
+  its name, and every way through it reads an argument, the call works that argument out first.
+  An argument that some way through does not read still waits (§6.1).
 
 ______________________________________________________________________
 
@@ -1040,6 +1053,7 @@ enum class CompileError : std::uint8_t {
   NonLinearPattern,      ///< a pattern binds the same variable twice (§5.4)
   NonExhaustiveMatch,
   UnknownModule,         ///< an import names a module that does not resolve (§5.8)
+  DuplicateDefinition,   ///< a program defines one top-level name twice
 };
 
 class Compiler {
@@ -1327,7 +1341,9 @@ ______________________________________________________________________
 
 - **Tail calls are constant-space (resolved, §6.7), but deep non-tail recursion is not.** v1.1 makes
   a tail `#Call` reuse the `d.stack` frame (§6.7), so tail-recursive loops run in bounded space —
-  the gap v1.0 left silent. Non-tail recursion still builds a call chain; the usual accumulator-
+  the gap v1.0 left silent. Non-tail recursion still builds a call chain, and so does a lazy
+  accumulator whose function the compiler cannot see, as in `foldl`. A run lets 10,000 frames nest,
+  or what the setting `vortex.frame.max_depth` says if that is more. Beyond it the usual accumulator-
   passing and strictness (`!`/`seq`) tools apply, and a lazy accumulator remains a space-leak hazard
   (above).
 

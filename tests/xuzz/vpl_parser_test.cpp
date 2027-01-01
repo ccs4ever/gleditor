@@ -228,5 +228,14 @@ TEST(VplParserTest, DualSyntaxParsingEquivalence) {
   compareAstStructure("M ← ⊃C", "M =. >C");
 }
 
+TEST(VplParserTest, ABracketHasToBeClosed) {
+  for (const auto *source :
+       {"v[", "v[1", "v[1; 2", "v[1)", "(1 2", "(1 2]", "(1 2\n3)", "((1) 2",
+        "(v)[1", "{⍵ + 1}[4", "+/ (1 2"})
+    EXPECT_THROW(Parser(source).parseProgram(), std::runtime_error) << source;
+  for (const auto *source : {"v[1]", "v[1; 2]", "((1) 2)", "(v)[1][0]", "v[]"})
+    EXPECT_NO_THROW(Parser(source).parseProgram()) << source;
+}
+
 } // namespace
 } // namespace xanadu::vpl

@@ -78,28 +78,15 @@ CellRef finishRank(LowerContext &ctx, CellRef first, DimRef dimension,
 }
 
 CellRef emitUnary(LowerContext &ctx, TokenKind verb, CellRef item) {
-  const auto out = ctx.core().arena().makeCell();
   switch (verb) {
   case TokenKind::Minus:
+    assertNumeric(ctx, item, "#UNARY_NUMBER", textArithmeticMessage(verb));
+    return emitUnaryOp(ctx, OpcodeKind::Neg, "#NEG", item);
   case TokenKind::Magnitude:
-  case TokenKind::Not: {
-    OpcodeKind opcode      = OpcodeKind::Not;
-    std::string_view label = "#NOT";
-    if (verb == TokenKind::Minus) {
-      opcode = OpcodeKind::Neg;
-      label  = "#NEG";
-    } else if (verb == TokenKind::Magnitude) {
-      opcode = OpcodeKind::Abs;
-      label  = "#ABS";
-    }
-    if (verb != TokenKind::Not) {
-      assertNumeric(ctx, item, "#UNARY_NUMBER", textArithmeticMessage(verb));
-    }
-    const auto op = ctx.emitOp(opcode, label);
-    ctx.emitInput(op, item);
-    ctx.emitOutput(op, out);
-    return out;
-  }
+    assertNumeric(ctx, item, "#UNARY_NUMBER", textArithmeticMessage(verb));
+    return emitUnaryOp(ctx, OpcodeKind::Abs, "#ABS", item);
+  case TokenKind::Not:
+    return emitNot(ctx, item);
   case TokenKind::Divide:
     assertNumeric(ctx, item, "#UNARY_NUMBER", textArithmeticMessage(verb));
     return emitReciprocal(ctx, item);

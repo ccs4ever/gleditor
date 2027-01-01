@@ -115,7 +115,7 @@ TEST(VQLClosureValueFramesTest,
   const auto empty = h.run(
       R"(let $f := \($x) $missing; let $missing := $later;
          return $input / $f)",
-      {{"later", {replacement}}, {"input", {one, two}}});
+      {{"missing", {}}, {"later", {replacement}}, {"input", {one, two}}});
   ASSERT_TRUE(empty) << empty.error();
   EXPECT_TRUE(empty->empty());
 }

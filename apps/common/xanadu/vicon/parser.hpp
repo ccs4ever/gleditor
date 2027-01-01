@@ -57,10 +57,10 @@ public:
   [[nodiscard]] static std::string formatError(const ParseFailure &f);
 
 private:
-  // Precedence-climbing driver. Icon precedences (low binds looser):
-  //   |  alternation (right), := <- assignment (right),
-  //   to/by sequence (non-assoc), ? scan,
-  //   relational (produce-or-fail), || concat, + -, * / %, unary, ^ power
+  // Precedence-climbing driver. Icon's precedences, the loosest first:
+  //   & conjunction, ? scan, := <- assignment (right), to/by (non-assoc),
+  //   | alternation (right), relational (produce-or-fail), || concat, + -,
+  //   * / %, \ limitation, unary, ^ power (right)
   std::expected<ExprPtr, ParseFailure> parseExpr(int minPrec = 0);
   std::expected<ExprPtr, ParseFailure> parseUnary();
   std::expected<ExprPtr, ParseFailure> parsePrimary();

@@ -105,6 +105,14 @@ TEST(VlacePreludeTest, Foldr) {
 
 TEST(VlacePreludeTest, Foldl) {
   EXPECT_EQ(runWithPrelude("foldl (fn acc x => acc - x) 0 [1, 2, 3]"), "-6");
+  // A list of thousands, whose sums wait for each other (spec §6.7).
+  const std::string list =
+      "letrec up = fn n xs => if n == 0 then xs else up (n - 1) (n : xs) in ";
+  EXPECT_EQ(runWithPrelude(list + "foldl (fn a b => a + b) 0 (up 3000 [])"),
+            "4501500");
+  EXPECT_EQ(runWithPrelude(list + "length (up 3000 [])"), "3000");
+  // One that is not read is not worked out.
+  EXPECT_EQ(runWithPrelude("foldl (fn a b => b) 0 [1 / 0, 3]"), "3");
 }
 
 TEST(VlacePreludeTest, Length) {

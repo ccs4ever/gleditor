@@ -9,7 +9,49 @@
 
 namespace xanadu {
 
-ScannedString ScannerBase::scanQuotedString(char quoteChar) {
+char ScannerBase::unescaped(const char letter) noexcept {
+  switch (letter) {
+  case 'n':
+    return '\n';
+  case 't':
+    return '\t';
+  case 'r':
+    return '\r';
+  case 'b':
+    return '\b';
+  case 'f':
+    return '\f';
+  case '0':
+    return '\0';
+  default:
+    return letter;
+  }
+}
+
+std::string utf8(const char32_t c) {
+  const auto byte = [](const char32_t bits) { return static_cast<char>(bits); };
+  if (c < 0x80) return {byte(c)};
+  if (c < 0x800) return {byte(0xC0 | (c >> 6)), byte(0x80 | (c & 0x3F))};
+  return {byte(0xE0 | (c >> 12)), byte(0x80 | ((c >> 6) & 0x3F)),
+          byte(0x80 | (c & 0x3F))};
+}
+
+std::optional<char32_t> ScannerBase::scanUnicodeEscape() {
+  constexpr std::size_t length = 4;
+  const auto digits            = source_.substr(pos_, length);
+  std::uint32_t code           = 0;
+  const auto *const end        = digits.data() + digits.size();
+  const auto read              = std::from_chars(digits.data(), end, code, 16);
+  // A surrogate is half of a pair and no character by itself.
+  if (digits.size() != length || read.ec != std::errc{} || read.ptr != end ||
+      (code >= 0xD800 && code <= 0xDFFF))
+    return std::nullopt;
+  for (std::size_t i = 0; i < length; ++i) advanceChar();
+  return static_cast<char32_t>(code);
+}
+
+ScannedString ScannerBase::scanQuotedString(const char quoteChar,
+                                            const bool unicodeEscapes) {
   const std::size_t startPos = pos_ - 1; // Include opening quote
   std::string value;
 
@@ -25,38 +67,16 @@ ScannedString ScannerBase::scanQuotedString(char quoteChar) {
       if (pos_ >= source_.size()) {
         break;
       }
-      char esc = advanceChar().value();
-      switch (esc) {
-      case '"':
-        value += '"';
-        break;
-      case '\'':
-        value += '\'';
-        break;
-      case '\\':
-        value += '\\';
-        break;
-      case 'n':
-        value += '\n';
-        break;
-      case 't':
-        value += '\t';
-        break;
-      case 'r':
-        value += '\r';
-        break;
-      case 'b':
-        value += '\b';
-        break;
-      case 'f':
-        value += '\f';
-        break;
-      case '0':
-        value += '\0';
-        break;
-      default:
-        value += esc;
-        break;
+      const char esc = advanceChar().value();
+      if (esc != 'u' || !unicodeEscapes) {
+        value += unescaped(esc);
+      } else if (const auto named = scanUnicodeEscape()) {
+        value += utf8(*named);
+      } else {
+        return ScannedString{.success = false,
+                             .value   = {},
+                             .text = source_.substr(startPos, pos_ - startPos),
+                             .errorMessage = std::string{badUnicodeEscape}};
       }
     } else {
       value += c;

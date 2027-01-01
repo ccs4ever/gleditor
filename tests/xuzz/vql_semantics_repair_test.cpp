@@ -486,6 +486,7 @@ TEST_F(VQLSemanticsRepairTest, EmptyWalkDoesNotInvokeFunctionsOrLambdas) {
   const auto dimension = engine.resolveDimension("d.unexpected");
   const auto missing   = engine.resolveDimension("d.missing");
   (void)missing;
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   const auto before = arena.cellCount();
   EXPECT_TRUE(engine.execute("##/+d.missing/f()").empty());
   EXPECT_TRUE(
@@ -510,6 +511,7 @@ TEST_F(VQLSemanticsRepairTest, EmptyFunctorWalkDoesNotInvokeItsLaterFunction) {
 TEST_F(VQLSemanticsRepairTest, TopLevelCallsStillStartWithoutContext) {
   EXPECT_EQ(engine.execute("def f() := ##; f()"),
             std::vector<zigzag::CellRef>{core.home()});
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   const auto count = engine.execute("count($absent)");
   ASSERT_EQ(count.size(), 1u);
   EXPECT_EQ(core.render(count.front()),
@@ -517,6 +519,7 @@ TEST_F(VQLSemanticsRepairTest, TopLevelCallsStillStartWithoutContext) {
 }
 
 TEST_F(VQLSemanticsRepairTest, EmptyFinalStatementClearsEarlierScriptResults) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   EXPECT_TRUE(engine.execute("##; ##/+d.missing").empty());
   EXPECT_TRUE(engine.execute("##; let $x := $absent return $x").empty());
   EXPECT_TRUE(engine.execute("def f($x: Int) := $x; ##; f(\"bad\")").empty());
@@ -580,6 +583,7 @@ TEST_F(VQLSemanticsRepairTest,
                          DimVector::POS, target));
   engine.setVariable("x", caller);
   engine.setVariable("replacement", replacement);
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   engine.execute("let $f := /+d.original");
   for (
       const auto query :
@@ -601,6 +605,7 @@ TEST_F(VQLSemanticsRepairTest, LambdaFailureRestoresCallerBindingsAndFunctors) {
                          DimVector::POS, target));
   engine.setVariable("x", caller);
   engine.setVariable("replacement", replacement);
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   engine.execute("let $f := /+d.original");
   EXPECT_THROW(engine.execute(R"(
     $replacement / \($x) {
@@ -675,6 +680,7 @@ TEST_F(VQLSemanticsRepairTest, UnknownFunctionsRefuseInEveryEvaluationContext) {
 
 TEST_F(VQLSemanticsRepairTest,
        UnsupportedBuiltinArityRefusesBeforeArgumentsRun) {
+  engine.setVariable("absent", std::vector<zigzag::CellRef>{});
   for (const auto query : {
            "contains()",
            R"(contains("abc"))",

@@ -271,6 +271,85 @@ TEST(VprologLibraryTest, AnImportComesBeforeTheLibrary) {
   expectAll(p, {{"reverse(7, X)", {"7"}}, {"range(3, X)", {"1", "2", "3"}}});
 }
 
+// "a" and a are one text to read and to compare, as a text that another
+// language made has to be; only the type tests tell them apart.
+TEST(VprologLibraryTest, AStringIsATextThatIsNoAtom) {
+  Prolog p(R"PL(
+held("so").
+held(so).
+in(f("so", ["a", b])).
+many(1, "s").
+many(2, s).
+many(3, "s").
+many(4, s).
+many(5, s).
+many(6, s).
+many(7, s).
+many(8, "s").
+many(9, s).
+many(10, s).
+)PL");
+  expectAll(
+      p, {
+             {R"(string("a"))", {"yes"}},
+             {R"(string(""))", {"yes"}},
+             {"string(a)", {}},
+             {"string(1)", {}},
+             {"string(_)", {}},
+             {R"(string(f("a")))", {}},
+             {"string([])", {}},
+             {R"(atom("a"))", {}},
+             {"atom(a)", {"yes"}},
+             {"atom([])", {"yes"}},
+             {R"(callable("a"))", {}},
+             {"callable(a)", {"yes"}},
+             {R"(atomic("a"))", {"yes"}},
+             {R"(compound("a"))", {}},
+             {R"("a" = a)", {"yes"}},
+             {R"("a" == a)", {"yes"}},
+             {R"("a" = b)", {}},
+             // It stays one in a clause, a fact, a term and a copy.
+             {"held(X), string(X)", {"so"}},
+             {"held(X), atom(X)", {"so"}},
+             {"in(f(X, _)), string(X)", {"so"}},
+             {"in(f(_, L)), member(X, L), string(X)", {"a"}},
+             {"many(3, S), string(S), X = S", {"s"}},
+             {"findall(N, (many(N, S), string(S)), X)", {"[1, 3, 8]"}},
+             {"findall(S, held(S), L), member(X, L), string(X)", {"so"}},
+             {"findall(f(S), held(S), L), member(f(X), L), string(X)", {"so"}},
+             {R"(copy_term("a", X), string(X))", {"a"}},
+             {R"(maplist(string, ["a", "b"]))", {"yes"}},
+             {R"(include(string, ["a", b, "c"], X))", {"[a, c]"}},
+         });
+}
+
+TEST(VprologLibraryTest, APredicateThatIsNotThereIsAnExistenceError) {
+  Prolog p("p :- undefined_thing.\nq(1).\nq(2) :- nosuch(a, b).\n"
+           "never :- fail, nosuch.\nchosen(X) :- ( X = 1 ; nosuch ).\n"
+           "one(1).\n");
+  for (const auto &[goal, name] : {
+           std::pair{"undefined_thing(1)", "undefined_thing/1"},
+           std::pair{"p", "undefined_thing/0"},
+           std::pair{"q(2)", "nosuch/2"},
+           std::pair{"\\+ nosuch", "nosuch/0"},
+           std::pair{"findall(Y, nosuch(Y), _)", "nosuch/1"},
+           // The arity is part of what a predicate is called by.
+           std::pair{"one(1, 2)", "one/2"},
+           std::pair{"reverse([])", "reverse/1"},
+       }) {
+    const auto found = p.x(goal);
+    ASSERT_FALSE(found.empty()) << goal;
+    EXPECT_THAT(found.back(),
+                testing::AllOf(HasSubstr("existence error"), HasSubstr(name)))
+        << goal;
+  }
+  // It is the call that is wrong, not the clause that holds it.
+  EXPECT_THAT(p.x("never"), IsEmpty());
+  EXPECT_THAT(p.x("q(X)", 1), ElementsAre("1"));
+  EXPECT_THAT(p.x("chosen(X)", 1), ElementsAre("1"));
+  EXPECT_THAT(p.x("one(2)"), IsEmpty());
+}
+
 TEST(VprologLibraryTest, WhatIsLeftOutSaysSo) {
   Prolog p;
   for (const auto goal : {"catch(true, _, true)", "assertz(a)", "writeq(a)",

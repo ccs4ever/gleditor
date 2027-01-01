@@ -17,6 +17,7 @@
 #include <gleditor/logging.hpp>
 
 #include "bencode.hpp"
+#include "lmdb_environment.hpp"
 #include "resolver.hpp"
 #include "store.hpp"
 #include "user_permascroll.hpp"
@@ -397,8 +398,7 @@ std::string_view publicationPhaseName(PublicationPhase phase) {
 
 struct PublicationOutbox::Impl {
   Options options;
-  std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env{nullptr,
-                                                         mdb_env_close};
+  LmdbEnvironment env;
   mutable std::mutex guard;
   mutable std::condition_variable changed;
   std::deque<Job> submitted;
@@ -413,11 +413,9 @@ struct PublicationOutbox::Impl {
     if (options.directory.empty() || options.retryInterval.count() <= 0)
       throw std::invalid_argument("invalid publication outbox options");
     std::filesystem::create_directories(options.directory);
-    MDB_env *raw = nullptr;
-    dbCheck(mdb_env_create(&raw));
-    env.reset(raw);
-    dbCheck(
-        mdb_env_open(env.get(), options.directory.string().c_str(), 0, 0600));
+    auto opened = openLmdb(options.directory);
+    if (!opened) dbCheck(opened.error());
+    env             = std::move(*opened);
     MDB_txn *rawTxn = nullptr;
     dbCheck(mdb_txn_begin(env.get(), nullptr, MDB_RDONLY, &rawTxn));
     const std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(rawTxn,

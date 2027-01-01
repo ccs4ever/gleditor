@@ -68,11 +68,21 @@ Maybe lowerEncloseMonadic(LowerContext &ctx, const MonadicExpr &expr) {
       ctx.core().findOrMintDimension(enclosureDimensionName);
   const auto box = ctx.core().arena().makeCell();
 
+  // An empty row has no cell to link to, and its box holds nothing. The code
+  // may run again on the same box, so what it held goes first.
+  const auto empty = ctx.emitOp(OpcodeKind::Break, "#ENCLOSE_EMPTY");
+  ctx.emitInput(empty, box);
+  ctx.emitInput(empty, dimEnclosure);
+  ctx.emitInputConstant(empty, asValue(DimVector::POS));
+  const auto done = emit::mintLabel(ctx, "#ENCLOSE_DONE");
+  emit::branchIfFalse(ctx, emit::namesCell(ctx, *rCell), done,
+                      "#ENCLOSE_IF_ANY");
   const auto linkOp = ctx.emitOp(OpcodeKind::Link, "#ENCLOSE_LINK");
   ctx.emitInput(linkOp, box);
   ctx.emitInput(linkOp, dimEnclosure);
   ctx.emitInputConstant(linkOp, asValue(DimVector::POS));
   ctx.emitInput(linkOp, *rCell);
+  emit::placeLabel(ctx, done);
 
   if (const auto *axes = ctx.axesOf(*rCell)) {
     ctx.rankAxes()[box] = *axes;

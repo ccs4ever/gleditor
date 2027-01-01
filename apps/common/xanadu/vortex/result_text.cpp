@@ -77,19 +77,27 @@ std::optional<CellRef> readThrough(const VortexCore &core, CellRef cell,
   return cell;
 }
 
-constexpr std::string_view kLazyText = "_lazy";
-
 } // namespace
+
+std::optional<CellRef> termCell(const VortexCore &core,
+                                const zigzag::Vlog &logic, const CellRef cell) {
+  const auto &arena = core.arena();
+  if (!arena.contains(cell)) return std::nullopt;
+  const CellRef held = viewedCell(core, logic.deref(cell));
+  if (!arena.contains(held)) return std::nullopt;
+  // One not evaluated stays the lazy cell it is.
+  return readThrough(core, held).value_or(held);
+}
+
+bool isUnevaluated(const VortexCore &core, const CellRef cell) {
+  return !readThrough(core, cell);
+}
 
 std::optional<std::string> termText(VortexCore &core, const CellRef term) {
   const auto logic = core.vlog();
   auto &arena      = core.arena();
-  const auto deref = [&](const CellRef cell) -> std::optional<CellRef> {
-    if (!arena.contains(cell)) return std::nullopt;
-    const CellRef held = viewedCell(core, logic.deref(cell));
-    if (!arena.contains(held)) return std::nullopt;
-    // One not evaluated stays the lazy cell it is.
-    return readThrough(core, held).value_or(held);
+  const auto deref = [&](const CellRef cell) {
+    return termCell(core, logic, cell);
   };
   // An explicit work stack, not recursion, so a deep term (a long nest, a
   // list of compound elements) cannot exhaust the C++ stack (PR-18). Each
@@ -103,7 +111,7 @@ std::optional<std::string> termText(VortexCore &core, const CellRef term) {
     pieces.clear();
   };
   const auto unevaluated = [&](const CellRef cell) {
-    return !readThrough(core, cell);
+    return isUnevaluated(core, cell);
   };
   std::string out;
   while (!work.empty()) {
@@ -116,7 +124,7 @@ std::optional<std::string> termText(VortexCore &core, const CellRef term) {
     const auto actual = deref(std::get<CellRef>(item));
     if (!actual) return std::nullopt;
     if (unevaluated(*actual)) {
-      out += kLazyText;
+      out += lazyText;
       continue;
     }
     if (logic.isUnbound(*actual)) {
@@ -223,7 +231,7 @@ std::string heldText(VortexCore &core, const CellRef cell) {
   const auto logic = core.vlog();
   const auto through =
       readThrough(core, viewedCell(core, logic.deref(cell)), true);
-  if (!through) return std::string{kLazyText};
+  if (!through) return std::string{lazyText};
   if (logic.isUnbound(*through) || !logic.argumentsOf(*through).empty())
     return termText(core, *through).value_or(std::string{});
   const auto value = core.render(*through);

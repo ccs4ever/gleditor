@@ -198,7 +198,7 @@ TEST_F(VQLHooksTest, VariablePerspectiveNameWithoutAConstantRefusesByName) {
 TEST_F(VQLHooksTest, PathMorphismExecutesItsGeneratedGraph) {
   const auto subject = arena.makeCell("subject");
   engine.setVariable("p", subject);
-  const auto result = engine.execute(R"($p/+d.comment => [ "note" ])");
+  const auto result = engine.execute(R"($p/+d.comment => [ "note" ]!new)");
   ASSERT_EQ(result.size(), 1u);
   EXPECT_EQ(arena.textOf(result.front()), "note");
   EXPECT_EQ(arena.linked(subject, engine.resolveDimension("d.comment"),

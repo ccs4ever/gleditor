@@ -67,6 +67,7 @@ TEST(LogicCompileBuiltinsTest, TrueSucceedsAndFailFails) {
   p.consult("ok :- true.\nno :- fail.\nyes(1).\n");
   EXPECT_TRUE(p.holds("true."));
   EXPECT_FALSE(p.holds("fail."));
+  EXPECT_FALSE(p.holds("false."));
   EXPECT_TRUE(p.holds("ok."));
   EXPECT_FALSE(p.holds("no."));
   EXPECT_EQ(p.all("yes(X), true.", "X"), (Strings{"1"}));
@@ -102,8 +103,29 @@ TEST(LogicCompileBuiltinsTest, DivisionRules) {
   p.raises("X is 1 rem 0.", {"zero divisor"});
   p.raises("X is 1 / 0.0.", {"zero divisor"});
   p.raises("1 < 5 // 0.", {"zero divisor", "<(1, //(5, 0))"});
-  // The integer divisor is the truncated operand, so 0.5 is a zero divisor.
-  p.raises("X is 5 // 0.5.", {"zero divisor"});
+}
+
+// As in ISO they take integers only: 7.5 is not cut to 7, and 8.0 is a float
+// whatever its value.
+TEST(LogicCompileBuiltinsTest, IntegerDivisionRefusesFloats) {
+  Prolog p;
+  p.consult("half(N, H) :- H is N // 2.\n");
+  for (const std::string op : {"//", "mod", "rem"}) {
+    for (const std::string sides : {"7.5 @ 2", "7 @ 2.0", "8.0 @ 2", "5 @ 0.5",
+                                    "7.5 @ 0", "(1 / 2) @ 2"}) {
+      std::string goal = "X is " + sides + ".";
+      goal.replace(goal.find('@'), 1, op);
+      p.raises(goal, {"type error", "integer"});
+    }
+    p.raises("E = 7.5, X is E " + op + " 2.", {"type error", "integer"});
+    p.raises("E = (7.5 " + op + " 2), X is E.", {"type error", "integer"});
+  }
+  p.raises("half(7.0, X).", {"type error", "integer"});
+  EXPECT_EQ(p.all("half(7, X).", "X"), (Strings{"3"}));
+  EXPECT_EQ(p.all("X is -7 // 2.", "X"), (Strings{"-3"}));
+  EXPECT_EQ(p.all("X is -7 mod 2.", "X"), (Strings{"1"}));
+  EXPECT_EQ(p.all("X is -7 rem 2.", "X"), (Strings{"-1"}));
+  EXPECT_EQ(p.all("X is (2 + 7) // (1 + 1).", "X"), (Strings{"4"}));
 }
 
 TEST(LogicCompileBuiltinsTest, IsChecksAnAlreadyBoundLeftSide) {

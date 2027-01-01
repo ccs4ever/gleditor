@@ -24,6 +24,13 @@ struct SourceLocation {
   std::size_t offset{0};
 };
 
+/// @p c, a character that four hexadecimal digits can name, in UTF-8.
+[[nodiscard]] std::string utf8(char32_t c);
+
+/// What to say of a `\u` that scanUnicodeEscape refuses.
+inline constexpr std::string_view badUnicodeEscape =
+    "\\u needs the four hexadecimal digits of a character";
+
 struct ScannedNumber {
   bool isFloat{false};
   std::int64_t intValue{0};
@@ -110,7 +117,15 @@ public:
     }
   }
 
-  ScannedString scanQuotedString(char quoteChar = '"');
+  /// What a backslash and @p letter stand for in quoted text.
+  [[nodiscard]] static char unescaped(char letter) noexcept;
+  /// What follows an opening quote, up to the closing one. With
+  /// @p unicodeEscapes, `\uXXXX` is the character of that number, and one that
+  /// is no character is refused; without, `\u` is a `u`.
+  ScannedString scanQuotedString(char quoteChar      = '"',
+                                 bool unicodeEscapes = false);
+  /// The four hexadecimal digits after `\u`, as the character they name.
+  std::optional<char32_t> scanUnicodeEscape();
   std::expected<ScannedNumber, std::string>
   scanNumberLiteral(bool leadingMinus = false, bool leadingPlus = false);
 

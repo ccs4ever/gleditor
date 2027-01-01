@@ -365,10 +365,11 @@ TEST(VQLComparisonVMTest, MissingOperandsFailEveryComparisonIncludingNotEqual) {
   Harness h;
   const auto one = h.arena.makeScalarCell(std::int64_t{1});
   h.append(one);
+  QueryExecutor executor{h.coordinator, h.vm, {}, {{"missing", {}}}};
   for (const auto op : {"=", "!=", "<", "<=", ">", ">="}) {
     const auto query = "for $x in ##/d.values where $x " + std::string(op) +
                        " $missing return $x";
-    const auto result = h.executor.execute(query);
+    const auto result = executor.execute(query);
     ASSERT_TRUE(result) << result.error().message;
     EXPECT_TRUE(result->empty()) << op;
   }

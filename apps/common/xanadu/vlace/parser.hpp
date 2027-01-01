@@ -51,6 +51,10 @@ private:
   bool check(TokenKind k) const { return cur_.kind == k; }
   bool match(TokenKind k);
   std::expected<Token, ParseError> expect(TokenKind k, const char *what);
+  /// Nothing but one `;` may follow the expression that ends a program.
+  std::expected<void, ParseError> expectEnd();
+  /// What is wrong with the current token, if it is none the lexer knows.
+  [[nodiscard]] std::optional<ParseError> lexicalError() const;
 
   // Grammar productions.
   std::expected<Decl, ParseError> parseDecl();
@@ -62,6 +66,8 @@ private:
 
   std::expected<Expr, ParseError> parseExpr();
   std::expected<Expr, ParseError> parseOpExpr(int minLevel);
+  /// The function of `` a `f` b ``, from its first backtick to its last.
+  std::expected<Expr, ParseError> parseNamedOperator();
   std::expected<Expr, ParseError> parseApp();
   std::expected<Expr, ParseError> parseAtom();
   std::expected<Expr, ParseError> parseLet(bool recursive);

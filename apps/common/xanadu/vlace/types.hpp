@@ -16,12 +16,14 @@
 #include <expected>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "common/xanadu/vlace/ast.hpp"
+#include "common/xanadu/vlace/names.hpp"
 
 namespace xanadu::vlace {
 
@@ -100,6 +102,14 @@ public:
   declareImportedConstructor(const std::string &name, std::string_view text,
                              const std::vector<std::string> &fields,
                              SourceLocation loc = {});
+  /// Tells the check of a `case` that the constructor @p name of the scheme
+  /// @p text exists, without making it a name of the program.
+  std::expected<void, TypeError>
+  declareUnseenConstructor(const std::string &name, std::string_view text,
+                           SourceLocation loc = {});
+  /// Takes a pattern that leaves values out, which only std:fun may have:
+  /// `head` of an empty list has nothing to answer.
+  void allowPartialCases() { partialCases_ = true; }
   /// Binds @p name to another frontend's export: @p arity arguments of any
   /// type, returning a value of any type, or a list of them when
   /// @p listResult. Nothing in such a module says more.
@@ -136,6 +146,16 @@ private:
   void freeVars(const TyPtr &t, std::vector<int> &out);
 
   std::expected<TyPtr, TypeError> infer(const ExprNode &e, const EnvPtr &env);
+  /// The type of `fn params... => body`, or of @p body without any.
+  std::expected<TyPtr, TypeError> inferFunction(std::span<const Pattern> params,
+                                                const ExprNode &body,
+                                                const EnvPtr &env);
+  /// Binds @p definitions, which may use one another, in @p scope, each as
+  /// general as its type allows: those that do not need each other are typed
+  /// one after the other (§5.5). @p outer is what the scope is within.
+  std::expected<void, TypeError>
+  inferDefinitions(std::span<const Definition> definitions, const EnvPtr &scope,
+                   const EnvPtr &outer);
   /// The type of a call of an imported predicate with every argument written
   /// out, or nullopt when @p call is not one.
   std::optional<std::expected<TyPtr, TypeError>>
@@ -152,6 +172,20 @@ private:
   // against.
   std::expected<void, TypeError> registerData(const DataDecl &dd);
 
+  /// The type that @p written stands for, its variables being @p variables and
+  /// every `type` of the program what it names (§5.5).
+  std::expected<TyPtr, TypeError>
+  typeWritten(const TypeNode &written,
+              const std::unordered_map<std::string, TyPtr> &variables);
+
+  /// The data types, as the check of a `case` asks for them.
+  class KnownData;
+  std::expected<void, TypeError>
+  checkCovered(const ECase &e, const TyPtr &scrutinee, SourceLocation loc);
+  /// The same of a function's parameter, which has one pattern.
+  std::expected<void, TypeError> checkCovered(const PatternNode &parameter,
+                                              const TyPtr &type);
+
   // Convenience constructors for ground types.
   TyPtr tycon(std::string name, std::vector<TyPtr> args = {});
   TyPtr tyInt();
@@ -166,6 +200,11 @@ private:
   TyPtr tyResult(TyPtr err, TyPtr ok); ///< Result e a
   TyPtr tyUnit();                      ///< Unit (the () type)
 
+  bool partialCases_{false};
+  /// The program's `type` declarations, while it is checked.
+  std::unordered_map<std::string, const TypeDecl *> typeNames_;
+  /// Those being read, which their own meaning cannot be made of.
+  std::vector<std::string> namesOpen_;
   int nextVar_{0};
   EnvPtr globals_{std::make_shared<TypeEnv>()};
   // Imported predicate -> the arities it is exported at.

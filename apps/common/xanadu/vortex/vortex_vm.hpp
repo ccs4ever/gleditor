@@ -684,6 +684,22 @@ struct Collection {
   CellRef op;
   std::string what;
 };
+/// A whole-value write that backtracking does not take back (copyStands).
+struct StandingWrite {
+  CellRef cell;
+  std::optional<ArenaManifold::ReleaseEpoch> epoch;
+  CellValue value;
+  /// The cell the value is a copy of (origin.hpp).
+  std::optional<CellRef> origin;
+  std::optional<ArenaManifold::ReleaseEpoch> originEpoch;
+  /// A copy of the term @p value names, when backtracking is about to release
+  /// it, and the cells with links in it.
+  std::shared_ptr<const KeptAnswer> kept{};
+  std::shared_ptr<KeptCells> cells{};
+  /// The choice depth the call or the lazy value that wrote it began at: a
+  /// caller that backtracks past that takes back what its callee did.
+  std::size_t floor{0};
+};
 /// One Force, ForceDeep or UnifyLazy that is waiting for the body of a lazy
 /// value to return (ext.lazy). The op runs again when it does, finds this,
 /// and goes on from here. A choice point keeps its own hold on it, as it does
@@ -879,6 +895,9 @@ struct ChoicePoint {
   std::uint64_t choiceId{};
   bool scoped{false};
   std::optional<std::size_t> scopedAssignmentTail;
+  /// How many standing writes there were: backtracking here does the later ones
+  /// again (vortex_standing.cpp).
+  std::size_t standingTail{0};
 };
 
 namespace detail {
@@ -901,11 +920,12 @@ inline constexpr std::size_t restoredCellTables =
 #undef VORTEX_COUNT_RESTORED
 } // namespace detail
 
-// ChoicePoint holds twelve fields of its own plus one per Restored table, so a
-// table field written into ChoicePoint by hand, outside the macro, fails here.
+// ChoicePoint holds thirteen fields of its own plus one per Restored table, so
+// a table field written into ChoicePoint by hand, outside the macro, fails
+// here.
 static_assert(detail::restoredCellTables == 17);
 static_assert(detail::aggregateFieldCount<ChoicePoint>() ==
-              12 + detail::restoredCellTables);
+              13 + detail::restoredCellTables);
 
 enum class GuardDriveState : std::uint8_t { Complete, Suspended };
 
@@ -1405,8 +1425,9 @@ public:
     /// A predicate call: see ImageCall::solution and ImageCall::open.
     bool solution{false};
     std::vector<CellRef> open{};
-    /// The arguments are the entry's inputs, which the VM writes.
-    bool takesInputs{false};
+    /// The cells of the callee that the VM writes the arguments to, once the
+    /// call has begun.
+    std::vector<CellRef> inputs{};
   };
   /// The context checks a call into image code (the link, the calling
   /// instance's image, its sandbox), makes ready what @p arguments need, and
@@ -1494,6 +1515,12 @@ public:
   VortexVM *countLazyRepeats(bool on);
   [[nodiscard]] bool hasResumeState(CellRef cursor) const noexcept;
   [[nodiscard]] bool hasResumeState() const noexcept;
+  /// Whether a write stands that backtracking to an open choice point would do
+  /// again (copyStands).
+  [[nodiscard]] bool hasStandingWrites() const noexcept;
+  /// Forgets those, for a host that gives a run up and only wants its cells
+  /// back.
+  VortexVM *dropStandingWrites() noexcept;
 
   // -- Pipeline Execution Helper ----------------------------------------------
   /// Runs the preprocessing/postprocessing chain off a parameter cell.
@@ -1828,6 +1855,19 @@ private:
   /// Image calls' combinations still to run, by their choice point's
   /// identity; kept outside the choice snapshots, as collections are.
   std::unordered_map<std::uint64_t, ImageCallResume> imageCallResumes_;
+  /// The writes that stand, since the oldest choice point, in order. Each
+  /// choice point knows how many there were before it, and after those each
+  /// cell has one.
+  std::vector<StandingWrite> standing_;
+  /// Notes that what @p cell holds now stands.
+  void noteStanding(CellRef cell);
+  /// Before backtracking to @p choice, at depth @p depth, releases its cells:
+  /// copies what the writes that stand name and it would take.
+  void keepStanding(const ChoicePoint &choice, std::size_t depth);
+  /// After it: does those writes again.
+  void redoStanding(std::size_t tail, std::size_t depth);
+  /// After a cut or a redo: leaves each cell its latest write.
+  void mergeStanding();
   /// The ops minted while a choice point was open, in mint order: a run mints
   /// the trampolines its calls enter through. Backtracking that releases one
   /// drops its registration (forgetReleasedOps), or the number would refuse

@@ -19,6 +19,7 @@
 #ifndef XUDU_LMDB_CACHE_HPP
 #define XUDU_LMDB_CACHE_HPP
 
+#include "lmdb_environment.hpp"
 #include "spool.hpp"   // for PrimediaSpan, ScrollId
 #include "torrent.hpp" // for InfoHash
 #include <algorithm>
@@ -32,6 +33,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace xanadu {
@@ -106,31 +108,22 @@ public:
                                    std::filesystem::perm_options::replace, ec);
     }
 
-    if (const int rc = mdb_env_create(&env_); rc != MDB_SUCCESS) {
-      throw std::runtime_error("mdb_env_create failed: " +
-                               std::string(mdb_strerror(rc)));
-    }
-
-    mdb_env_set_maxdbs(env_, 8);
-    mdb_env_set_mapsize(env_, map_size_bytes);
-
-    const unsigned int env_flags = MDB_NOTLS | MDB_NOSYNC | MDB_NOMETASYNC;
-
-    if (const int rc =
-            mdb_env_open(env_, cache_dir.string().c_str(), env_flags, 0600);
-        rc != MDB_SUCCESS) {
-      mdb_env_close(env_);
-      env_ = nullptr;
+    auto opened =
+        openLmdb(cache_dir, {.mapSize        = map_size_bytes,
+                             .namedDatabases = 8,
+                             .flags = MDB_NOTLS | MDB_NOSYNC | MDB_NOMETASYNC});
+    if (!opened) {
       throw std::runtime_error("mdb_env_open failed: " +
-                               std::string(mdb_strerror(rc)));
+                               std::string(mdb_strerror(opened.error())));
     }
-
+    env_ = opened->get();
     open_databases();
+    (void)opened->release();
   }
 
   ~LMDBContentCache() {
     if (env_) {
-      mdb_env_close(env_);
+      LmdbCloser{}(env_);
       env_ = nullptr;
     }
   }
@@ -146,7 +139,7 @@ public:
   LMDBContentCache &operator=(LMDBContentCache &&other) noexcept {
     if (this != &other) {
       if (env_) {
-        mdb_env_close(env_);
+        LmdbCloser{}(env_);
       }
       env_           = other.env_;
       dbi_pieces_    = other.dbi_pieces_;

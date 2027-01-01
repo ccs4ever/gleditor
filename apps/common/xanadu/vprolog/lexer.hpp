@@ -29,8 +29,10 @@ public:
 private:
   void skipWhitespaceAndComments();
   Token scanIdentifierOrKeyword();
-  Token scanQuotedAtom();
-  Token scanOperatorOrSymbol();
+  /// The atom or the string whose opening @p quote was taken.
+  Token scanQuoted(char quote, SourceLocation startLoc);
+  /// The number of the character after the `0'` that was taken.
+  Token scanCharacterCode(SourceLocation startLoc);
 
   bool hasPeeked_{false};
   Token peekedToken_{};

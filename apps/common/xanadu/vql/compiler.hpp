@@ -127,6 +127,14 @@ using zigzag::vortex::viewWitnessMissingReason;
 using zigzag::vortex::walkPath;
 using zigzag::vortex::writeDimensionEdge;
 
+/// The value a literal stands for, as a cell holds it.
+[[nodiscard]] inline zigzag::vortex::CellValue
+constantOf(const ScalarLiteral &literal) {
+  return std::visit(
+      [](const auto &value) { return zigzag::vortex::CellValue(value); },
+      literal.value);
+}
+
 struct CompilationOptions {
   struct Limits {
     // Independent per-request ceilings for named frame variants, generated
@@ -413,6 +421,9 @@ private:
                              std::string_view label = {});
   zigzag::CellRef emitOp(zigzag::vortex::OpcodeKind kind,
                          std::string_view label = {});
+  /// The scalar in @p value, in a cell made anew each time this runs. A
+  /// result has to be one of these: a loop writes @p value itself over again.
+  zigzag::CellRef emitBoxed(zigzag::CellRef value);
   void emitInput(zigzag::CellRef op, zigzag::CellRef operand);
   void emitOutput(zigzag::CellRef op, zigzag::CellRef target);
   zigzag::CellRef
@@ -713,10 +724,9 @@ private:
                         std::string_view use) const;
   /// True for `$name` alone, as a value or as a path with nothing after it.
   static bool namesBareVariable(const ValueExpr &expression);
-  /// `$self` is bound only inside a lambda body (as the closure being
-  /// applied); read anywhere else it would be an empty stream like any
-  /// unbound name, and is refused by name instead.
-  void refuseUnboundSelf(std::string_view name) const;
+  /// Refuses a name that nothing in reach binds, by name. A name that is bound
+  /// to nothing is an empty stream and passes.
+  void refuseUnboundName(std::string_view name) const;
   static bool namesBareVariable(const PathExpression &path);
   /// Refuses a bare shape variable among the factors of @p condition, where no
   /// candidate exists for it to be tested against.

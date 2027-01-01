@@ -20,6 +20,7 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/signed_call.hpp"
+#include "common/xanadu/vortex/string_mark.hpp"
 #include "common/xanadu/vprolog/library.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 #include "common/xanadu/vprolog/signature_terms.hpp"
@@ -185,7 +186,9 @@ Compiler::lowerTerm(const Term &term,
   }
 
   if (const auto *str = term.asString()) {
-    return core_.arena().makeCell(str->value);
+    const auto cell = core_.arena().makeCell(str->value);
+    zigzag::vortex::markString(core_, cell);
+    return cell;
   }
 
   if (term.isList()) {

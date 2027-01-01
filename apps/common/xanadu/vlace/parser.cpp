@@ -3,10 +3,15 @@
  * @brief Implementation of the vlace parser (§5.1).
  */
 #include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vlace/names.hpp"
+#include "common/xanadu/vlace/strictness.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 namespace xanadu::vlace {
@@ -94,6 +99,8 @@ std::string_view compileErrorName(CompileError e) noexcept {
     return "InvalidArgument";
   case CompileError::NotExportable:
     return "NotExportable";
+  case CompileError::DuplicateDefinition:
+    return "DuplicateDefinition";
   }
   return "Unknown";
 }
@@ -131,10 +138,21 @@ bool Parser::match(TokenKind k) {
   return false;
 }
 
+std::optional<ParseError> Parser::lexicalError() const {
+  if (!check(TokenKind::Error)) return std::nullopt;
+  return ParseError{.code = CompileError::LexicalError,
+                    .detail =
+                        cur_.stringValue.empty()
+                            ? "unexpected '" + std::string(cur_.text) + "'"
+                            : cur_.stringValue,
+                    .loc = cur_.loc};
+}
+
 std::expected<Token, ParseError> Parser::expect(TokenKind k, const char *what) {
   if (cur_.kind == k) {
     return advance();
   }
+  if (auto lexical = lexicalError()) return std::unexpected(*lexical);
   return err(CompileError::UnexpectedToken,
              std::string("expected ") + what + ", got '" +
                  std::string(tokenKindName(cur_.kind)) + "'",
@@ -189,15 +207,16 @@ bool valueDeclAhead(std::string_view source, std::size_t offset) {
   }
 }
 
-// After a ';' inside a case, does another alternative follow -- i.e. a
-// `pattern [if guard] =>` whose `=>` appears at bracket depth 0 before the
-// next ';'? If not, the ';' separated the case from a following decl/expr and
-// the alt list is finished.
+// After a ';' inside a case, does another alternative follow -- a pattern, then
+// `=>` or a guard's `if`? If not, the ';' separated the case from a following
+// binding, declaration or expression and the alt list is finished. Nothing
+// else that may follow has an `if` or a `=>` behind a pattern, so what the
+// guard holds (a let, a function, a case) is not looked at.
 bool altAhead(std::string_view source, std::size_t offset) {
   Lexer scan(source.substr(offset));
   int depth = 0;
-  for (;;) {
-    Token t = scan.nextToken();
+  for (bool first = true;; first = false) {
+    const Token t = scan.nextToken();
     switch (t.kind) {
     case TokenKind::EndOfFile:
     case TokenKind::Semicolon:
@@ -216,8 +235,12 @@ bool altAhead(std::string_view source, std::size_t offset) {
     case TokenKind::FatArrow:
       if (depth == 0) return true;
       break;
-    // A nested let/case/fn before any top-level => means this is not a bare alt
-    // head; bail so we do not misread it.
+    case TokenKind::KwIf:
+      return depth == 0 && !first;
+    case TokenKind::Equals:
+      if (depth == 0) return false; // a definition
+      break;
+    // No pattern holds one of these.
     case TokenKind::KwLet:
     case TokenKind::KwLetrec:
     case TokenKind::KwCase:
@@ -261,6 +284,7 @@ std::expected<Program, ParseError> Parser::parseProgram() {
   // decl ";" sequences, then an optional trailing expression. A decl begins
   // with data/type/import/infix*/ or a lowercase identifier followed by
   // patterns/`=` (a value_decl). Anything else is the trailing expression.
+  std::unordered_set<std::string> defined;
   for (;;) {
     if (cur_.kind == TokenKind::EndOfFile) {
       break;
@@ -317,8 +341,16 @@ std::expected<Program, ParseError> Parser::parseProgram() {
       // bare application expression `f x` at the end is not stolen: we only
       // enter decl mode when a later top-level '=' exists on this logical line.
       if (looksDecl && valueDeclAhead(lexer_.source(), cur_.loc.offset)) {
-        auto d = parseValueDecl();
+        const SourceLocation loc = cur_.loc;
+        auto d                   = parseValueDecl();
         if (!d) return std::unexpected(d.error());
+        // A function has no clauses: a second definition would hide the first.
+        if (!defined.insert(d->name).second)
+          return err(CompileError::DuplicateDefinition,
+                     "'" + d->name +
+                         "' is defined twice; one definition takes its "
+                         "arguments apart with a case",
+                     loc);
         prog.decls.push_back(Decl{std::move(*d)});
         match(TokenKind::Semicolon);
         continue;
@@ -329,7 +361,7 @@ std::expected<Program, ParseError> Parser::parseProgram() {
     auto e = parseExpr();
     if (!e) return std::unexpected(e.error());
     prog.result = std::move(*e);
-    match(TokenKind::Semicolon);
+    if (auto end = expectEnd(); !end) return std::unexpected(end.error());
     break;
   }
   if (!literals_.empty()) {
@@ -338,13 +370,28 @@ std::expected<Program, ParseError> Parser::parseProgram() {
                                  .alias      = {},
                                  .names      = literals_.imports()});
   }
+  markNeededArguments(prog);
   return prog;
 }
 
 std::expected<Expr, ParseError> Parser::parseExpressionOnly() {
   auto e = parseExpr();
   if (!e) return std::unexpected(e.error());
+  if (auto end = expectEnd(); !end) return std::unexpected(end.error());
+  markNeededArguments(*e);
   return e;
+}
+
+std::expected<void, ParseError> Parser::expectEnd() {
+  match(TokenKind::Semicolon);
+  if (check(TokenKind::EndOfFile)) return {};
+  if (check(TokenKind::Error) && !cur_.stringValue.empty())
+    return std::unexpected(*lexicalError());
+  return err(check(TokenKind::Error) ? CompileError::LexicalError
+                                     : CompileError::UnexpectedToken,
+             "unexpected '" + std::string(cur_.text) +
+                 "' after the program's expression",
+             cur_.loc);
 }
 
 std::expected<Decl, ParseError> Parser::parseDecl() {
@@ -672,6 +719,24 @@ std::expected<Expr, ParseError> Parser::parseOpExpr(int minLevel) {
   // a second one at that level (`a < b < c`) has no grouping to choose.
   std::optional<int> closedLevel;
   for (;;) {
+    if (check(TokenKind::Backtick)) {
+      // No fixity declaration can name a function, so each has the level of
+      // an operator without one.
+      constexpr OpInfo named{};
+      if (named.level < minLevel) break;
+      auto function = parseNamedOperator();
+      if (!function) return std::unexpected(function.error());
+      auto right = parseOpExpr(named.level + 1);
+      if (!right) return std::unexpected(right.error());
+      const SourceLocation loc = (*function)->loc;
+      left = makeExpr(EApp{.fn  = makeExpr(EApp{.fn  = std::move(*function),
+                                                .arg = std::move(*left)},
+                                           loc),
+                           .arg = std::move(*right)},
+                      loc);
+      closedLevel = std::nullopt;
+      continue;
+    }
     if (cur_.kind != TokenKind::Operator && cur_.kind != TokenKind::Dot) {
       break;
     }
@@ -703,6 +768,19 @@ std::expected<Expr, ParseError> Parser::parseOpExpr(int minLevel) {
                                                : std::nullopt;
   }
   return left;
+}
+
+std::expected<Expr, ParseError> Parser::parseNamedOperator() {
+  advance(); // `
+  if (!check(TokenKind::Identifier) && !check(TokenKind::Constructor))
+    return err(CompileError::UnexpectedToken, "expected a name after '`'",
+               cur_.loc);
+  auto function = parseAtom(); // a name, qualified or not
+  if (!function) return function;
+  if (auto close = expect(TokenKind::Backtick, "'`' after the function's name");
+      !close)
+    return std::unexpected(close.error());
+  return function;
 }
 
 // Application is juxtaposition: atom atom atom ...  (left-assoc).
@@ -932,6 +1010,7 @@ std::expected<Expr, ParseError> Parser::parseAtom() {
     return desugarList(std::move(elems), loc);
   }
   default:
+    if (auto lexical = lexicalError()) return std::unexpected(*lexical);
     return err(CompileError::UnexpectedToken,
                std::string("unexpected '") +
                    std::string(tokenKindName(cur_.kind)) +
@@ -945,9 +1024,18 @@ std::expected<Expr, ParseError> Parser::parseLet(bool recursive) {
   advance(); // let / letrec
   ELet node;
   node.recursive = recursive;
+  std::set<std::string, std::less<>> names;
   for (;;) {
-    auto pat = parsePattern();
+    const SourceLocation at = cur_.loc;
+    auto pat                = parsePattern();
     if (!pat) return std::unexpected(pat.error());
+    for (const auto name : boundNames(**pat))
+      if (!names.emplace(name).second)
+        return err(CompileError::DuplicateDefinition,
+                   "'" + std::string{name} + "' is bound twice in one " +
+                       (recursive ? "letrec" : "let") +
+                       "; a let inside this one may bind it again",
+                   at);
     auto eq = expect(TokenKind::Equals, "= in binding");
     if (!eq) return std::unexpected(eq.error());
     auto val = parseExpr();

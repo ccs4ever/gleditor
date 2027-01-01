@@ -745,7 +745,8 @@ Findings:
    under 512 with no store. Now the run uses `max(setting, 512)`: a setting can raise vlace's depth
    but not lower it below its own floor, and the refusal text names the depth in force (512). The
    test uses a 600-deep recursion, refused by default and run under a store value of 700. A setting
-   that can also lower it is an L2 decision (R6's semantics note, approval 6).
+   that can also lower it is an L2 decision (R6's semantics note, approval 6). Since 2027-01-01 the
+   floor is 10,000, so that `foldl` and `length` go through a list of thousands.
 1. **A refusal names its row** by a table in the helper (`kStopRows`) keyed on the stop's text
    (frame depth, logic cycle budget), because the VM and stdlib messages are core and were not
    changed. Other rows' stops (shape, closure, guard) do not yet name theirs: each card that adds a

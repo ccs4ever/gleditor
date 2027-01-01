@@ -39,6 +39,7 @@ constexpr std::string_view kPrint          = "print";
 constexpr std::string_view kWriteLine      = "writeln";
 constexpr std::string_view kNewLine        = "nl";
 constexpr std::string_view kFail           = "fail";
+constexpr std::string_view kFalse          = "false";
 constexpr std::string_view kLess           = "<";
 constexpr std::string_view kGreater        = ">";
 constexpr std::string_view kLessEqual      = "=<";
@@ -167,24 +168,31 @@ void emitRaise(CompileContext &ctx, Chain &chain, std::string message) {
              emitConstant(ctx, chain, 0.0));
 }
 
-// Truncates @p value to an Int64 and raises on zero: the divisor rule of `//`,
-// `mod` and `rem`. DivMod by one is the VM's only truncating cast.
-[[nodiscard]] CellRef emitNonZeroDivisor(CompileContext &ctx, FrameScope &scope,
-                                         Chain &chain, CellRef value,
-                                         const std::string &site) {
-  const CellRef truncated = newLocal(ctx, scope);
-  const CellRef remainder = newLocal(ctx, scope);
-  const std::array<CellRef, 2> inputs{
-      value, emitConstant(ctx, chain, std::int64_t{1})};
-  const std::array<CellRef, 2> outputs{truncated, remainder};
-  appendOp(ctx, chain, OpcodeKind::DivMod, inputs, outputs);
-  const CellRef nonZero = op2(ctx, scope, chain, OpcodeKind::Neq, truncated,
-                              emitConstant(ctx, chain, std::int64_t{0}));
+// `//`, `mod` and `rem` are of integers, as in ISO: a float is a type error,
+// whole or not. Only of an integer is the difference with itself the integer 0.
+void emitRequireInteger(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                        const CellRef value, const std::string &site) {
+  if (ctx.core.arena().valueKindOf(value) == xanadu::ValueKind::Int64) return;
+  const CellRef whole =
+      op2(ctx, scope, chain, OpcodeKind::Eq,
+          op2(ctx, scope, chain, OpcodeKind::Sub, value, value),
+          emitConstant(ctx, chain, std::int64_t{0}));
+  const Label proceed = newLabel(ctx);
+  emitBranchIf(ctx, chain, whole, proceed);
+  emitRaise(ctx, chain, "type error: a float is not an integer in " + site);
+  placeLabel(ctx, chain, proceed);
+}
+
+// Raises on a zero divisor.
+void emitNonZeroDivisor(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                        const CellRef divisor, const ScalarConstant &zero,
+                        const std::string &site) {
+  const CellRef nonZero = op2(ctx, scope, chain, OpcodeKind::Neq, divisor,
+                              emitConstant(ctx, chain, zero));
   const Label proceed   = newLabel(ctx);
   emitBranchIf(ctx, chain, nonZero, proceed);
   emitRaise(ctx, chain, "evaluation error: zero divisor in " + site);
   placeLabel(ctx, chain, proceed);
-  return truncated;
 }
 
 // The VM's Mod keeps the dividend's sign (rem); `mod` takes the divisor's, so
@@ -242,21 +250,18 @@ emitCompound(CompileContext &ctx, FrameScope &scope, Chain &chain, CellRef term,
     // zero divisor; `/` is always a float quotient.
     const CellRef dividend = asDouble(ctx, scope, chain, left);
     const CellRef divisor  = asDouble(ctx, scope, chain, right);
-    const CellRef nonZero  = op2(ctx, scope, chain, OpcodeKind::Neq, divisor,
-                                 emitConstant(ctx, chain, 0.0));
-    const Label proceed    = newLabel(ctx);
-    emitBranchIf(ctx, chain, nonZero, proceed);
-    emitRaise(ctx, chain, "evaluation error: zero divisor in " + site);
-    placeLabel(ctx, chain, proceed);
+    emitNonZeroDivisor(ctx, scope, chain, divisor, 0.0, site);
     return op2(ctx, scope, chain, OpcodeKind::Div, dividend, divisor);
   }
-  const CellRef divisor = emitNonZeroDivisor(ctx, scope, chain, right, site);
-  if (functor == "mod") return emitFlooredMod(ctx, scope, chain, left, divisor);
+  emitRequireInteger(ctx, scope, chain, left, site);
+  emitRequireInteger(ctx, scope, chain, right, site);
+  emitNonZeroDivisor(ctx, scope, chain, right, std::int64_t{0}, site);
+  if (functor == "mod") return emitFlooredMod(ctx, scope, chain, left, right);
   if (functor == "rem")
-    return op2(ctx, scope, chain, OpcodeKind::Mod, left, divisor);
+    return op2(ctx, scope, chain, OpcodeKind::Mod, left, right);
   const CellRef quotient  = newLocal(ctx, scope);
   const CellRef remainder = newLocal(ctx, scope);
-  const std::array<CellRef, 2> inputs{left, divisor};
+  const std::array<CellRef, 2> inputs{left, right};
   const std::array<CellRef, 2> outputs{quotient, remainder};
   appendOp(ctx, chain, OpcodeKind::DivMod, inputs, outputs);
   return quotient;
@@ -445,7 +450,8 @@ static bool isNegation(std::string_view name) {
 bool isControlBuiltin(const PredicateKey &key) {
   if (isPrinting(key)) return true;
   if (key.arity == kNoArguments)
-    return key.name == kTrue || key.name == kFail || key.name == kCut;
+    return key.name == kTrue || key.name == kFail || key.name == kFalse ||
+           key.name == kCut;
   if (key.arity == kUnary)
     return isNegation(key.name) || key.name == kNumberTest ||
            key.name == kInternalVarTest || key.name == kRaise ||
@@ -460,7 +466,7 @@ void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
                         const PredicateKey &key, CellRef goal) {
   if (!isControlBuiltin(key)) refuseUnlowered("P2", "builtin " + key.display());
   if (key.name == kTrue) return;
-  if (key.name == kFail) {
+  if (key.name == kFail || key.name == kFalse) {
     emitFailNow(ctx, scope, chain);
     return;
   }

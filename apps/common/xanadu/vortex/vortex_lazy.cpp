@@ -201,6 +201,10 @@ VortexVM::demand(LazyRun &run, CellRef cell, const CellRef slot,
       ++lazyCounts_.repeated;
   core_.writeValue(lazy->cell, 0, std::nullopt, CellValue{lazyEpoch_});
   run.bindings = arena.linked(cursor, core_.dims().vars, DimVector::POS);
+  // A scalar that the op left in its slot the last time it ran goes first: a
+  // whole number there reads as an opcode, which a frame does not answer in.
+  if (!cellReferences_.contains(slot) && arena.asInt64(slot))
+    core_.writeValue(slot, 0, std::nullopt, CellValue{Absent{}});
   // The body answers in the op's own result slot and returns to the op.
   auto entered =
       applyClosureValue({.who = opcodeInfo(*getOpcodeKind(run.op)).identifier,

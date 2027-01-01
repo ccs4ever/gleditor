@@ -18,22 +18,21 @@ namespace xanadu::vicon {
 
 namespace {
 
-// Precedence levels for the climbing loop; a higher number binds tighter.
-// The ordering is the one parser.hpp documents loosest-first: assignment,
-// alternation/limitation, `to`/`by`, `?`, `&`, comparisons, `||`, `+`/`-`,
-// `*`/`/`/`%`, then `^` above the prefix unary operators. `&` binds tighter
-// than `?` so a trailing conjunction stays inside the scanning environment:
-// `s ? e1 & e2` is `s ? (e1 & e2)`.
-constexpr int kPrecAssign = 1;  // := <-
-constexpr int kPrecAltern = 2;  // | and \ limitation
-constexpr int kPrecTo     = 3;  // to / by — non-associative
-constexpr int kPrecScan   = 4;  // ? string scanning
-constexpr int kPrecConj   = 5;  // & conjunction
+// Precedence levels for the climbing loop; a higher number binds tighter. They
+// are Icon's (section 8.2), but for `^`, which the design puts above the prefix
+// operators: `s ? e1 & e2` is `(s ? e1) & e2`, and braces keep a conjunction in
+// the scan.
+constexpr int kPrecConj   = 1;  // & conjunction
+constexpr int kPrecScan   = 2;  // ? string scanning
+constexpr int kPrecAssign = 3;  // := <- — right-assoc
+constexpr int kPrecTo     = 4;  // to / by — non-associative
+constexpr int kPrecAltern = 5;  // | — right-assoc
 constexpr int kPrecRel    = 6;  // comparisons (produce right or fail)
 constexpr int kPrecConcat = 7;  // ||
 constexpr int kPrecAdd    = 8;  // + -
 constexpr int kPrecMul    = 9;  // * / %
-constexpr int kPrecPow    = 10; // ^ — right-assoc, above prefix unary
+constexpr int kPrecLimit  = 10; // \ limitation, below prefix unary
+constexpr int kPrecPow    = 11; // ^ — right-assoc, above prefix unary
 
 struct Infix {
   int prec;
@@ -48,8 +47,9 @@ std::optional<Infix> infixOf(TokenKind k) noexcept {
   case TokenKind::RevAssign:
     return Infix{kPrecAssign, true};
   case TokenKind::Alternation:
-  case TokenKind::Limit:
     return Infix{kPrecAltern, true};
+  case TokenKind::Limit:
+    return Infix{kPrecLimit, false};
   case TokenKind::To:
     return Infix{kPrecTo, false};
   case TokenKind::Ampersand:
@@ -493,21 +493,22 @@ std::expected<ExprPtr, ParseFailure> Parser::parseExpr(int minPrec) {
       break;
     }
     case TokenKind::Limit: {
-      auto rhs = parseExpr(info->prec);
+      auto rhs = parseExpr(info->prec + 1);
       if (!rhs) return std::unexpected(rhs.error());
       left = mkExpr(ELimit{.expr = std::move(*left), .count = std::move(*rhs)},
                     opLoc);
       break;
     }
     case TokenKind::Ampersand: {
-      // `e1 & e2` is conjunction: e1 is bounded and the result is e2's —
-      // exactly the semantics ESequence encodes.
+      // `e1 & e2` is conjunction: when e2 has no more results, e1 is asked for
+      // its next.
       auto rhs = parseExpr(info->prec + 1);
       if (!rhs) return std::unexpected(rhs.error());
       ESequence seq;
       seq.exprs.push_back(std::move(*left));
       seq.exprs.push_back(std::move(*rhs));
-      left = mkExpr(std::move(seq), opLoc);
+      seq.conjunction = true;
+      left            = mkExpr(std::move(seq), opLoc);
       break;
     }
     case TokenKind::Scan: {

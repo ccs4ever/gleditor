@@ -1271,15 +1271,12 @@ ExecutionResult VortexVM::enterImageLinkCall(
       .open       = std::move(plan->open),
   });
   imageCalls_[cursor] = std::move(next);
-  // A wing routine's arguments are its entry's inputs, written past the
-  // sentinel, so a call of a routine that is waiting gives them back too.
-  if (plan->takesInputs) {
-    const auto formals = core_.inputsOf(plan->entry);
-    for (std::size_t at = 0; at < arguments.size() && at < formals.size();
-         ++at) {
-      writeOutput(formals[at], arguments[at].value, nullptr);
-      if (arguments[at].from) core_.setOrigin(formals[at], *arguments[at].from);
-    }
+  // A wing routine's arguments are written past the sentinel, so a call of a
+  // routine that is waiting gives them back too.
+  const auto &formals = plan->inputs;
+  for (std::size_t at = 0; at < arguments.size() && at < formals.size(); ++at) {
+    writeOutput(formals[at], arguments[at].value, nullptr);
+    if (arguments[at].from) core_.setOrigin(formals[at], *arguments[at].from);
   }
   setCursorOpcode(cursor, plan->entry);
   return ExecutionResult{.success = true};

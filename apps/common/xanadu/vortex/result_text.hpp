@@ -8,9 +8,11 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace zigzag::vortex {
 
@@ -29,6 +31,19 @@ namespace zigzag::vortex {
 /// to any other cell names that cell. Never runs anything.
 [[nodiscard]] std::optional<std::string> termText(VortexCore &core,
                                                   CellRef term);
+
+/// The cell termText() writes for @p cell: through its bindings, a view and a
+/// lazy value already evaluated. nullopt for an invalid reference.
+/// @p logic is the core's.
+[[nodiscard]] std::optional<CellRef>
+termCell(const VortexCore &core, const zigzag::Vlog &logic, CellRef cell);
+
+/// Whether @p cell, one that termCell() answers, is a lazy value that is not
+/// evaluated.
+[[nodiscard]] bool isUnevaluated(const VortexCore &core, CellRef cell);
+
+/// What stands for such a value.
+inline constexpr std::string_view lazyText = "_lazy";
 
 /// termText() of what @p cell stands for when that is a term with arguments, so
 /// a language with no terms of its own still writes one it was answered;

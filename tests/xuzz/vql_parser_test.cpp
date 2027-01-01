@@ -115,7 +115,7 @@ TEST(VQLParserTest, CreationSugarAndRejections) {
   const auto &s2    = std::get<SignedDimensionStep>(path2.steps[0].selector);
   ASSERT_EQ(s2.creates.size(), 1u);
   EXPECT_EQ(s2.creates[0].kind, CreateValue::Kind::Literal);
-  EXPECT_EQ(s2.creates[0].literal, "active");
+  EXPECT_EQ(std::get<std::string>(s2.creates[0].literal.value), "active");
 
   // Clone generator create: /d.items%%
   Parser p3("##/d.items%%");
@@ -159,7 +159,9 @@ TEST(VQLParserTest, CloneTailJoins) {
   ASSERT_TRUE(path.cloneTail->operands[1].bareCreate.has_value());
   EXPECT_EQ(path.cloneTail->operands[1].bareCreate->kind,
             CreateValue::Kind::Literal);
-  EXPECT_EQ(path.cloneTail->operands[1].bareCreate->literal, "master");
+  EXPECT_EQ(std::get<std::string>(
+                path.cloneTail->operands[1].bareCreate->literal.value),
+            "master");
 }
 
 TEST(VQLParserTest, RangeClampsAndSlicingSugar) {
@@ -951,6 +953,76 @@ TEST(VQLParserTest, ProjectionContinuationIsRecordedAtItsPathPosition) {
   const auto &clonePath = std::get<PathExpression>(cloneQuery.expr);
   ASSERT_TRUE(clonePath.shapeProjection);
   ASSERT_TRUE(clonePath.cloneTail);
+}
+
+TEST(VQLParserTest, APathOfNoTokensIsRefusedAndNotReadForEver) {
+  for (const auto *const source :
+       {"##{ if", "{ return 1 }", "find", "weave { find }",
+        "with perspective(\"a\") { { for }"}) {
+    SCOPED_TRACE(source);
+    EXPECT_THROW(Parser{source}.parseQuery(), ParseError);
+  }
+}
+
+TEST(VQLParserTest, GreaterThanComparesWithAnyOperand) {
+  for (const auto *const source :
+       {"$c[. > ##/+d.i]", "$c[. > .]", "$c[. > ./+d.n]", "$c[. > +d.n]",
+        "$c[. > -d.n]", "$c[. > ##other]", "$c[. > v\"2a9\"]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    const auto &path = std::get<PathExpression>(query.expr);
+    ASSERT_EQ(path.anchorPredicates.size(), 1U);
+    const auto &factor     = path.anchorPredicates[0].terms[0].factors[0];
+    const auto *comparison = std::get_if<ComparisonExpr>(&factor.test);
+    ASSERT_NE(comparison, nullptr);
+    EXPECT_EQ(comparison->op, CompOp::GreaterThan);
+  }
+}
+
+TEST(VQLParserTest, AConditionMayBeginWithANumberOrASign) {
+  for (const auto *const source :
+       {"##/+d.i[1 < 2]", "##/+d.i[-1 < .]", "##/+d.i[+d.t]",
+        "##/+d.i[-d.t = 1]", "##/+d.i[1 + 1 = 2]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    const auto &step = std::get<PathExpression>(query.expr).steps.at(0);
+    EXPECT_EQ(step.predicates.size(), 1U);
+    EXPECT_FALSE(step.rangeClamp);
+  }
+  for (const auto *const source :
+       {"##/+d.i[1]", "##/+d.i[-1]", "##/+d.i[+1]", "##/+d.i[1, -2]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    const auto &step = std::get<PathExpression>(query.expr).steps.at(0);
+    EXPECT_TRUE(step.predicates.empty());
+    EXPECT_TRUE(step.rangeClamp);
+  }
+  EXPECT_THROW(Parser{"##/+d.i[1, d.t]"}.parseQuery(), ParseError);
+}
+
+TEST(VQLParserTest, ClausesNeedAnActionAfterThem) {
+  for (const auto *const source :
+       {"for $x in ##/+d.i", "for $x in ##/+d.i;", "let $x := 1 where $x = 1",
+        "for $x in ##/+d.i let $y := $x", "def f() := { let $x := 1 }; f()",
+        "def f() := { let $x := 1; }; f()",
+        "let $f := \\($x) { let $y := $x };"
+        " return $f"}) {
+    SCOPED_TRACE(source);
+    EXPECT_THROW(Parser{source}.parseQuery(), ParseError);
+  }
+  // A `let` of the query itself names a value for what comes after it.
+  for (const auto *const source : {"let $x := 1", "let $x := 1; $x",
+                                   "def f() := { let $x := 1; $x }; f()"})
+    EXPECT_NO_THROW(Parser{source}.parseQuery()) << source;
+}
+
+TEST(VQLParserTest, GreaterThanStillDereferences) {
+  for (const auto *const source :
+       {"$c>", "$c>/+d.n", "$c>.[0, 1]", "$c>\n##/+d.i", "$c>[. = 1]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    EXPECT_TRUE(std::get<PathExpression>(query.expr).anchor.derefMaster);
+  }
 }
 
 } // namespace

@@ -202,6 +202,7 @@ TEST_F(VQLShapeVariableTest, PivotAndComputedRulesInAVariableMakeAView) {
           .size(),
       1u);
   // A computed rule with no value to capture is refused by name.
+  engine.setVariable("x", std::vector<zigzag::CellRef>{});
   EXPECT_THAT(refusalOf("let $s := { +d.label := $x/value() } return ##{ $s }"),
               testing::HasSubstr("computed shape rule 'd.label' yields no"));
   EXPECT_EQ(

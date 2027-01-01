@@ -7,9 +7,13 @@
 #include <gtest/gtest.h>
 
 #include <lmdb.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -794,6 +798,43 @@ TEST(UserPermascrollTest, aSpanPastTheEndIsClampedRatherThanRead) {
   EXPECT_EQ(scroll.read(PrimediaSpan{span.scroll, 6, 100}), " bytes");
   EXPECT_TRUE(scroll.readView(PrimediaSpan{span.scroll, 12, 4}).empty());
   EXPECT_TRUE(scroll.readView(PrimediaSpan{span.scroll, 9999, 4}).empty());
+}
+
+// The last process to close an LMDB environment destroys its mutexes, and one
+// that opened it at that moment failed with "Invalid argument". Of several that
+// started on an empty directory, each made keys and all but one then failed
+// with "identity mismatch".
+TEST(UserPermascrollTest, ProcessesThatStartTogetherShareOneState) {
+  const auto root = test_support::scratchRoot() / "permascroll_processes";
+  std::filesystem::remove_all(root);
+  constexpr int processes = 4;
+  constexpr int rounds    = 20;
+  constexpr int opens     = 20;
+  std::vector<pid_t> children;
+  for (int i = 0; i < processes; ++i) {
+    const auto child = fork();
+    ASSERT_GE(child, 0);
+    if (child != 0) {
+      children.push_back(child);
+      continue;
+    }
+    try {
+      for (int round = 0; round < rounds; ++round)
+        for (int open = 0; open < opens; ++open)
+          UserPermascroll{UserPermascroll::Config{
+              .storageDir = root / std::to_string(round)}};
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "%s\n", error.what());
+      _exit(1);
+    }
+    _exit(0);
+  }
+  for (const auto child : children) {
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  }
+  std::filesystem::remove_all(root);
 }
 
 } // namespace

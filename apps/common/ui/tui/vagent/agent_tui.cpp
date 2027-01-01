@@ -17,10 +17,12 @@
 #include "common/xanadu/vagent/runtime/program.hpp"
 #include "common/xanadu/vagent/runtime/runtime_abi.hpp"
 #include "common/xanadu/vagent/runtime/wire.hpp"
+#include "common/xanadu/vortex/logic_compile.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
+#include "common/xanadu/zigzag/vlog.hpp"
 
 namespace xanadu::vagent::tui {
 
@@ -115,6 +117,40 @@ std::size_t appendBoundedHistory(std::vector<std::string> &history,
   }
   history.push_back(std::move(entry));
   return history.size();
+}
+
+/// A believed cell as the Vprolog term it reads as.
+vprolog::Term believedTerm(const zigzag::ArenaManifold &arena,
+                           const zigzag::Vlog &vlog, zigzag::CellRef cell) {
+  if (const auto d = arena.asDouble(cell)) return vprolog::Number{*d};
+  if (const auto i = arena.asInt64(cell)) return vprolog::Number{*i};
+  std::string text{arena.textOf(cell)};
+  const auto args = vlog.argumentsOf(cell);
+  if (args.empty()) return vprolog::String{std::move(text)};
+  vprolog::Compound compound{.functor = std::move(text)};
+  for (const auto arg : args)
+    compound.args.push_back(believedTerm(arena, vlog, arg));
+  return compound;
+}
+
+/// Gives @p compiler what the agent at @p agentCell believes, one fact each.
+void addBeliefs(vprolog::Compiler &compiler, zigzag::CellRef agentCell) {
+  auto &arena       = compiler.core().arena();
+  const auto dims   = runtime::registerDimensions(arena);
+  const auto &vdims = compiler.core().dims();
+  for (const auto pred : zigzag::rankAfter(arena, agentCell, dims.belief)) {
+    for (const auto clause : zigzag::rankAfter(arena, pred, vdims.clause)) {
+      const auto head = arena.linked(clause, vdims.grab);
+      if (!head) continue;
+      auto fact = believedTerm(arena, compiler.vlog(), *head);
+      if (fact.isString()) fact = vprolog::Atom{fact.asString()->value};
+      try {
+        compiler.compileClause({.head = std::move(fact), .body = {}});
+      } catch (const zigzag::vortex::logic::LogicRefusal &) {
+        // A belief named like a builtin: the builtin answers for the name.
+      }
+    }
+  }
 }
 
 } // namespace
@@ -398,6 +434,8 @@ std::vector<std::string> AgentTui::queryVlog(std::string_view query) {
   const auto mark = ctx->arena.mark();
   try {
     vprolog::Compiler compiler(ctx->core, ctx->vm);
+    if (const auto agent = executor_.agentCell(*selectedPid_))
+      addBeliefs(compiler, *agent);
     auto compiledQuery = compiler.compileQuery(query);
     auto solutions =
         compiler.solve(compiledQuery, settings_.querySolutionLimit);

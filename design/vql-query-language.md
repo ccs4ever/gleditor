@@ -655,6 +655,9 @@ Comparisons are existential over operand streams: `A = B` is true if some pair r
 Alice and Bob can satisfy both equality and inequality with Alice. Only examining the first member
 is incorrect. Use `same_cell` when reference identity is intended.
 
+A name bound to nothing is an empty stream. A name that nothing binds is not: reading one is refused
+by name, so a misspelt name never passes for an empty answer.
+
 #### The quantifier that form hides, and the three that name it
 
 `any(domain, predicate)`, `all(domain, predicate)` and `none(domain, predicate)` evaluate a
@@ -712,7 +715,8 @@ and failures before its cost can be compared with this implementation.
 - **Initialized (`/dim%VALUE`)**: the same allocation, immediately followed by
   `value(., 0, -1, VALUE)` on the newly allocated cell. `VALUE` may be a bare token
   (`/d.status%OK`), a quoted string when it contains spaces or punctuation
-  (`/d.status%"needs review"`), or a variable (`/d.status%$value`).
+  (`/d.status%"needs review"`), or a variable (`/d.status%$value`). A bare number is that number, as
+  it is everywhere else (`/d.count%3`); `%"3"` is a text.
 
 - **Placement (`::from`, `::rank`, `::head`, `::tail`)**: which cells on the rank the step acts on.
   Every one of them means something whether or not a `%` follows, which is what makes them one
@@ -1071,6 +1075,13 @@ context anchored to the left-hand subject**:
 | **Subject Morphism** *(In-Place Morph)* | `$cell => { shape }` | `$account => { +d.status: "active" }`    | `$account{ +d.status: "active" }`                            | Stays on `$account` | In-place shape projection/masking applied to `$cell`.                                    |
 |                                         | `$cell => $target`   | `$theme => $default_theme`               | `$theme><$target`                                            | Stays on `$theme`   | Joins `$cell` to `$target` on a `d.clone` rank (leftmost is master, §4.6).               |
 |                                         | `$cell => list(...)` | `$parent => list($c1, $c2, $c3)`         | `$parent/link(+d.1, $c1/link(+d.step, $c2...))`              | Stays on `$parent`  | Links an ordered sequence of existing cells off `$parent` along primary rank.            |
+
+`!keep` is only the default here. The yields of a create (§4.5) are written after the right-hand side
+and hand on what was made instead: `$video/+d.tag => "video/mp4"!new/+d.note => "main"` puts the
+note on the tag. `!last` and `!both` work the same way.
+
+A path on the right-hand side runs to its own end: in `$a/+d.x => $b/+d.y => 1` the second morphism
+starts from `$b`. Brackets end it, so `$a/+d.x => [ $b ]/+d.y => 1` wires both off `$a`.
 
 ##### Disambiguating Keys from Dimensions: Strong Literals via Quotes
 

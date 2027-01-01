@@ -134,6 +134,32 @@ TEST_F(ModuleHostTest, EveryProgramReachesTheStandardLibraryUnasked) {
                 "import \"std:list\" (range, length); length(range(4))")
                 .output,
             "4\n");
+  // std:math has no list in it, and its routines run where they stand:
+  // clamp's upper bound is not an operand of its first op.
+  EXPECT_EQ(run("vquery", "-f",
+                "import \"std:math\" (abs, max, clamp); "
+                "##/+d.i%1%2%3; for $x in ##/+d.i "
+                "return (max(clamp($x, 0, 2), abs(-2)) + $x)")
+                .output,
+            "3\n4\n5\n");
+  EXPECT_EQ(run("vicon", "",
+                "import \"std:math\" (abs, max, clamp)\n"
+                "every write(max(1 to 3, abs(-2)))\nwrite(clamp(9, 0, 5))\n")
+                .output,
+            "2\n2\n3\n5\n");
+  EXPECT_EQ(run("vlace", "",
+                "import \"std:math\" (abs, max, clamp);\n"
+                "(max 3 2, clamp 9 0 5, abs (0 - 3))\n")
+                .output,
+            "([3], [5], [3])\n");
+  EXPECT_EQ(
+      run("vpl", "", "import 'std:math' (abs max)\n(abs ¯3 1) max 2\n").output,
+      "3 2\n");
+  EXPECT_THAT(run("vprolog", "-e 'ask(Y).'",
+                  ":- import(\"std:math\", [max]).\n"
+                  "ask(Y) :- max(1, 2, Y).\n")
+                  .output,
+              HasSubstr("Y = 2."));
   EXPECT_THAT(run("vprolog", "-e 'ask(Y).'",
                   ":- import(\"std:list\", [length]).\n"
                   "ask(Y) :- length([a, b], Y).\n")

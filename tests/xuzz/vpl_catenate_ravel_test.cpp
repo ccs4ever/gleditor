@@ -158,5 +158,23 @@ TEST_F(VplCatenateRavelTest, AStrandOfRanksIsRefusedByNameNotFlattened) {
   EXPECT_EQ(values("1 2 3"), (Values{1, 2, 3}));
 }
 
+// An element picked out of a rank is a reference to its cell, and a name's
+// value is the name's cell: a strand and a scan have cells of their own.
+TEST_F(VplCatenateRavelTest, AStrandCopiesWhatItIsMadeOf) {
+  values("V ← 5 6 7");
+  const auto before = cells("V");
+  EXPECT_EQ(values("(V[1]) 9"), (Values{6, 9}));
+  EXPECT_EQ(values("9 (V[1])"), (Values{9, 6}));
+  EXPECT_EQ(values("(V[2]) (V[0]) (V[2])"), (Values{7, 5, 7}));
+  EXPECT_EQ(values("+/ (V[1]) 9"), (Values{15}));
+  EXPECT_EQ(values("+\\ (V[1]) 9 (V[0])"), (Values{6, 15, 20}));
+  EXPECT_EQ(values("({⍵ + 1} 7) 5"), (Values{8, 5}));
+  EXPECT_EQ(values("{(⍵[1]) 9} 4 5 6"), (Values{5, 9}));
+  EXPECT_EQ(values("X ← 5\nA ← X 9\nB ← X 8\nA , B"), (Values{5, 9, 5, 8}));
+  EXPECT_EQ(values("X"), (Values{5}));
+  EXPECT_EQ(cells("V"), before);
+  EXPECT_EQ(values("V"), (Values{5, 6, 7}));
+}
+
 } // namespace
 } // namespace xanadu::vpl

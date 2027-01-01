@@ -213,6 +213,14 @@ void VQLCompiler::emitOutput(CellRef op, CellRef target) {
   if (compilingFrameDefinition_) frameMutableSlots_.insert(target);
 }
 
+CellRef VQLCompiler::emitBoxed(const CellRef value) {
+  const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
+  emitInput(box, value);
+  const CellRef boxed = core_.arena().makeCell();
+  emitOutput(box, boxed);
+  return boxed;
+}
+
 CellRef VQLCompiler::emitConstant(const CellValue &val,
                                   std::optional<CellRef> designatedCell) {
   CellRef c = designatedCell ? *designatedCell : core_.arena().makeCell();
@@ -759,7 +767,7 @@ VQLCompiler::compilePathExpression(const PathExpression &path,
             emitInput(valOp, *opCell);
             emitInputConstant(valOp, static_cast<std::int64_t>(0));
             emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-            emitInputConstant(valOp, op.bareCreate->literal);
+            emitInputConstant(valOp, constantOf(op.bareCreate->literal));
           } else if (op.bareCreate->kind == CreateValue::Kind::Expression &&
                      op.bareCreate->expr) {
             const auto valData =
@@ -852,7 +860,7 @@ std::optional<CellRef> VQLCompiler::compileAnchor(const AnchorNode &anchor) {
       if (!it->second) return std::nullopt;
       res = *it->second;
     } else {
-      refuseUnboundSelf(anchor.name);
+      refuseUnboundName(anchor.name);
       return std::nullopt;
     }
     break;
@@ -881,7 +889,7 @@ std::optional<CellRef> VQLCompiler::compileAnchor(const AnchorNode &anchor) {
         emitInput(valOp, res);
         emitInputConstant(valOp, static_cast<std::int64_t>(0));
         emitInputConstant(valOp, static_cast<std::int64_t>(-1));
-        emitInputConstant(valOp, cv.literal);
+        emitInputConstant(valOp, constantOf(cv.literal));
       } else if (cv.kind == CreateValue::Kind::Expression && cv.expr) {
         if (initialValue) {
           CellRef valOp = emitOp(OpcodeKind::Value, "#INIT_VALUE");
@@ -1068,13 +1076,17 @@ void VQLCompiler::refuseShapeCells(const std::span<const CellRef> cells,
   }
 }
 
-void VQLCompiler::refuseUnboundSelf(const std::string_view name) const {
-  if (name == "self" && !varBindings_.contains("self") &&
-      !functorBindings_.contains("self"))
+void VQLCompiler::refuseUnboundName(const std::string_view name) const {
+  const std::string key{name};
+  if (varBindings_.contains(key) || streamBindings_.contains(key) ||
+      functorBindings_.contains(key))
+    return;
+  if (name == "self")
     throw QueryRefusal(
         QueryErrorCategory::Malformed,
         "$self names the closure a lambda body is being applied as and is "
         "bound only inside a lambda body");
+  throw QueryRefusal(QueryErrorCategory::Unknown, "unknown name $" + key);
 }
 
 bool VQLCompiler::namesBareVariable(const ValueExpr &expression) {
@@ -1370,11 +1382,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
       [this, ctxCell](const auto &val) -> std::optional<CellRef> {
         using T = std::decay_t<decltype(val)>;
         if constexpr (std::is_same_v<T, ScalarLiteral>) {
-          return std::visit(
-              [this](const auto &lit) -> CellRef {
-                return emitConstant(CellValue(lit));
-              },
-              val.value);
+          return emitConstant(constantOf(val));
         } else if constexpr (std::is_same_v<T, std::string>) {
           // VariableRef
           auto it = varBindings_.find(val);
@@ -1386,7 +1394,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
             return it->second ? std::optional{emitFirstCell(*it->second)}
                               : std::nullopt;
           }
-          refuseUnboundSelf(val);
+          refuseUnboundName(val);
           return std::nullopt;
         } else if constexpr (std::is_same_v<T,
                                             std::shared_ptr<PathExpression>>) {
@@ -1469,11 +1477,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
           emitInput(add, rightStream);
           const CellRef result = core_.arena().makeCell();
           emitOutput(add, result);
-          const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
-          emitInput(box, result);
-          const CellRef boxed = core_.arena().makeCell();
-          emitOutput(box, boxed);
-          return boxed;
+          return emitBoxed(result);
         } else if constexpr (std::is_same_v<T, std::shared_ptr<BooleanExpr>>) {
           if (val) {
             return compileBooleanExpr(*val, ctxCell);

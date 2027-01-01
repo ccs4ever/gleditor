@@ -463,6 +463,10 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
   if (realArithmetic && opcode != OpcodeKind::DivMod &&
       opcode != OpcodeKind::Mod)
     return;
+  // A third operand that is true asks for what does not fit to wrap around.
+  if (opcode != OpcodeKind::DivMod && values.size() > 2 &&
+      values[2] == CellValue{true})
+    return;
   const auto leftRead = integer(values[0]), rightRead = integer(values[1]);
   if (!leftRead || !rightRead) return;
   const auto left = *leftRead, right = *rightRead;

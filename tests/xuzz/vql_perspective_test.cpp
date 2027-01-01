@@ -25,14 +25,14 @@ TEST(VQLPerspectiveTest, ConcurrentAnnotationsAndValencePreservation) {
   zigzag::DimRef dComment = engine.resolveDimension("d.comment");
 
   // 1. Author Alice's annotation under @alice:
-  auto aliceSprouts =
-      engine.execute("weave { @alice: $p/+d.comment => [ \"Alice note\" ] }");
+  auto aliceSprouts = engine.execute(
+      "weave { @alice: $p/+d.comment => [ \"Alice note\" ]!new }");
   ASSERT_EQ(aliceSprouts.size(), 1u);
   EXPECT_EQ(arena.textOf(aliceSprouts[0]), "Alice note");
 
   // 2. Author Bob's annotation under @bob:
   auto bobSprouts =
-      engine.execute("weave { @bob: $p/+d.comment => [ \"Bob note\" ] }");
+      engine.execute("weave { @bob: $p/+d.comment => [ \"Bob note\" ]!new }");
   ASSERT_EQ(bobSprouts.size(), 1u);
   EXPECT_EQ(arena.textOf(bobSprouts[0]), "Bob note");
 

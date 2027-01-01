@@ -16,15 +16,19 @@
  *    reaching `Halt` is Icon's suspension.
  *  - `Driver::resume()` lands the cursor on a `#Fail` opcode, which is Icon's
  *    resumption.
- *  - Variables live on the cursor's `+d.vars`/`+d.values` scope via `Bind`/
- *    `Resolve` opcodes; `<-` is an ordinary trailed write, `:=` the same
- *    write past the live mark.
+ *  - Variables live on the cursor's `+d.vars`/`+d.values` scope: a program or
+ *    a procedure binds the names it assigns when it begins, and `Resolve`
+ *    reads them. `<-` is an ordinary trailed write of the bound cell, `:=` one
+ *    that backtracking leaves (copyStands).
+ *  - Whatever gives one result only is entered with the depth of the choice
+ *    stack read and left with a `Cut` to it.
  */
 #ifndef COMMON_XANADU_VICON_COMPILER_HPP
 #define COMMON_XANADU_VICON_COMPILER_HPP
 
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -221,9 +225,20 @@ private:
   std::expected<zigzag::CellRef, CompileFailure> emitLimit(const ELimit &lim);
   std::expected<zigzag::CellRef, CompileFailure> emitBinary(const EBinary &b);
   std::expected<zigzag::CellRef, CompileFailure> emitIf(const EIf &e);
-  std::expected<zigzag::CellRef, CompileFailure> emitEvery(const EEvery &e);
-  std::expected<zigzag::CellRef, CompileFailure> emitWhile(const EWhile &e);
-  std::expected<zigzag::CellRef, CompileFailure> emitUntil(const EUntil &e);
+  /// Runs @p e to its first result and goes on at @p held with no choice of it
+  /// left, or at @p failed where it has none; with no @p failed, it fails.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitTest(const Expr &e, zigzag::CellRef held,
+           std::optional<zigzag::CellRef> failed);
+  /// The loops go on at @p done once they have ended.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitEvery(const EEvery &e, zigzag::CellRef done);
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitWhile(const EWhile &e, zigzag::CellRef done);
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitUntil(const EUntil &e, zigzag::CellRef done);
+  /// `return e` ends the call with the first result of e.
+  std::expected<zigzag::CellRef, CompileFailure> emitReturn(const EReturn &e);
   std::expected<zigzag::CellRef, CompileFailure> emitCall(const ECall &c,
                                                           SourceLocation loc);
   /// A call of an imported export: the callee's descriptor entered directly,
@@ -269,7 +284,8 @@ private:
   std::expected<void, CompileFailure> emitGlobal(const GlobalDecl &decl);
   /// @p next, after the global @p name was assigned: its first value is not
   /// wanted any more.
-  zigzag::CellRef emitSettled(const std::string &name, zigzag::CellRef next);
+  zigzag::CellRef emitSettled(const std::string &name, zigzag::CellRef next,
+                              bool stays = true);
   /// Why @p program's globals cannot be what they say, if so.
   [[nodiscard]] std::expected<void, CompileFailure>
   checkGlobals(const Program &program) const;
@@ -277,6 +293,10 @@ private:
   /// an import does not run: it reads a variable only they set.
   [[nodiscard]] std::expected<void, CompileFailure>
   checkStandsAlone(const Program &program) const;
+  /// Why a name that @p program reads can have no value, if so: nothing it can
+  /// see sets it.
+  [[nodiscard]] std::expected<void, CompileFailure>
+  checkNames(const Program &program) const;
   /// Whether @p name written alone is a function and no variable.
   [[nodiscard]] bool namesFunction(const std::string &name) const;
   /// emitDeliver for the value a call answered, which may be a term or lazy:
@@ -318,7 +338,11 @@ private:
   /// `delay e`.
   std::expected<zigzag::CellRef, CompileFailure> emitDelay(const Expr &e,
                                                            SourceLocation loc);
-  /// `!x`: the elements of a list, or the fields of another term.
+  /// The characters of the text @p value holds, one at a time; stops at any
+  /// other value.
+  zigzag::CellRef emitCharacters(zigzag::CellRef value);
+  /// `!x`: the characters of a text, the elements of a list, or the fields of
+  /// another term.
   std::expected<zigzag::CellRef, CompileFailure> emitElements(const EUnary &e);
   /// Inside a delayed expression, the cell its name @p name is held in.
   [[nodiscard]] std::optional<zigzag::CellRef>
@@ -327,9 +351,10 @@ private:
   /// the delayed expression being emitted, or a global.
   [[nodiscard]] std::optional<zigzag::CellRef>
   heldName(const std::string &name) const;
-  /// Gives the variable that @p held holds the value in @p value.
+  /// Gives the variable that @p held holds the value in @p value; with
+  /// @p stays, backtracking does not take that back.
   zigzag::CellRef emitHeldSet(zigzag::CellRef held, zigzag::CellRef value,
-                              zigzag::CellRef next);
+                              zigzag::CellRef next, bool stays = true);
   /// Closes the frames of every `delay` once each procedure is emitted: a
   /// frame saves the cells of the procedures its expression can reach.
   std::expected<void, CompileFailure> finishDelays();
@@ -378,30 +403,56 @@ private:
   /// enclosing one; the previous context is restored on return.
   std::expected<zigzag::CellRef, CompileFailure>
   emitInto(const Expr &e, zigzag::CellRef out, zigzag::CellRef cont);
-  /// Emit a statement list / expression sequence: earlier elements produce
-  /// into scratch and fall through to the next; the last produces outward.
+  /// Emit a statement list / expression sequence: the last produces outward,
+  /// and each of the others is emitStatement.
   std::expected<zigzag::CellRef, CompileFailure>
   emitSequence(const std::vector<ExprPtr> &exprs);
+  /// `e1 & e2 & ...`: each runs for every result of the one before it.
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitConjunction(const std::vector<ExprPtr> &exprs);
+  /// @p e as a statement: it runs to its first result, and then, or when it
+  /// has none, @p next does, with no choice of it left (section 4.4).
+  std::expected<zigzag::CellRef, CompileFailure>
+  emitStatement(const Expr &e, zigzag::CellRef next);
+  /// Whether @p e gives exactly one result and leaves no choice.
+  [[nodiscard]] bool givesOnce(const Expr &e) const;
+  /// Emits the code of a program or a procedure, @p code by @p emit: binds the
+  /// names it assigns, which slots_ then holds, before it.
+  std::expected<zigzag::CellRef, CompileFailure> emitScoped(
+      const std::vector<const Expr *> &code,
+      const std::function<std::expected<zigzag::CellRef, CompileFailure>()>
+          &emit);
+  /// @p next, after the names @p code assigns are bound to what they hold so
+  /// far outside it.
+  zigzag::CellRef bindNames(const std::vector<const Expr *> &code,
+                            zigzag::CellRef next);
+  /// Makes the cells of slots_ for bindNames.
+  void nameSlots(const std::vector<const Expr *> &code);
+  /// Gives the variable whose bound cell @p slot names the value in @p value.
+  zigzag::CellRef emitVariableSet(zigzag::CellRef slot, zigzag::CellRef value,
+                                  zigzag::CellRef next, bool stays);
+  zigzag::CellRef emitJump(zigzag::CellRef to);
+  /// Stops with @p message when @p cell holds zero, else goes to @p next.
+  zigzag::CellRef emitNonZero(zigzag::CellRef cell, std::string_view message,
+                              zigzag::CellRef next);
+  /// Puts the remainder of @p left by @p right into @p res and goes to @p next,
+  /// where either is a fraction; two whole numbers go to @p whole, the VM's own
+  /// Mod, which drops what comes after the point.
+  zigzag::CellRef emitRemainder(zigzag::CellRef left, zigzag::CellRef right,
+                                zigzag::CellRef res, zigzag::CellRef whole,
+                                zigzag::CellRef next);
+  /// Whether @p e is a number that is not zero, as it is written.
+  [[nodiscard]] static bool isNonZero(const Expr &e);
   /// The export stub of procedure @p decl: `p(a1, ..., an)` at top level
   /// over a Nop shell whose input wings are the actual cells (§11.4).
   zigzag::CellRef emitExportStub(const ProcDecl &decl);
   /// @p next, preceded by an op that claims stream ownership for the
   /// cursor when the program calls an import; @p next alone otherwise.
   zigzag::CellRef primeStreams(zigzag::CellRef next);
-  /// Where a bounded expression begins, when the program has imports: the op to
-  /// enter by, and the cell with the depth of the choice stack there.
-  struct Barrier {
-    zigzag::CellRef entry;
-    std::optional<zigzag::CellRef> depth;
-  };
-  Barrier openBarrier(zigzag::CellRef next);
-  /// Gives up every choice made since @p barrier, then goes on at @p next. An
-  /// imported generator makes choices of its own, which no kill flag guards.
-  zigzag::CellRef closeBarrier(const Barrier &barrier, zigzag::CellRef next);
-  /// Guard @p alt with every active `e \ n` kill flag: returns @p alt when
-  /// no limit is being emitted, else the head of a `Branch kill -> KILL`
-  /// chain falling through to @p alt (design's poisoned-resume idiom).
-  zigzag::CellRef guardedAlt(zigzag::CellRef alt);
+  /// @p next, after the depth of the choice stack goes to @p depth.
+  zigzag::CellRef emitDepth(zigzag::CellRef depth, zigzag::CellRef next);
+  /// Gives up every choice made since emitDepth, then goes on at @p next.
+  zigzag::CellRef emitCut(zigzag::CellRef depth, zigzag::CellRef next);
 
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
@@ -502,9 +553,15 @@ private:
   bool handOver_{false};
   /// The link sites of the program being compiled withExports().
   std::vector<CompiledProgram::LinkSite> links_;
-  /// Active `e \ n` sites: every resume path emitted inside an `e` checks
-  /// each flag and fails through to the site's kill op (design §limit).
-  std::vector<std::pair<zigzag::CellRef, zigzag::CellRef>> killGuards_;
+  /// The cell with the choice depth at which the call being emitted began, in
+  /// code that may end it early.
+  std::optional<zigzag::CellRef> callDepth_;
+  /// name -> the register that names the cell it is bound to, for each name
+  /// the code being emitted assigns; one in a delayed expression has a cell of
+  /// its own there instead.
+  std::unordered_map<std::string, zigzag::CellRef> slots_;
+  /// Every register slots_ ever held.
+  std::unordered_set<zigzag::CellRef> slotRegisters_;
 };
 
 } // namespace xanadu::vicon

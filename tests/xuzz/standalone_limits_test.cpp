@@ -426,26 +426,27 @@ TEST_F(StandaloneLimitsTest,
 }
 
 TEST_F(StandaloneLimitsTest, VlaceMeetsTheStopWhereTheStoreSaysAndNamesTheRow) {
-  // A non-tail recursion 600 deep: past the 512 frames a vlace run has at
-  // least, inside the 700 the store raises it to (vlace ignores a depth below
-  // its own floor, so the store can only raise it).
+  // A non-tail recursion 12,000 deep: past the 10,000 frames a vlace run has
+  // at least, inside the 15,000 the store raises it to (vlace ignores a depth
+  // below its own floor, so the store can only raise it).
   const std::string program =
       "-e 'letrec sum = fn n => if n == 0 then 0 else n + sum (n - 1) in sum "
-      "600'";
+      "12000'";
   auto ran = run("vlace", program);
   EXPECT_NE(ran.exitCode, 0) << ran.output;
   EXPECT_THAT(ran.output, HasSubstr("activation frame depth limit exceeded"));
-  EXPECT_THAT(ran.output, HasSubstr("(vortex.frame.max_depth = 512; raise it"));
+  EXPECT_THAT(ran.output,
+              HasSubstr("(vortex.frame.max_depth = 10000; raise it"));
 
-  writeStore(settingsDir(), {{std::string{kDepthRow}, 700}});
+  writeStore(settingsDir(), {{std::string{kDepthRow}, 15000}});
   ran = run("vlace", program);
   EXPECT_EQ(ran.exitCode, 0) << ran.output;
-  EXPECT_THAT(ran.output, HasSubstr("180300"));
+  EXPECT_THAT(ran.output, HasSubstr("72006000"));
 
   ran = run("vlace", "--no-settings " + program);
   EXPECT_NE(ran.exitCode, 0) << "--no-settings is the default again";
 
-  ran = run("vlace", "--limit vortex.frame.max_depth=2000 " + program);
+  ran = run("vlace", "--limit vortex.frame.max_depth=15000 " + program);
   EXPECT_EQ(ran.exitCode, 0) << ran.output;
 }
 

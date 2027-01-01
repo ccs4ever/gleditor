@@ -3,6 +3,7 @@
  * @brief Hindley-Milner inference for vlace (§5.5).
  */
 #include "common/xanadu/vlace/types.hpp"
+#include "common/xanadu/vlace/exhaustive.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -459,6 +460,48 @@ std::string TypeChecker::renderType(const TyPtr &tIn) {
   return out;
 }
 
+std::expected<TyPtr, TypeError> TypeChecker::typeWritten(
+    const TypeNode &written,
+    const std::unordered_map<std::string, TyPtr> &variables) {
+  if (const auto *variable = std::get_if<TVar>(&written.node)) {
+    const auto found = variables.find(variable->name);
+    return found == variables.end() ? freshVar() : found->second;
+  }
+  if (const auto *function = std::get_if<TFun>(&written.node)) {
+    auto from = typeWritten(*function->from, variables);
+    if (!from) return from;
+    auto to = typeWritten(*function->to, variables);
+    if (!to) return to;
+    return tyFun(*std::move(from), *std::move(to));
+  }
+  const auto &applied = std::get<TCon>(written.node);
+  std::vector<TyPtr> args;
+  for (const auto &part : applied.args) {
+    auto type = typeWritten(*part, variables);
+    if (!type) return type;
+    args.push_back(*std::move(type));
+  }
+  const auto named = typeNames_.find(applied.name);
+  if (named == typeNames_.end()) return tycon(applied.name, std::move(args));
+  const auto &meaning = *named->second;
+  if (args.size() != meaning.params.size())
+    return terr(CompileError::TypeMismatch,
+                std::format("the type '{}' takes {} types, not {}",
+                            applied.name, meaning.params.size(), args.size()),
+                written.loc);
+  if (std::ranges::contains(namesOpen_, applied.name))
+    return terr(CompileError::OccursCheckFailed,
+                "the type '" + applied.name + "' is made of itself",
+                written.loc);
+  std::unordered_map<std::string, TyPtr> given;
+  for (std::size_t i = 0; i < args.size(); ++i)
+    given.insert_or_assign(meaning.params[i], args[i]);
+  namesOpen_.push_back(applied.name);
+  auto type = typeWritten(*meaning.aliased, given);
+  namesOpen_.pop_back();
+  return type;
+}
+
 std::expected<void, TypeError> TypeChecker::registerData(const DataDecl &dd) {
   for (const auto &c : dd.ctors) {
     // Two fields of one name make `r.v` and a record pattern ambiguous.
@@ -493,35 +536,23 @@ std::expected<void, TypeError> TypeChecker::registerData(const DataDecl &dd) {
   }
   const TyPtr resultTy = tycon(dd.name, resultArgs);
 
-  // Translate an AST Type into a Ty using the data decl's param vars.
-  std::function<TyPtr(const Type &)> conv = [&](const Type &at) -> TyPtr {
-    const TypeNode &n = *at;
-    if (std::holds_alternative<TVar>(n.node)) {
-      const auto &name = std::get<TVar>(n.node).name;
-      const auto it    = paramVars.find(name);
-      return it == paramVars.end() ? freshVar() : it->second;
-    }
-    if (std::holds_alternative<TCon>(n.node)) {
-      const auto &c = std::get<TCon>(n.node);
-      std::vector<TyPtr> args;
-      for (const auto &a : c.args) args.push_back(conv(a));
-      return tycon(c.name, std::move(args));
-    }
-    const auto &fn = std::get<TFun>(n.node);
-    return tyFun(conv(fn.from), conv(fn.to));
-  };
-
   std::vector<std::string> names;
   for (const auto &c : dd.ctors) {
     names.push_back(c.name);
     ctorData_[c.name] = dd.name;
     // Build the constructor's function type: arg1 -> arg2 -> ... -> result.
     std::vector<TyPtr> argTys;
-    if (c.isRecord) {
-      for (const auto &f : c.fields) argTys.push_back(conv(f.second));
-    } else {
-      for (const auto &a : c.argTypes) argTys.push_back(conv(a));
-    }
+    const auto take =
+        [&](const Type &written) -> std::expected<void, TypeError> {
+      auto type = typeWritten(*written, paramVars);
+      if (!type) return std::unexpected(type.error());
+      argTys.push_back(*std::move(type));
+      return {};
+    };
+    for (const auto &field : c.fields)
+      if (auto taken = take(field.second); !taken) return taken;
+    for (const auto &argument : c.argTypes)
+      if (auto taken = take(argument); !taken) return taken;
     TyPtr ty = resultTy;
     for (auto it = argTys.rbegin(); it != argTys.rend(); ++it) {
       ty = tyFun(*it, ty);
@@ -781,6 +812,58 @@ TypeChecker::inferPredicate(const EApp &call, const EnvPtr &env) {
   return type ? type : tyList(freshVar());
 }
 
+std::expected<TyPtr, TypeError>
+TypeChecker::inferFunction(const std::span<const Pattern> params,
+                           const ExprNode &body, const EnvPtr &env) {
+  if (params.empty()) return infer(body, env);
+  EnvPtr frame  = std::make_shared<TypeEnv>();
+  frame->parent = env;
+  std::vector<TyPtr> paramTys;
+  for (const auto &p : params) {
+    TyPtr pv = freshVar();
+    std::unordered_map<std::string, Scheme> binds;
+    auto pm = inferPattern(*p, frame, pv, binds);
+    if (!pm) return std::unexpected(pm.error());
+    if (auto covered = checkCovered(*p, pv); !covered)
+      return std::unexpected(covered.error());
+    for (auto &[n, sc] : binds) frame->vars[n] = sc;
+    paramTys.push_back(pv);
+  }
+  auto bodyTy = infer(body, frame);
+  if (!bodyTy) return bodyTy;
+  TyPtr ty = *bodyTy;
+  for (auto it = paramTys.rbegin(); it != paramTys.rend(); ++it) {
+    ty = tyFun(*it, ty);
+  }
+  return ty;
+}
+
+std::expected<void, TypeError>
+TypeChecker::inferDefinitions(const std::span<const Definition> definitions,
+                              const EnvPtr &scope, const EnvPtr &outer) {
+  for (const auto &group : definitionGroups(definitions)) {
+    // Within its group a name has one type; after it, every instance of it.
+    std::vector<TyPtr> placeholders;
+    placeholders.reserve(group.size());
+    for (const auto i : group) {
+      placeholders.push_back(freshVar());
+      scope->vars[std::string{definitions[i].name}] =
+          Scheme{.vars = {}, .body = placeholders.back()};
+    }
+    for (std::size_t k = 0; k < group.size(); ++k) {
+      const auto &definition = definitions[group[k]];
+      auto type = inferFunction(definition.params, *definition.body, scope);
+      if (!type) return std::unexpected(type.error());
+      if (auto same = unify(placeholders[k], *type, definition.loc); !same)
+        return same;
+    }
+    for (std::size_t k = 0; k < group.size(); ++k)
+      scope->vars[std::string{definitions[group[k]].name}] =
+          generalize(placeholders[k], outer);
+  }
+  return {};
+}
+
 std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
                                                    const EnvPtr &env) {
   // The parser bounds nesting, but a checker can be handed a tree directly.
@@ -842,24 +925,7 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           }
           return instantiate(it->second);
         } else if constexpr (std::is_same_v<T, ELambda>) {
-          EnvPtr frame  = std::make_shared<TypeEnv>();
-          frame->parent = env;
-          std::vector<TyPtr> paramTys;
-          for (const auto &p : node.params) {
-            TyPtr pv = freshVar();
-            std::unordered_map<std::string, Scheme> binds;
-            auto pm = inferPattern(*p, frame, pv, binds);
-            if (!pm) return std::unexpected(pm.error());
-            for (auto &[n, sc] : binds) frame->vars[n] = sc;
-            paramTys.push_back(pv);
-          }
-          auto bodyTy = infer(*node.body, frame);
-          if (!bodyTy) return bodyTy;
-          TyPtr ty = *bodyTy;
-          for (auto it = paramTys.rbegin(); it != paramTys.rend(); ++it) {
-            ty = tyFun(*it, ty);
-          }
-          return ty;
+          return inferFunction(node.params, *node.body, env);
         } else if constexpr (std::is_same_v<T, EApp>) {
           if (auto answers = inferPredicate(node, env)) return *answers;
           auto fnTy = infer(*node.fn, env);
@@ -900,33 +966,43 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
           if (!u2) return std::unexpected(u2.error());
           return *th;
         } else if constexpr (std::is_same_v<T, ELet>) {
-          EnvPtr frame  = std::make_shared<TypeEnv>();
-          frame->parent = env;
-          // letrec: pre-bind each name to a fresh monomorphic var so bodies
-          // can reference each other, infer values, then generalize (§5.5).
-          std::vector<TyPtr> placeholders;
           for (const auto &b : node.bindings) {
             if (!std::holds_alternative<PVar>(b.pattern->node)) {
               return terr(CompileError::TypeMismatch,
                           "let binds a simple variable", b.pattern->loc);
             }
-            TyPtr pv = freshVar();
-            frame->vars[std::get<PVar>(b.pattern->node).name] =
-                Scheme{.vars = {}, .body = pv};
-            placeholders.push_back(pv);
           }
-          for (std::size_t k = 0; k < node.bindings.size(); ++k) {
-            auto vt = infer(*node.bindings[k].value, frame);
-            if (!vt) return vt;
-            auto u = unify(placeholders[k], *vt, node.bindings[k].value->loc);
-            if (!u) return std::unexpected(u.error());
+          const auto within = [](const EnvPtr &outer) {
+            auto scope    = std::make_shared<TypeEnv>();
+            scope->parent = outer;
+            return scope;
+          };
+          const auto nameOf = [](const Binding &b) -> const std::string & {
+            return std::get<PVar>(b.pattern->node).name;
+          };
+          if (node.recursive) {
+            std::vector<Definition> definitions;
+            definitions.reserve(node.bindings.size());
+            for (const auto &b : node.bindings)
+              definitions.push_back({.name   = nameOf(b),
+                                     .params = {},
+                                     .body   = b.value.get(),
+                                     .loc    = b.value->loc});
+            const auto scope = within(env);
+            if (auto bound = inferDefinitions(definitions, scope, env); !bound)
+              return std::unexpected(bound.error());
+            return infer(*node.body, scope);
           }
-          // Generalize each binding over variables not free in the outer env.
+          // Each name of a `let` is there for what comes after it (§5.2).
+          EnvPtr scope = env;
           for (const auto &b : node.bindings) {
-            const std::string &nm = std::get<PVar>(b.pattern->node).name;
-            frame->vars[nm]       = generalize(frame->vars[nm].body, env);
+            auto type = infer(*b.value, scope);
+            if (!type) return type;
+            const auto inner       = within(scope);
+            inner->vars[nameOf(b)] = generalize(*type, scope);
+            scope                  = inner;
           }
-          return infer(*node.body, frame);
+          return infer(*node.body, scope);
         } else if constexpr (std::is_same_v<T, EBinOp>) {
           const std::string &op = node.op;
           if (op == "$") {
@@ -1069,8 +1145,7 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
         } else if constexpr (std::is_same_v<T, ECase>) {
           auto scrut = infer(*node.scrutinee, env);
           if (!scrut) return scrut;
-          TyPtr resultTy   = freshVar();
-          bool hasCatchAll = false;
+          TyPtr resultTy = freshVar();
           for (const auto &alt : node.alts) {
             EnvPtr frame  = std::make_shared<TypeEnv>();
             frame->parent = env;
@@ -1078,10 +1153,6 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
             auto pm = inferPattern(*alt.pattern, frame, *scrut, binds);
             if (!pm) return std::unexpected(pm.error());
             for (auto &[n, sc] : binds) frame->vars[n] = sc;
-            if (std::holds_alternative<PWildcard>(alt.pattern->node) ||
-                std::holds_alternative<PVar>(alt.pattern->node)) {
-              hasCatchAll = true;
-            }
             if (alt.guard.has_value()) {
               auto g = infer(*alt.guard.value(), frame);
               if (!g) return g;
@@ -1093,7 +1164,8 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
             auto u = unify(resultTy, *bt, e.loc);
             if (!u) return std::unexpected(u.error());
           }
-          (void)hasCatchAll;
+          if (auto covered = checkCovered(node, *scrut, e.loc); !covered)
+            return std::unexpected(covered.error());
           return resultTy;
         } else if constexpr (std::is_same_v<T, ETuple>) {
           std::vector<TyPtr> elements;
@@ -1160,6 +1232,70 @@ std::string renderCanonical(const TyPtr &root) {
 }
 } // namespace
 
+class TypeChecker::KnownData final : public DataTypes {
+public:
+  explicit KnownData(const TypeChecker &checker) : checker_(checker) {}
+  [[nodiscard]] std::vector<std::string>
+  siblings(const std::string &constructor) const override {
+    const auto type = checker_.ctorData_.find(constructor);
+    if (type == checker_.ctorData_.end()) return {};
+    const auto all = checker_.dataCtors_.find(type->second);
+    return all == checker_.dataCtors_.end() ? std::vector<std::string>{}
+                                            : all->second;
+  }
+  [[nodiscard]] std::size_t
+  arity(const std::string &constructor) const override {
+    const auto scheme = checker_.ctors_.find(constructor);
+    if (scheme == checker_.ctors_.end()) return 0;
+    std::size_t count = 0;
+    // A constructor's scheme has its arrows in plain sight: no variable
+    // stands for one.
+    for (const Ty *at = scheme->second.body.get();
+         at->kind == Ty::Kind::Con && at->con == "->";
+         at = at->args.back().get())
+      ++count;
+    return count;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  fieldPlace(const std::string &constructor,
+             const std::string_view field) const override {
+    const auto fields = checker_.recordFields_.find(constructor);
+    if (fields == checker_.recordFields_.end()) return std::nullopt;
+    const auto at = std::ranges::find(fields->second, field);
+    if (at == fields->second.end()) return std::nullopt;
+    return static_cast<std::size_t>(at - fields->second.begin());
+  }
+
+private:
+  const TypeChecker &checker_;
+};
+
+std::expected<void, TypeError>
+TypeChecker::checkCovered(const ECase &e, const TyPtr &scrutinee,
+                          const SourceLocation loc) {
+  if (partialCases_) return {};
+  // A guard may be false, so what is behind one covers nothing.
+  std::vector<const PatternNode *> patterns;
+  for (const auto &alt : e.alts)
+    if (!alt.guard) patterns.push_back(alt.pattern.get());
+  const auto missed = uncoveredValue(patterns, KnownData{*this});
+  if (!missed) return {};
+  return terr(CompileError::NonExhaustiveMatch,
+              "case on " + renderCanonical(scrutinee) + " misses " + *missed,
+              loc);
+}
+
+std::expected<void, TypeError>
+TypeChecker::checkCovered(const PatternNode &parameter, const TyPtr &type) {
+  if (partialCases_) return {};
+  const auto missed = uncoveredValue({&parameter}, KnownData{*this});
+  if (!missed) return {};
+  return terr(CompileError::NonExhaustiveMatch,
+              "a parameter of type " + renderCanonical(type) + " misses " +
+                  *missed + "; take it apart with a case",
+              parameter.loc);
+}
+
 std::expected<std::string, TypeError>
 TypeChecker::checkExpression(const Expr &expr) {
   auto t = infer(*expr, globals_);
@@ -1169,54 +1305,37 @@ TypeChecker::checkExpression(const Expr &expr) {
 
 std::expected<std::string, TypeError>
 TypeChecker::checkProgram(const Program &prog) {
+  typeNames_.clear();
+  for (const auto &d : prog.decls)
+    if (const auto *named = std::get_if<TypeDecl>(&d))
+      typeNames_.insert_or_assign(named->name, named);
+  // One that no data type uses is to mean something, too.
+  for (const auto &d : prog.decls) {
+    const auto *named = std::get_if<TypeDecl>(&d);
+    if (named == nullptr) continue;
+    const std::unordered_map<std::string, TyPtr> variables;
+    namesOpen_.assign({named->name});
+    auto meaning = typeWritten(*named->aliased, variables);
+    namesOpen_.clear();
+    if (!meaning) return std::unexpected(meaning.error());
+  }
   for (const auto &d : prog.decls) {
     if (std::holds_alternative<DataDecl>(d)) {
       auto r = registerData(std::get<DataDecl>(d));
       if (!r) return std::unexpected(r.error());
     }
   }
-  // Bind top-level value decls letrec-style, then generalize.
-  std::vector<std::pair<std::string, TyPtr>> placeholders;
-  for (const auto &d : prog.decls) {
-    if (std::holds_alternative<ValueDecl>(d)) {
-      const auto &vd          = std::get<ValueDecl>(d);
-      TyPtr pv                = freshVar();
-      globals_->vars[vd.name] = Scheme{.vars = {}, .body = pv};
-      placeholders.emplace_back(vd.name, pv);
-    }
-  }
-  for (const auto &d : prog.decls) {
-    if (!std::holds_alternative<ValueDecl>(d)) continue;
-    const auto &vd = std::get<ValueDecl>(d);
-    // f p... = body  ==>  infer fn p... => body
-    EnvPtr frame  = std::make_shared<TypeEnv>();
-    frame->parent = globals_;
-    std::vector<TyPtr> paramTys;
-    for (const auto &p : vd.params) {
-      TyPtr pv = freshVar();
-      std::unordered_map<std::string, Scheme> binds;
-      auto pm = inferPattern(*p, frame, pv, binds);
-      if (!pm) return std::unexpected(pm.error());
-      for (auto &[n, sc] : binds) frame->vars[n] = sc;
-      paramTys.push_back(pv);
-    }
-    auto bodyTy = infer(*vd.body, frame);
-    if (!bodyTy) return std::unexpected(bodyTy.error());
-    TyPtr ty = *bodyTy;
-    for (auto it = paramTys.rbegin(); it != paramTys.rend(); ++it) {
-      ty = tyFun(*it, ty);
-    }
-    // Unify with the placeholder, then generalize at the top level.
-    for (auto &[nm, pv] : placeholders) {
-      if (nm == vd.name) {
-        auto u = unify(pv, ty, vd.body->loc);
-        if (!u) return std::unexpected(u.error());
-      }
-    }
-  }
-  for (auto &[nm, pv] : placeholders) {
-    globals_->vars[nm] = generalize(pv, std::make_shared<TypeEnv>());
-  }
+  std::vector<Definition> definitions;
+  for (const auto &d : prog.decls)
+    if (const auto *value = std::get_if<ValueDecl>(&d))
+      definitions.push_back({.name   = value->name,
+                             .params = value->params,
+                             .body   = value->body.get(),
+                             .loc    = value->body->loc});
+  if (auto bound =
+          inferDefinitions(definitions, globals_, std::make_shared<TypeEnv>());
+      !bound)
+    return std::unexpected(bound.error());
   if (prog.result.has_value()) {
     auto t = infer(*prog.result.value(), globals_);
     if (!t) return std::unexpected(t.error());
@@ -1414,6 +1533,21 @@ std::expected<void, TypeError> TypeChecker::declareImportedConstructor(
           Scheme{.vars = scheme->vars, .body = tyFun(result, argTys[i])};
   }
   ctors_[name] = std::move(*scheme);
+  return {};
+}
+
+std::expected<void, TypeError>
+TypeChecker::declareUnseenConstructor(const std::string &name,
+                                      const std::string_view text,
+                                      const SourceLocation loc) {
+  const auto scheme = parseScheme(text, loc);
+  if (!scheme) return std::unexpected(scheme.error());
+  TyPtr result = scheme->body;
+  while (result->kind == Ty::Kind::Con && result->con == "->")
+    result = result->args.back();
+  if (result->kind != Ty::Kind::Con) return {};
+  auto &siblings = dataCtors_[result->con];
+  if (!std::ranges::contains(siblings, name)) siblings.push_back(name);
   return {};
 }
 

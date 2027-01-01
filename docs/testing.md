@@ -62,6 +62,34 @@ checker reads them. A type that only the checker needs is listed too, and is no 
 smallest program for each fault found so far (`VagentLanguage*`). Add one there with the change that
 mends a fault. A new construct needs a case in the generator, the writer and the model.
 
+## The language fuzzers
+
+`language-fuzz` looks for programs in VQL, Vicon, Vprolog, VLACE and VPL that do something other
+than the language's design says:
+
+```sh
+make -j$(nproc) language-fuzz
+./build/language-fuzz vql --seconds 300 --jobs $(nproc)        # new programs, each run and checked
+./build/language-fuzz vlace --route mesh --count 2000          # the same as jobs of the mesh
+./build/language-fuzz vicon --past-known --seconds 300         # past the faults that are known
+./build/language-fuzz vpl --spoil --seconds 60                 # broken sources, against the parser
+./build/language-fuzz vprolog --show 87                        # one seed's program, and what it does
+./build/language-fuzz vicon --found                            # each known fault, and what is missing
+```
+
+Each seed is one valid program that uses a few of the language's features. The fuzzer runs it the
+way the command line does, or with `--route mesh` as a mesh job, and compares the answer with a
+model of the design that shares no code with the compiler. A program that the compiler refuses with
+a reason is counted and is not a fault. Of each kind of fault it makes the first program as small as
+it can and prints it. A program that crashes or never ends takes only its own process with it.
+
+`tests/fuzz/languages/found.cpp` has the smallest program for each fault found so far, and one for
+each thing that a design describes and its language lacks. `xuzz_test` runs the faults and 12
+programs of each language (`LanguageFoundFault`, `LanguageProgram`). An open fault is held to being
+wrong: the change that mends it sets `open` to false there, and takes the fault off the language's
+`copied` or `aside` list. A new construct needs a case in the language's generator, writer and
+model.
+
 ## Binary fixtures
 
 Binary sample stores live under `tests/samples/xudu/` and `tests/samples/xuzz/`. When an operation

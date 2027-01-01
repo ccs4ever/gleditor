@@ -285,7 +285,7 @@ TEST_F(FunctionValueTest, AVlaceFunctionMayAnswerOneOfSeveralArguments) {
   add("host.icn", "procedure use(make) g := make(1)\ng(2, 3) end\n"
                   "procedure run(f) f() + 1 end\n"
                   "procedure seven() 7 end\n"
-                  "procedure each(make) g := make(1)\ng(2) end\n"
+                  "procedure each(make) (g := make(1)) & g(2) end\n"
                   "procedure inc(x) x + 1 end\nprocedure dbl(x) x * 2 end\n"
                   "procedure both(n) inc | dbl end\n0\n");
   ASSERT_NO_FATAL_FAILURE(file("lib:host"));
@@ -751,6 +751,14 @@ TEST_F(FunctionValueTest, VplWritesAFunctionInBraces) {
       {Frontend::Vpl, "⍴ 1 2 ∘.{⍺ × ⍵} 3 4 5\n", "2 3"},
       {Frontend::Vpl, "{+/ {⍵ × 2}¨ ⍵} 1 2 3\n", "12"},
       {Frontend::Vpl, "n ← 3\n{{⍵ + n} ⍵ × 10} 2\n", "23"},
+      {Frontend::Vpl, "2 {⍵ {⍵ {⍺ - ⍵} ⍺} ⍺} 3\n", "-1"},
+      // A function is one thing, not the text of its name.
+      {Frontend::Vpl, "f ← {⍵ + 1}\n≢ f\n", "1"},
+      // The verbs as functions work as the verbs do.
+      {Frontend::Vpl,
+       "import 'lib:big' (fold '(Int Int -> Int) Int [Int] -> Int')\n"
+       "fold[|; 7; ¯3 5]\n",
+       "-1"},
       // Passed on, with the arguments the callee gives it.
       {Frontend::Vpl,
        "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\nn ← 4\n"

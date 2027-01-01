@@ -111,6 +111,10 @@ constexpr std::string_view builtinXanaduPath = "std:xanadu";
           .loc    = loc};
 }
 
+EvalError typeError(const TypeError &refused) {
+  return {.code = refused.code, .detail = refused.detail, .loc = refused.loc};
+}
+
 [[nodiscard]] EvalError moduleError(const abi::Fault &fault,
                                     const SourceLocation loc = {}) {
   return EvalError{.code   = CompileError::NotExportable,
@@ -1199,8 +1203,13 @@ Compiler::lowerModule(const Program &prog, std::string path,
   bool typed = false;
   if (auto declared = declareImportTypes(checker, prog); !declared)
     return std::unexpected(declared.error());
+  if (path == lower::preludePath) checker.allowPartialCases();
   const auto checked = checker.checkProgram(prog);
   typed              = checked.has_value();
+  // A module with a type error is published without types; one that leaves
+  // values out would fail in the program that imports it (§5.5).
+  if (!typed && checked.error().code == CompileError::NonExhaustiveMatch)
+    return std::unexpected(typeError(checked.error()));
   // A program the checker refuses only because it takes a list of another
   // language's answers for one answer fails when it runs, where the list's
   // cell reads as a string to the arithmetic: refused here, by name.
@@ -1420,9 +1429,6 @@ Compiler::publishModule(const Program &prog, std::string path,
 std::expected<void, EvalError>
 Compiler::declareImportTypes(TypeChecker &checker, const Program &prog,
                              std::vector<std::string> *listedAsOne) {
-  const auto typeError = [](const TypeError &e) {
-    return EvalError{.code = e.code, .detail = e.detail, .loc = e.loc};
-  };
   for (const auto &decl : prog.decls) {
     const auto *import = std::get_if<ImportDecl>(&decl);
     if (import == nullptr || import->modulePath == builtinXanaduPath) continue;
@@ -1448,7 +1454,26 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog,
     for (const auto &exported : info->exports) {
       const auto name = importedNameOf(*info, exported);
       if (!name) continue;
-      for (const auto &imported : bindingsOf(*import, *name)) {
+      const bool constructor = std::ranges::any_of(
+          exported.payloads, [](const abi::PayloadInfo &payload) {
+            return payload.namespaceId == constructorPayload;
+          });
+      const auto bindings = bindingsOf(*import, *name);
+      // A constructor that the import leaves out is one that a value may still
+      // have, so a `case` on its type is to cover it.
+      if (constructor && bindings.empty()) {
+        const auto symbol =
+            abi::resolveExport(core_, *dims, *module, exported.key);
+        const auto root =
+            symbol ? abi::payloadRoot(core_, *dims, *symbol, typesPayload)
+                   : std::nullopt;
+        if (root)
+          if (auto declared = checker.declareUnseenConstructor(
+                  *name, core_.arena().textOf(*root));
+              !declared)
+            return std::unexpected(typeError(declared.error()));
+      }
+      for (const auto &imported : bindings) {
         const std::string bound = import->alias
                                       ? *import->alias + "." + imported.local
                                       : imported.local;
@@ -1498,10 +1523,6 @@ Compiler::declareImportTypes(TypeChecker &checker, const Program &prog,
             abi::resolveExport(core_, *dims, *module, exported.key);
         if (!symbol) continue;
         const auto root = abi::payloadRoot(core_, *dims, *symbol, typesPayload);
-        const bool constructor = std::ranges::any_of(
-            exported.payloads, [](const abi::PayloadInfo &payload) {
-              return payload.namespaceId == constructorPayload;
-            });
         if (constructor) {
           const auto entry = abi::exportEntry(core_, *symbol);
           if (!root || !entry) continue;

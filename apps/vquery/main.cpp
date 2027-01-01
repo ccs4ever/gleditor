@@ -508,17 +508,8 @@ int main(int argc, char *argv[]) {
         if (const auto term =
                 zigzag::vortex::compoundText(coordinator.core(), c)) {
           std::cout << *term << "\n";
-        } else if (std::holds_alternative<std::string>(*val)) {
-          std::cout << std::get<std::string>(*val) << "\n";
-        } else if (std::holds_alternative<double>(*val)) {
-          std::cout << std::get<double>(*val) << "\n";
-        } else if (std::holds_alternative<std::int64_t>(*val)) {
-          std::cout << std::get<std::int64_t>(*val) << "\n";
-        } else if (std::holds_alternative<bool>(*val)) {
-          std::cout << (std::get<bool>(*val) ? "true" : "false") << "\n";
-        } else if (const auto *named =
-                       std::get_if<zigzag::vortex::CellReference>(&*val)) {
-          std::cout << zigzag::vortex::referenceText(*named) << "\n";
+        } else if (!std::holds_alternative<zigzag::vortex::Absent>(*val)) {
+          std::cout << zigzag::vortex::resultText(*val) << "\n";
         }
       }
     }

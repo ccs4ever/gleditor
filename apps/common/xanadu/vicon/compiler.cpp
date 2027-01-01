@@ -220,55 +220,10 @@ Compiler::emitBounded(const Expr &e, CellRef resultCell, CellRef contOp) {
   return emitInto(e, resultCell, contOp);
 }
 
-Compiler::Barrier Compiler::openBarrier(const CellRef next) {
-  if (imports_.empty()) return {.entry = next, .depth = std::nullopt};
-  const CellRef depth = core_.arena().makeCell();
-  const CellRef read  = mintOp(OpcodeKind::ChoiceDepth, "VICON_BOUND_DEPTH");
-  core_.bindOutput(read, depth);
-  spin(read, next);
-  return {.entry = read, .depth = depth};
-}
-
-CellRef Compiler::closeBarrier(const Barrier &barrier, const CellRef next) {
-  if (!barrier.depth) return next;
-  const CellRef cut = mintOp(OpcodeKind::Cut, "VICON_BOUND_CUT");
-  core_.bindInput(cut, *barrier.depth);
-  spin(cut, next);
-  return cut;
-}
-
-CellRef Compiler::guardedAlt(CellRef alt) {
-  // Every resume path inside a limited `e` checks each active kill flag
-  // first: Branch kill -> KILL, else fall through to the real altOp.
-  for (const auto &[flag, killOp] : killGuards_) {
-    CellRef gate = mintOp(OpcodeKind::Branch, "VICON_KILLGATE");
-    core_.bindInput(gate, flag);
-    core_.bindInput(gate, opref(killOp));
-    spin(gate, alt);
-    alt = gate;
-  }
-  return alt;
-}
-
-std::expected<CellRef, CompileFailure>
-Compiler::emitSequence(const std::vector<ExprPtr> &exprs) {
-  if (exprs.empty()) {
-    return mintOp(OpcodeKind::Fail, "VICON_SEQ_EMPTY");
-  }
-  // Emit right-to-left so each earlier expression's produce continuation is
-  // the next expression's entry.
-  auto next =
-      emitInto(*exprs.back(), plumbing().produceOut, plumbing().produceCont);
-  if (!next) {
-    return next;
-  }
-  for (std::size_t i = exprs.size() - 1; i-- > 0;) {
-    next = emitBounded(*exprs[i], plumbing().scratchCell, *next);
-    if (!next) {
-      return next;
-    }
-  }
-  return next;
+CellRef Compiler::emitJump(const CellRef to) {
+  const CellRef jump = mintOp(OpcodeKind::Jump, "VICON_JUMP");
+  core_.bindInput(jump, opref(to));
+  return jump;
 }
 
 // -- Leaf fragments -----------------------------------------------------------
@@ -352,37 +307,21 @@ std::expected<CellRef, CompileFailure> Compiler::emitExpr(const Expr &e) {
         } else if constexpr (std::is_same_v<T, EDelay>) {
           return emitDelay(*n.expr, e.loc);
         } else if constexpr (std::is_same_v<T, ESequence>) {
-          return emitSequence(n.exprs);
+          return n.conjunction ? emitConjunction(n.exprs)
+                               : emitSequence(n.exprs);
         } else if constexpr (std::is_same_v<T, EIf>) {
           return emitIf(n);
         } else if constexpr (std::is_same_v<T, EEvery>) {
-          return emitEvery(n);
+          return emitEvery(n, emitProduce(plumbing().nullCell));
         } else if constexpr (std::is_same_v<T, EWhile>) {
-          return emitWhile(n);
+          return emitWhile(n, emitProduce(plumbing().nullCell));
         } else if constexpr (std::is_same_v<T, EUntil>) {
-          return emitUntil(n);
+          return emitUntil(n, emitProduce(plumbing().nullCell));
         } else if constexpr (std::is_same_v<T, EFail>) {
-          return mintOp(OpcodeKind::Fail, "VICON_FAIL");
+          const CellRef op = mintOp(OpcodeKind::Fail, "VICON_FAIL");
+          return callDepth_ ? emitCut(*callDepth_, op) : op;
         } else if constexpr (std::is_same_v<T, EReturn>) {
-          // Inside a procedure a return produces through the shared return
-          // bridge; at top level it is just the expression.
-          if (procRes_) {
-            if (nullptr == n.expr) {
-              // Bare `return` yields &null to the caller.
-              CellRef p = mintOp(OpcodeKind::Value, "VICON_RET_NULL");
-              CellRef j = mintOp(OpcodeKind::Jump, "VICON_RET_J");
-              core_.bindInput(p, *procRes_);
-              core_.bindInput(p, plumbing().zero);
-              core_.bindInput(p, plumbing().negOne);
-              core_.bindInput(p, plumbing().nullCell);
-              core_.bindInput(j, opref(plumbing().retResolve));
-              spin(p, j);
-              return p;
-            }
-            return emitInto(*n.expr, *procRes_, plumbing().retResolve);
-          }
-          return nullptr == n.expr ? emitProduce(plumbing().nullCell)
-                                   : emitExpr(*n.expr);
+          return emitReturn(n);
         } else if constexpr (std::is_same_v<T, EBreak>) {
           return fail(loopStack_.empty() ? CompileError::BreakOutsideLoop
                                          : CompileError::UnsupportedConstruct,
@@ -422,6 +361,53 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
     spin(op, emitProduce(res));
     return entry;
   };
+  // Dividing by zero is a mistake in the program, which the VM's Div and Mod
+  // answer 0 for.
+  auto divideEntry = [&](OpcodeKind kind) -> CellRef {
+    const CellRef op              = mintOp(kind, "VICON_BIN");
+    const CellRef out             = emitProduce(res);
+    const CellRef guard           = mintOp(OpcodeKind::Nop, "VICON_DIVISOR");
+    const auto [right, afterLeft] = emitLook(*b.right, rC, guard);
+    const auto [left, entry]      = emitLook(*b.left, lC, afterLeft);
+    const CellRef divide =
+        kind == OpcodeKind::Mod ? emitRemainder(left, right, res, op, out) : op;
+    spin(guard, isNonZero(*b.right)
+                    ? divide
+                    : emitNonZero(right, "division by zero", divide));
+    core_.bindInput(op, left);
+    core_.bindInput(op, right);
+    core_.bindOutput(op, res);
+    spin(op, out);
+    return entry;
+  };
+  // Each side goes as its text, a number too.
+  auto joinEntry = [&]() -> CellRef {
+    const CellRef join            = mintOp(OpcodeKind::Add, "VICON_JOIN");
+    const CellRef first           = mintOp(OpcodeKind::Nop, "VICON_JOIN_TEXTS");
+    const auto [right, afterLeft] = emitLook(*b.right, rC, first);
+    const auto [left, entry]      = emitLook(*b.left, lC, afterLeft);
+    CellRef last                  = first;
+    for (const auto &[side, value] :
+         {std::pair{b.left.get(), left}, std::pair{b.right.get(), right}}) {
+      const auto *literal = std::get_if<ELiteral>(&side->node);
+      if (literal != nullptr && (literal->kind == ELiteral::Kind::Str ||
+                                 literal->kind == ELiteral::Kind::Cset)) {
+        core_.bindInput(join, value);
+        continue;
+      }
+      const CellRef text = core_.arena().makeCell();
+      const CellRef read = mintOp(OpcodeKind::ScalarToText, "VICON_TEXT");
+      core_.bindInput(read, value);
+      core_.bindOutput(read, text);
+      core_.bindInput(join, text);
+      spin(last, read);
+      last = read;
+    }
+    spin(last, join);
+    core_.bindOutput(join, res);
+    spin(join, emitProduce(res));
+    return entry;
+  };
   auto cmpEntry = [&](OpcodeKind kind) -> CellRef {
     // A comparison is a generator of its right operand: produce rC when the
     // test holds, else fall to #Fail (no booleans in the language).
@@ -443,8 +429,10 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
   std::optional<CellRef> opEntry;
   switch (b.op) {
   case EBinary::Op::Add:
-  case EBinary::Op::Concat: // || concatenates strings; Add does that already
     opEntry = arithEntry(OpcodeKind::Add);
+    break;
+  case EBinary::Op::Concat:
+    opEntry = joinEntry();
     break;
   case EBinary::Op::Sub:
     opEntry = arithEntry(OpcodeKind::Sub);
@@ -453,10 +441,10 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
     opEntry = arithEntry(OpcodeKind::Mul);
     break;
   case EBinary::Op::Div:
-    opEntry = arithEntry(OpcodeKind::Div);
+    opEntry = divideEntry(OpcodeKind::Div);
     break;
   case EBinary::Op::Mod:
-    opEntry = arithEntry(OpcodeKind::Mod);
+    opEntry = divideEntry(OpcodeKind::Mod);
     break;
   case EBinary::Op::Lt:
   case EBinary::Op::StrLt:
@@ -484,26 +472,24 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
     break;
   case EBinary::Op::Assign:
   case EBinary::Op::RevAssign: {
-    // Both spellings emit a Bind: a fresh binding shadows the name on the
-    // cursor's +d.vars rank. `:=` cannot skip the trail in this VM, so for
-    // I2 both forms revert on backtrack like `<-` (spec calls that out).
-    // The left side is the target *name* — it is never run as an
-    // expression; only the rhs is evaluated and then bound.
-    const auto *id = std::get_if<EIdent>(&b.left->node);
+    // Both write the cell of the variable. Backtracking takes a `<-` back and
+    // leaves a `:=` (section 4.3). The left side is the target *name* — it is
+    // never run as an expression; only the rhs is evaluated.
+    const bool stays = b.op == EBinary::Op::Assign;
+    const auto *id   = std::get_if<EIdent>(&b.left->node);
     if (nullptr == id) {
       return fail(CompileError::UnexpectedToken,
                   "assignment target must be an identifier", b.left->loc);
     }
     // Inside a delayed expression a name is that expression's own.
-    if (const auto held = heldName(id->name))
-      return emitBounded(
-          *b.right, res,
-          emitHeldSet(*held, res, emitSettled(id->name, emitDeliver(res))));
-    CellRef bind = mintOp(OpcodeKind::Bind, "VICON_ASSIGN");
-    core_.bindInput(bind, core_.arena().makeCell(variableName(id->name)));
-    core_.bindInput(bind, res);
-    spin(bind, emitDeliver(res));
-    return emitBounded(*b.right, res, bind);
+    const auto held = heldName(id->name);
+    const CellRef set =
+        held
+            ? emitHeldSet(*held, res,
+                          emitSettled(id->name, emitDeliver(res), stays), stays)
+            : emitVariableSet(slots_.at(id->name), res, emitDeliver(res),
+                              stays);
+    return emitBounded(*b.right, res, set);
   }
   case EBinary::Op::Pow:
     return fail(CompileError::UnsupportedConstruct,
@@ -539,7 +525,7 @@ Compiler::emitAlternation(const EAlternation &alt) {
     return e1;
   }
   CellRef entry = mintOp(OpcodeKind::Choice, "VICON_ALT");
-  core_.bindInput(entry, opref(guardedAlt(*e2)));
+  core_.bindInput(entry, opref(*e2));
   spin(entry, *e1);
   return entry;
 }
@@ -573,7 +559,13 @@ std::expected<CellRef, CompileFailure> Compiler::emitTo(const ETo &to) {
   // Bounds evaluate in order lo, hi, by, each producing into its operand
   // cell and falling into the next stage; then the ops look at them.
   auto byLook = std::pair{plumbing().one, init};
-  if (to.by) byLook = emitLook(*to.by, byIn, init);
+  if (to.by) {
+    const CellRef start = mintOp(OpcodeKind::Nop, "VICON_TO_BY");
+    byLook              = emitLook(*to.by, byIn, start);
+    spin(start, isNonZero(*to.by)
+                    ? init
+                    : emitNonZero(byLook.first, "to by 0 never ends", init));
+  }
   const auto [byC, byEntry] = byLook;
   const auto [hiC, hiEntry] = emitLook(*to.hi, hiIn, byEntry);
   const auto [loC, looked]  = emitLook(*to.lo, loIn, hiEntry);
@@ -611,7 +603,7 @@ std::expected<CellRef, CompileFailure> Compiler::emitTo(const ETo &to) {
   core_.bindOutput(test, ok);
   core_.bindInput(okBr, ok);
   core_.bindInput(okBr, opref(push));
-  core_.bindInput(push, opref(guardedAlt(step)));
+  core_.bindInput(push, opref(step));
   core_.bindInput(step, cur);
   core_.bindInput(step, byC);
   core_.bindOutput(step, cur);
@@ -625,223 +617,9 @@ std::expected<CellRef, CompileFailure> Compiler::emitTo(const ETo &to) {
   return emitBounded(*to.lo, loIn, *entry);
 }
 
-std::expected<CellRef, CompileFailure> Compiler::emitLimit(const ELimit &lim) {
-  const CellRef nIn     = core_.arena().makeCell();
-  const CellRef cnt     = core_.arena().makeCell();
-  const CellRef kill    = core_.arena().makeCell();
-  const CellRef eRes    = core_.arena().makeCell();
-  const CellRef cntNext = core_.arena().makeCell();
-  const CellRef t       = core_.arena().makeCell();
-  const CellRef starts  = core_.arena().makeCell();
-
-  CellRef entry   = mintOp(OpcodeKind::Choice, "VICON_LIMIT");
-  CellRef initCnt = mintOp(OpcodeKind::ResumeInit, "VICON_LIMIT_INIT");
-  CellRef initK   = mintOp(OpcodeKind::ResumeInit, "VICON_LIMIT_KILLCLR");
-  CellRef startT  = mintOp(OpcodeKind::Gt, "VICON_LIMIT_START");
-  CellRef startBr = mintOp(OpcodeKind::Branch, "VICON_LIMIT_STARTBR");
-  CellRef startNo = mintOp(OpcodeKind::Fail, "VICON_LIMIT_EMPTY");
-  CellRef gate    = mintOp(OpcodeKind::Sub, "VICON_LIMIT_GATE");
-  CellRef setCnt  = mintOp(OpcodeKind::ResumeSet, "VICON_LIMIT_SETCOUNT");
-  CellRef cntT    = mintOp(OpcodeKind::Lte, "VICON_LIMIT_CNT");
-  CellRef killBr  = mintOp(OpcodeKind::Branch, "VICON_LIMIT_KILLBR");
-  CellRef delivJ  = mintOp(OpcodeKind::Jump, "VICON_LIMIT_DELIVJ");
-  CellRef setKill = mintOp(OpcodeKind::ResumeSet, "VICON_LIMIT_KILLSET");
-  CellRef killOp  = mintOp(OpcodeKind::Fail, "VICON_LIMIT_KILL");
-  CellRef exit    = mintOp(OpcodeKind::Fail, "VICON_LIMIT_EXIT");
-
-  // e's produce continuation is the gate; every resume path emitted inside
-  // e is poisoned by the kill flag while this site is on the stack.
-  killGuards_.push_back({kill, killOp});
-  auto eEntry = emitInto(*lim.expr, eRes, gate);
-  killGuards_.pop_back();
-  if (!eEntry) {
-    return eEntry;
-  }
-
-  const Barrier barrier   = openBarrier(entry);
-  const auto [nC, looked] = emitLook(*lim.count, nIn, barrier.entry);
-
-  CellRef delivE = mayHold(*lim.expr) ? emitDeliver(eRes) : emitProduce(eRes);
-
-  spin(entry, initCnt);
-  spin(initCnt, initK);
-  spin(initK, startT);
-  spin(startT, startBr);
-  spin(startBr, startNo);
-  spin(startNo, *eEntry);
-  spin(gate, setCnt);
-  spin(cntT, killBr);
-  spin(killBr, delivJ);
-  spin(delivJ, setKill);
-  // The last result: what else e could give is given up here, since an
-  // imported generator's choices are not behind the kill flag.
-  spin(setKill, closeBarrier(barrier, delivE));
-  spin(setCnt, cntT);
-
-  core_.bindInput(entry, opref(guardedAlt(exit)));
-  core_.bindInput(initCnt, nC);
-  core_.bindOutput(initCnt, cnt);
-  core_.bindInput(initK, plumbing().zero);
-  core_.bindOutput(initK, kill);
-  core_.bindInput(startT, nC);
-  core_.bindInput(startT, plumbing().zero);
-  core_.bindOutput(startT, starts);
-  core_.bindInput(startBr, starts);
-  core_.bindInput(startBr, opref(*eEntry));
-  core_.bindInput(gate, cnt);
-  core_.bindInput(gate, plumbing().one);
-  core_.bindOutput(gate, cntNext);
-  core_.bindInput(setCnt, cnt);
-  core_.bindInput(setCnt, cntNext);
-  core_.bindInput(cntT, cnt);
-  core_.bindInput(cntT, plumbing().zero);
-  core_.bindOutput(cntT, t);
-  core_.bindInput(killBr, t);
-  core_.bindInput(killBr, opref(setKill));
-  core_.bindInput(delivJ, opref(delivE));
-  core_.bindInput(setKill, kill);
-  core_.bindInput(setKill, plumbing().one);
-
-  return emitBounded(*lim.count, nIn, looked);
-}
-
 std::expected<CellRef, CompileFailure> Compiler::emitScan(const EBinary &) {
   return fail(CompileError::UnsupportedConstruct,
               "string scanning ? is iteration 3", {});
-}
-
-// -- Control structures
-// ---------------------------------------------------------
-
-std::expected<CellRef, CompileFailure> Compiler::emitIf(const EIf &e) {
-  // The catch frame's alt lands on the guard: once the condition has
-  // produced, the resume token kills a stale else alternative. Re-entry
-  // initializes a fresh token for this activation.
-  const CellRef taken = core_.arena().makeCell();
-  CellRef init        = mintOp(OpcodeKind::ResumeInit, "VICON_IF_INIT");
-  CellRef dead        = mintOp(OpcodeKind::Fail, "VICON_IF_DEAD");
-  CellRef guard       = mintOp(OpcodeKind::Branch, "VICON_IF_GUARD");
-  CellRef entry       = mintOp(OpcodeKind::Choice, "VICON_IF");
-  CellRef setT        = mintOp(OpcodeKind::ResumeSet, "VICON_IF_TAKEN");
-  CellRef setJ        = mintOp(OpcodeKind::Jump, "VICON_IF_TAKENJ");
-
-  auto elseE = e.elseBranch ? emitInto(*e.elseBranch, plumbing().produceOut,
-                                       plumbing().produceCont)
-                            : std::expected<CellRef, CompileFailure>{dead};
-  if (!elseE) {
-    return elseE;
-  }
-  auto thenE =
-      emitInto(*e.thenBranch, plumbing().produceOut, plumbing().produceCont);
-  if (!thenE) {
-    return thenE;
-  }
-  killGuards_.push_back({taken, dead});
-  auto cond = emitBounded(*e.cond, plumbing().scratchCell, setT);
-  killGuards_.pop_back();
-  if (!cond) {
-    return cond;
-  }
-
-  const Barrier barrier = openBarrier(entry);
-  spin(init, barrier.entry);
-  spin(entry, *cond);
-  spin(guard, *elseE);
-  spin(setT, closeBarrier(barrier, setJ));
-
-  core_.bindInput(init, plumbing().zero);
-  core_.bindOutput(init, taken);
-  core_.bindInput(entry, opref(guardedAlt(guard)));
-  core_.bindInput(guard, taken);
-  core_.bindInput(guard, opref(dead));
-  core_.bindInput(setT, taken);
-  core_.bindInput(setT, plumbing().one);
-  core_.bindInput(setJ, opref(*thenE));
-  return init;
-}
-
-std::expected<CellRef, CompileFailure> Compiler::emitEvery(const EEvery &e) {
-  // Choice DONE then drive the generator: each produce runs the body, whose
-  // own produces land on #Fail and drain LIFO into the generator's frames.
-  const CellRef drain = mintOp(OpcodeKind::Fail, "VICON_EVERY_DRAIN");
-  auto body           = nullptr == e.body
-                            ? std::expected<CellRef, CompileFailure>{drain}
-                            : emitInto(*e.body, plumbing().scratchCell, drain);
-  if (!body) {
-    return body;
-  }
-  auto gen = emitInto(*e.gen, plumbing().scratchCell, *body);
-  if (!gen) {
-    return gen;
-  }
-  const CellRef done  = emitProduce(plumbing().nullCell);
-  const CellRef entry = mintOp(OpcodeKind::Choice, "VICON_EVERY");
-  core_.bindInput(entry, opref(guardedAlt(done)));
-  spin(entry, *gen);
-  return entry;
-}
-
-std::expected<CellRef, CompileFailure> Compiler::emitWhile(const EWhile &e) {
-  // Choice DONE then evaluate the condition; each produce runs the body and
-  // jumps back to re-enter the condition fresh. The body is consumed — its
-  // produce is a side effect that loops, never a result of the `while`.
-  const CellRef loop = mintOp(OpcodeKind::Jump, "VICON_WHILE_LOOP");
-  auto body          = nullptr == e.body
-                           ? std::expected<CellRef, CompileFailure>{loop}
-                           : emitInto(*e.body, plumbing().scratchCell, loop);
-  if (!body) {
-    return body;
-  }
-  auto cond = emitBounded(*e.cond, plumbing().scratchCell, *body);
-  if (!cond) {
-    return cond;
-  }
-  const CellRef done  = emitProduce(plumbing().nullCell);
-  const CellRef entry = mintOp(OpcodeKind::Choice, "VICON_WHILE");
-  core_.bindInput(entry, opref(guardedAlt(done)));
-  core_.bindInput(loop, opref(*cond));
-  spin(entry, *cond);
-  return entry;
-}
-
-std::expected<CellRef, CompileFailure> Compiler::emitUntil(const EUntil &e) {
-  // `until e1 do e2`: loop condition is evaluated at each iteration.
-  // When e1 fails, #Fail pops to body and loops back.
-  // When e1 succeeds, it cuts the loop choice point and finishes with &null.
-  // The barrier is the depth read once at loop entry, so the cut removes the
-  // loop's own choices and nothing an enclosing generator or call pushed.
-  const CellRef entryDepth = core_.arena().makeCell();
-  const CellRef readDepth =
-      mintOp(OpcodeKind::ChoiceDepth, "VICON_UNTIL_DEPTH");
-  core_.bindOutput(readDepth, entryDepth);
-  CellRef loopHead = mintOp(OpcodeKind::Choice, "VICON_UNTIL_HEAD");
-  CellRef cutOp    = mintOp(OpcodeKind::Cut, "VICON_UNTIL_CUT");
-  core_.bindInput(cutOp, entryDepth);
-  CellRef loopBack    = mintOp(OpcodeKind::Jump, "VICON_UNTIL_LOOP");
-  const CellRef prodE = emitProduce(plumbing().nullCell);
-
-  auto body = nullptr == e.body
-                  ? std::expected<CellRef, CompileFailure>{loopBack}
-                  : emitInto(*e.body, plumbing().scratchCell, loopBack);
-  if (!body) {
-    return body;
-  }
-
-  auto cond = emitBounded(*e.cond, plumbing().scratchCell, cutOp);
-  if (!cond) {
-    return cond;
-  }
-
-  // loopBack reaches loopHead by its Jump operand; a spin link too would take
-  // loopHead's one -spin neighbor from readDepth.
-  spin(readDepth, loopHead);
-  spin(loopHead, *cond);
-  spin(cutOp, prodE);
-
-  core_.bindInput(loopHead, opref(guardedAlt(*body)));
-  core_.bindInput(loopBack, opref(loopHead));
-
-  return readDepth;
 }
 
 // -- Calls
@@ -1260,7 +1038,7 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
     // The call runs on into the head, so what comes back to it jumps there.
     const CellRef again = mintOp(OpcodeKind::Jump, "VICON_IMPORT_AGAIN");
     core_.bindInput(again, opref(head));
-    core_.bindInput(push, opref(guardedAlt(again)));
+    core_.bindInput(push, opref(again));
     spin(head, more);
     spin(more, done);
     spin(push, deliver(item));
@@ -1543,7 +1321,9 @@ Compiler::compile(const Program &program) {
   emitting_.reset();
   functions_.clear();
   procResultCells_.clear();
-  killGuards_.clear();
+  callDepth_.reset();
+  slots_.clear();
+  slotRegisters_.clear();
   imports_.clear();
   importRequests_.clear();
   variables_.clear();
@@ -1577,6 +1357,8 @@ Compiler::compile(const Program &program) {
     if (statement) eachExpression(*statement, noteAssigned);
   for (const auto &decl : program.globals)
     if (decl.initial) eachExpression(*decl.initial, noteAssigned);
+  if (auto named = checkNames(program); !named)
+    return std::unexpected(named.error());
   if (exports_)
     if (auto alone = checkStandsAlone(program); !alone)
       return std::unexpected(alone.error());
@@ -1584,6 +1366,9 @@ Compiler::compile(const Program &program) {
   // Register signatures first so calls (forward or recursive) can jump
   // through the indirection cell before its value is patched.
   for (const auto &decl : program.procedures) {
+    if (procTargets_.contains(decl.name))
+      return fail(CompileError::UnexpectedToken,
+                  "procedure " + decl.name + " is defined twice", decl.loc);
     procTargets_[decl.name] = mintOp(OpcodeKind::Nop, "VICON_PROC_ENTRY");
     procParams_[decl.name]  = decl.params;
     auto &calls             = procCalls_[decl.name];
@@ -1607,7 +1392,11 @@ Compiler::compile(const Program &program) {
 
   lazy_ = holdsLazyValues(program);
 
-  auto entry = emitSequence(program.statements);
+  std::vector<const Expr *> statements;
+  for (const auto &statement : program.statements)
+    statements.push_back(statement.get());
+  auto entry =
+      emitScoped(statements, [&] { return emitSequence(program.statements); });
   if (!entry) {
     return std::unexpected(entry.error());
   }
@@ -1619,7 +1408,9 @@ Compiler::compile(const Program &program) {
     const std::size_t first = minted_.size();
     emitting_               = decl.name;
     parametersOf_           = decl.name;
-    auto body = emitInto(*decl.body, *procRes_, plumbing().retResolve);
+    auto body               = emitScoped({decl.body.get()}, [&] {
+      return emitInto(*decl.body, *procRes_, plumbing().retResolve);
+    });
     parametersOf_.reset();
     emitting_.reset();
     procOps_[decl.name] = {first, minted_.size()};

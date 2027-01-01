@@ -99,6 +99,28 @@ inline const EBinary *nameAssignment(const Expr &expr) {
              : nullptr;
 }
 
+/// Calls @p visit with each name @p expr assigns, but for those a delayed
+/// expression in it does, which are its own.
+template <typename Visit>
+void eachAssignedName(const Expr &expr, const Visit &visit) {
+  if (std::holds_alternative<EDelay>(expr.node)) return;
+  if (const auto *set = nameAssignment(expr))
+    visit(std::get<EIdent>(set->left->node).name);
+  forEachChild(expr,
+               [&](const Expr &child) { eachAssignedName(child, visit); });
+}
+
+/// Whether @p expr holds a `return` or a `fail`, which end the call they are
+/// in; one in a delayed expression does not.
+inline bool endsItsCall(const Expr &expr) {
+  if (std::holds_alternative<EDelay>(expr.node)) return false;
+  bool found = std::holds_alternative<EReturn>(expr.node) ||
+               std::holds_alternative<EFail>(expr.node);
+  forEachChild(expr,
+               [&](const Expr &child) { found = found || endsItsCall(child); });
+  return found;
+}
+
 /// Calls @p visit with the name of each variable and call in @p expr whose
 /// value it asks for, which a name it only assigns is not.
 template <typename Visit>
@@ -136,7 +158,7 @@ void eachUnsetRead(const Expr &expr, std::unordered_set<std::string> &assigned,
     walk(set->right, assigned);
     assigned.insert(std::get<EIdent>(set->left->node).name);
   } else if (const auto *test = std::get_if<EIf>(&expr.node)) {
-    // A condition that fails takes back what it set, before the else.
+    // A condition that fails may have set none of what it sets.
     const auto otherwise = apart(test->elseBranch);
     walk(test->cond, assigned);
     walk(test->thenBranch, assigned);

@@ -18,6 +18,7 @@
 #include "bencode.hpp"
 #include "common/tsv.hpp"
 #include "identity/standard_crypto_engine.hpp"
+#include "lmdb_environment.hpp"
 #include "publication.hpp"
 
 namespace xanadu {
@@ -47,9 +48,18 @@ std::filesystem::path resolveDefaultStorageDir(std::string_view subDir) {
   return base / subDir;
 }
 
-// One LMDB handle per path per process; closing overlapping handles would
-// release the process locks of the other handle. Transactions also serialize
-// distinct processes opening the same author's state.
+std::string scrollSalt(const UserPermascroll::Config &config) {
+  return config.deviceId.empty() ? "permascroll"
+                                 : "permascroll/" + config.deviceId;
+}
+
+/// The state stored for the author and device of @p config, whose keys it
+/// fills in. Where there is none yet it is made, with new keys unless the
+/// caller gave some, in one transaction: of several processes that start
+/// together one makes it and the others find it. @p next replaces the scroll.
+///
+/// One LMDB handle per path per process; closing overlapping handles would
+/// release the process locks of the other handle.
 std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
                                        const Scroll *next = nullptr) {
   if (config.storageDir.empty()) return std::nullopt;
@@ -62,11 +72,9 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
       throw std::runtime_error("permascroll state: " +
                                std::string(mdb_strerror(rc)));
   };
-  MDB_env *rawEnv = nullptr;
-  check(mdb_env_create(&rawEnv));
-  const std::unique_ptr<MDB_env, decltype(&mdb_env_close)> env(rawEnv,
-                                                               mdb_env_close);
-  check(mdb_env_open(env.get(), directory.string().c_str(), 0, 0600));
+  auto opened = openLmdb(directory);
+  if (!opened) check(opened.error());
+  const auto env  = std::move(*opened);
   MDB_txn *rawTxn = nullptr;
   check(mdb_txn_begin(env.get(), nullptr, 0, &rawTxn));
   std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(rawTxn, mdb_txn_abort);
@@ -117,9 +125,7 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
         throw PermascrollStateUnreadable(
             "permascroll state format 1: identity mismatch");
       const auto state = decodeSealState(seal->asString());
-      const auto salt  = config.deviceId.empty()
-                             ? "permascroll"
-                             : "permascroll/" + config.deviceId;
+      const auto salt  = scrollSalt(config);
       if (!state || state->opsAlreadySealed != 0 ||
           !state->opsSegments.empty() || !state->scroll.publisher ||
           *state->scroll.publisher != keys.publicKey ||
@@ -144,10 +150,16 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
     }
   } else if (found != MDB_NOTFOUND) {
     check(found);
+  } else if (!next) {
+    if (config.deviceKeys.publicKey.isZero())
+      config.deviceKeys = createMutableKeys();
+    restored.emplace();
+    restored->publisher = config.deviceKeys.publicKey;
+    restored->salt      = scrollSalt(config);
   }
-  if (next) {
+  if (next || found == MDB_NOTFOUND) {
     SealState state;
-    state.scroll = *next;
+    state.scroll = next ? *next : *restored;
     auto bytes =
         "XUP1" +
         bencode::Value::dict(
@@ -363,9 +375,7 @@ UserPermascroll::UserPermascroll(Config config) : config_(std::move(config)) {
     config_.deviceKeys = createMutableKeys();
 
   currentScroll_.publisher = config_.deviceKeys.publicKey;
-  currentScroll_.salt      = config_.deviceId.empty()
-                                 ? "permascroll"
-                                 : "permascroll/" + config_.deviceId;
+  currentScroll_.salt      = scrollSalt(config_);
 
   if (config_.readOnly) {
     if (config_.storageDir.empty()) {
@@ -396,15 +406,11 @@ UserPermascroll::UserPermascroll(Config config) : config_(std::move(config)) {
     }
 
     spool_.openActiveSegment(activePathToOpen);
-    if (restored) {
-      if (restored->length() > spool_.size())
-        throw PermascrollStateUnreadable(
-            "permascroll state format 1: sealed bytes exceed active primedia");
-      currentScroll_ = *restored;
-      sealedBytes_   = restored->length();
-    } else {
-      (void)permascrollState(config_, &currentScroll_);
-    }
+    if (restored->length() > spool_.size())
+      throw PermascrollStateUnreadable(
+          "permascroll state format 1: sealed bytes exceed active primedia");
+    currentScroll_ = *restored;
+    sealedBytes_   = restored->length();
   }
 }
 
