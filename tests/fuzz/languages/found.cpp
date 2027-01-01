@@ -399,7 +399,7 @@ std::span<const FoundFault> vplFound() {
                  "The rest of ¯3 by 7 is 4, and the sign is the divisor's.",
                  "7 | ¯3\n", gives("[] 4")},
       FoundFault{"enclosing an empty row", "It is to give an empty box.",
-                 "⊃ ⊂ ⍳ 0\n", gives("[0]")},
+                 "⊃ ⊂ ⍳ 0\n", gives("[0]"), false},
       FoundFault{"braces in braces need too many slots",
                  "The third function inside another passes the limit of a "
                  "frame.",
