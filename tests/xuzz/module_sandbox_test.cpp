@@ -121,8 +121,8 @@ TEST(SandboxGoldenTest,
     EXPECT_FALSE(row.headOperand.has_value()) << row.identifier;
   }
   // Pinned so a changed decision shows up in review, with the file.
-  EXPECT_EQ(allowed, 94U);
-  EXPECT_EQ(denied, 19U);
+  EXPECT_EQ(allowed, 111U);
+  EXPECT_EQ(denied, 33U);
 }
 
 TEST(SandboxGoldenTest, TheRowsTheDesignNamesAreDenied) {
@@ -178,8 +178,8 @@ TEST(SandboxProfileTest,
   // meshRunnable is what the sealed-artifact evaluator accepts (pinned by
   // OpcodeTablesAgreeTest). The two contract rows are the difference: a sealed
   // artifact is decoded where no service is installed.
-  EXPECT_EQ(mesh, 64U);
-  EXPECT_EQ(sealed, 62U);
+  EXPECT_EQ(mesh, 69U);
+  EXPECT_EQ(sealed, 67U);
   for (const auto kind :
        {OpcodeKind::MatchContract, OpcodeKind::RequireContract}) {
     EXPECT_TRUE(opcodeInfo(kind).meshRunnable);
@@ -291,6 +291,34 @@ TEST(SandboxCheckTest, AServiceNeedsTheProfileToListItAndIsRecordedOnce) {
       profile(OpcodeProfile::Full, {std::string{kContract}}), none);
   ASSERT_TRUE(listed) << listed.error().message;
   EXPECT_EQ(*listed, std::vector<std::string>{std::string{kContract}});
+}
+
+TEST(SandboxCheckTest, AHostRequestNeedsItsServiceListedByName) {
+  // The request names a service, and that name is what a profile allows.
+  zigzag::vortex::WorkerContext w;
+  const CellRef ask = w.vm.mintOpcode(OpcodeKind::HostRequest, "#TEST");
+  w.core.bindInput(ask, w.arena.makeCell("output"));
+  const ExtensionRegistry none;
+  const std::vector<OpRow> rows{opRowOf(w.core, ask)};
+  const auto bare =
+      checkOpcodeProfile(rows, "lib:say", profile(OpcodeProfile::Full), none);
+  ASSERT_FALSE(bare);
+  EXPECT_EQ(refusalOf(bare.error()), RefusalReason::ServiceForbidden);
+  EXPECT_THAT(bare.error().message, HasSubstr("host.output"));
+  EXPECT_FALSE(checkOpcodeProfile(
+      rows, "lib:say", profile(OpcodeProfile::Full, {"host.input"}), none));
+  const auto listed = checkOpcodeProfile(
+      rows, "lib:say", profile(OpcodeProfile::Full, {"host.output"}), none);
+  ASSERT_TRUE(listed) << listed.error().message;
+  EXPECT_EQ(*listed, std::vector<std::string>{"host.output"});
+  EXPECT_FALSE(checkOpcodeProfile(
+      rows, "lib:say", profile(OpcodeProfile::Isolated, {"host.output"}),
+      none));
+  const CellRef unnamed = w.vm.mintOpcode(OpcodeKind::HostRequest, "#TEST");
+  w.core.bindInput(unnamed, w.arena.makeCell());
+  const std::vector<OpRow> hidden{opRowOf(w.core, unnamed)};
+  EXPECT_FALSE(checkOpcodeProfile(
+      hidden, "lib:say", profile(OpcodeProfile::Full, {"host.output"}), none));
 }
 
 TEST(SandboxCheckTest, ACellThatIsNoRowOfTheTableIsRefusedNotAdmitted) {
@@ -1306,8 +1334,10 @@ std::optional<Fit> vagentFit(const std::string_view source,
   std::vector<OpRow> rows;
   for (const CellRef op : image->ops)
     rows.push_back({.op = op, .ordinal = ctx.arena.asInt64(op)});
-  const ExtensionRegistry none;
-  auto checked = checkOpcodeProfile(rows, image->path, profile(opcodes), none);
+  // A list is read with the opcodes of lazy values.
+  ExtensionRegistry lazy;
+  lazy.enable(std::string{kLazyExtension});
+  auto checked = checkOpcodeProfile(rows, image->path, profile(opcodes), lazy);
   if (checked) return Fit{rows.size(), std::nullopt};
   return Fit{rows.size(), std::move(checked.error())};
 }
@@ -1322,10 +1352,12 @@ std::string readFile(const std::string &path) {
 
 // The design expected VAgent not to fit Isolated because its fragments use
 // RunCall. Measured over the ten mini samples: Full admits every one, and
-// Isolated refuses only mini_06, for a RunResume (the logic-fragment call).
+// Isolated refuses mini_06, for a RunResume (the logic-fragment call), and
+// mini_07, for a ScanPush: its `?` string scan reads the open scan from the
+// arena, which the opcode table marks as host state.
 // The enumeration is all this sees: ops that graft and learn mint at run time
 // are registered and in no enumeration (§4.4), so the fit says nothing of them.
-TEST(SandboxVagentFitTest, NineOfTheTenSamplesFitIsolatedAndAllFitFull) {
+TEST(SandboxVagentFitTest, EightOfTheTenSamplesFitIsolatedAndAllFitFull) {
   std::vector<int> refused;
   for (int n = 1; n <= 10; ++n) {
     char name[64];
@@ -1340,10 +1372,12 @@ TEST(SandboxVagentFitTest, NineOfTheTenSamplesFitIsolatedAndAllFitFull) {
     if (iso->refusal) {
       refused.push_back(n);
       EXPECT_EQ(refusalOf(*iso->refusal), RefusalReason::OpcodeForbidden);
-      EXPECT_THAT(iso->refusal->message, HasSubstr("RunResume")) << name;
+      EXPECT_THAT(iso->refusal->message,
+                  HasSubstr(n == 7 ? "ScanPush" : "RunResume"))
+          << name;
     }
   }
-  EXPECT_EQ(refused, std::vector<int>{6});
+  EXPECT_EQ(refused, (std::vector<int>{6, 7}));
 }
 
 // -- the base is the boundary

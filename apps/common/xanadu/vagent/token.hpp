@@ -21,6 +21,7 @@ enum class TokenKind : std::uint8_t {
   StringLiteral,
   PrefixedStringLiteral,
   DurationLiteral,
+  Dimension, ///< d.step, -d.step (shape_literal.hpp)
   Newline,
   OpenParen,
   CloseParen,
@@ -32,6 +33,7 @@ enum class TokenKind : std::uint8_t {
   Semicolon,
   Colon,
   Dot,
+  DotDot,
   Assign,
   RevAssign,
   Alternation,
@@ -50,6 +52,19 @@ enum class TokenKind : std::uint8_t {
   Greater,
   GreaterEqual,
   Ampersand,
+  KwMap,
+  KwMatch,
+  KwWith,
+  KwDefault,
+  KwCase,
+  Ellipsis,
+  FatArrow,
+  QuestionDot,
+  DoubleQuestion,
+  At,
+  MicroVersionLiteral,
+  LogicVariable,
+  Question,
 };
 
 // Owned spellings keep diagnostics and AST construction valid after a source

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "common/xanadu/vlace/token.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 
 namespace xanadu::vlace {
 
@@ -89,6 +90,13 @@ struct Binding {
 struct EVar {
   std::string name; ///< may be qualified "Module.name"
 };
+
+/// `_` as an expression: the argument a call of an imported predicate leaves
+/// open. It parses as a variable of this name, which nothing can bind.
+inline constexpr std::string_view openArgumentName{"_"};
+inline constexpr std::string_view openArgumentRefusal{
+    "'_' leaves an argument of an imported predicate open; it is no value "
+    "anywhere else"};
 struct ECtor {
   std::string name;
 };
@@ -227,10 +235,16 @@ struct ValueDecl { ///< f p... = e  (desugars to f = fn p... => e)
   Expr body;
 };
 
+/// What `d.x` is called with, a builtin no program can name:
+/// makeDim for a dimension literal (shape_literal.hpp).
+inline constexpr std::string_view dimensionBuiltin = "{dimension}";
+
 struct ImportDecl {
   std::string modulePath;           ///< "std:fun"
   std::optional<std::string> alias; ///< as C
-  std::vector<std::string> names;   ///< selective; empty = all
+  /// Selective; empty = all. A name may be written
+  /// `add as plus "Int Int -> Int"` (vortex/module_signature.hpp).
+  std::vector<zigzag::vortex::abi::ImportedName> names;
 };
 
 enum class Fixity : std::uint8_t { Left, Right, None };

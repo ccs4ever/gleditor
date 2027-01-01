@@ -615,10 +615,6 @@ SlicedStore sliceToStore(const ZzStructureDocument &doc, xanadu::Store &store,
 
   const auto linkTo = [&](const CellRef from, const DimRef dim,
                           const DimVector dir, const CellRef to) {
-    if (zigzag::noCell == from || zigzag::noCell == dim ||
-        zigzag::noCell == to) {
-      return;
-    }
     out.version = store.setLink(out.version, from, dim, dir, to);
     manifold.advanceOrRefold(store, out.version);
   };

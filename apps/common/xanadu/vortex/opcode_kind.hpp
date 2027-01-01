@@ -261,13 +261,14 @@ enum class OpcodeKind : std::uint8_t {
   // and released. Appended to preserve persisted opcode-kind integers.
   EpochOfCell,
 
-  // Stream x Int64 -> stream: applies a rootless path value (VQL RP2) to every
+  // Stream x cell [x Int64] -> stream: applies a rootless path value to every
   // cell of the first input, which may be one cell or a stream. Inputs: the
-  // subjects, the path handle (an Int64 box holding the path cell's number)
-  // and the step ceiling (an Int64, the vql.path.max_steps setting the
-  // compiler read); one stream output, the cells every subject reached, in
+  // subjects, the path handle (the path's own cell) and the step ceiling (an
+  // Int64, the vortex.path.max_steps setting a compiler read; left out, the
+  // VM's own shapeLimits() holds); one stream output, the cells every subject
+  // reached, in
   // walk order with duplicates kept. The walk is the one the shape test uses
-  // (vql/path_cells.hpp walkPath), charged to the arena's work budget one unit
+  // (path_cells.hpp walkPath), charged to the arena's work budget one unit
   // per link read. A handle that is not a live path cell of this arena, or
   // whose epoch witness is missing or names another epoch, is refused by name
   // and so is a path longer than the ceiling. A pure read: it mints and writes
@@ -277,37 +278,39 @@ enum class OpcodeKind : std::uint8_t {
   // lenses (V6) give descriptors one. Appended to preserve persisted
   // opcode-kind integers.
   ApplyPath,
-  // Cell x Cell x Int64 x Int64 x Int64 -> Bool: whether the cell holds a
-  // shape handle's rules (VQL P1, design/projects/vql-shape-dispatch-design.md
-  // §3.2). Inputs: the candidate (a cell reference), the shape handle (an
-  // Int64 box holding the handle cell's number) and the three ceilings the
-  // compiler read from the settings (vql.shape.max_rules, vql.shape.max_depth,
-  // vql.path.max_steps). One Bool output. It folds the handle's rule rank left
+  // Cell x Cell [x Int64 x Int64 x Int64] -> Bool: whether the cell holds a
+  // shape handle's rules (design/projects/vql-shape-dispatch-design.md §3.2).
+  // Inputs: the candidate (a cell reference), the shape handle (the shape's
+  // own cell) and, unless the VM's own shapeLimits() are to hold, the three
+  // ceilings a compiler read from the settings (vortex.shape.max_rules,
+  // vortex.shape.max_depth,
+  // vortex.path.max_steps). One Bool output. It folds the handle's rule rank
+  // left
   // to right as the compiled predicate does, so the two cannot disagree: a
   // rule is a presence test, or a match of the neighbour along its dimension
   // and direction against a captured scalar (compared by value), against a
-  // nested shape, or against the one cell a path target (d.vql.via) reaches
-  // from the candidate (path_cells.hpp walkPath); d.vql.void never matches,
+  // nested shape, or against the one cell a path target (d.vortex.via) reaches
+  // from the candidate (path_cells.hpp walkPath); d.vortex.void never matches,
   // an unbound `$name` is a binder and so only a presence test, and the
   // wildcard and exact forms are answered by the mask planner MaskProbe
   // shares. Charged to the arena's work budget one unit per rule and per link
   // read. A handle that is not a shape, whose epoch witness (or a nested
   // shape's, or a path target's) is missing or names another epoch, a rule
-  // marked d.vql.late, a pivot or computed rule, and a shape over a ceiling
+  // marked d.vortex.late, a pivot or computed rule, and a shape over a ceiling
   // are refused by name. A pure read. Not mesh-pure and not exportable: the
   // handle is a cell number of the evaluating session's arena. Appended to
   // preserve persisted opcode-kind integers.
   ShapeHolds,
   // (102) apply_shape of a shape handle read at run time. Inputs: the subject
-  // stream, the handle's cell number and the three ceilings the compiler read
-  // from the settings (vql.shape.max_rules, vql.shape.max_depth,
-  // vql.path.max_steps), all Int64; one stream output, the subjects, masked
+  // stream, the handle's cell and, as for ShapeHolds, the three ceilings read
+  // from the settings (vortex.shape.max_rules, vortex.shape.max_depth,
+  // vortex.path.max_steps), all Int64; one stream output, the subjects, masked
   // and assigned. It reads the handle's rule rank as ShapeHolds does and does
   // what compileSemanticShapeCall's static lowering does: the mask is folded
   // from the rules with their targets stripped and applied by the same planner
   // MaskLinks uses; each signed, non-negated, single-direction dimension
   // rule with a scalar target links a scalar boxed fresh for each subject, and
-  // one with a path target (d.vql.via) links the one cell the path reaches
+  // one with a path target (d.vortex.via) links the one cell the path reaches
   // from that subject ("reaches no cell" and "reaches several cells" refuse by
   // name). Void and binder rules assign nothing. A nested, pivot, computed or
   // late rule, an assignment to d.clone, a handle or a nested shape or a path
@@ -319,9 +322,10 @@ enum class OpcodeKind : std::uint8_t {
   // arena. Appended to preserve persisted opcode-kind integers.
   ApplyShape,
   // (103) project of a shape handle read at run time. Inputs: the subject
-  // stream, the handle's cell number and the three ceilings the compiler read
-  // from the settings (vql.shape.max_rules, vql.shape.max_depth,
-  // vql.path.max_steps), all Int64; one stream output, a detached copy of each
+  // stream, the handle's cell and, as for ShapeHolds, the three ceilings read
+  // from the settings (vortex.shape.max_rules, vortex.shape.max_depth,
+  // vortex.path.max_steps), all Int64; one stream output, a detached copy of
+  // each
   // subject. It reads the handle's rule rank as ShapeHolds does and folds it to
   // the edge selection compileProject folds syntax to, then makes the copy
   // ProjectTopology makes. project takes a mask only, so a rule that carries
@@ -414,6 +418,128 @@ enum class OpcodeKind : std::uint8_t {
   // ext.tail-call (OAF-25): ApplyClosure that replaces the active frame.
   // Operands as ApplyClosure's, no outputs, no successor; see TailInvokeFrame.
   TailApplyClosure,
+
+  // String primitives for the self-hosted compiler: length, the byte at a
+  // 1-based index, a slice, and the Int/Str conversions. All pure. Appended to
+  // preserve persisted opcode-kind integers.
+  StrLen,
+  ByteAt,
+  StrSlice,
+  IntToStr,
+  StrToInt,
+
+  // Goal-directed string scanning (§6.1 / §6.2). ScanPush opens a scan on its
+  // subject and publishes the scan cursor; ScanPop closes it. The rest read
+  // the innermost open scan and, where they can fail, take the instruction a
+  // failure goes to as their last operand. Appended to preserve persisted
+  // opcode-kind integers.
+  ScanPush,
+  ScanPop,
+  ScanTab,
+  ScanMove,
+  ScanMatch,
+  ScanMany,
+  ScanUpto,
+  ScanAny,
+  ScanFind,
+  ScanPos,
+  ScanSubject,
+
+  // P19 (epistemic arbitration). `#Point out, ref`: out becomes a handle to
+  // the cell `ref` names. Exp, Ln and Sqrt are the Float math the epistemic
+  // policy needs. ScopedEvaluate runs a bounded, cursor-owned sub-evaluation
+  // (vortex_scoped_evaluation.cpp). Appended to preserve persisted
+  // opcode-kind integers.
+  Point,
+  Exp,
+  Ln,
+  Sqrt,
+  ScopedEvaluate,
+
+  // ext.linked-calls (OAF-23): a call of a dependency's export from a
+  // module's own code. In: a reference cell to the dependency's binding
+  // record (the dependency record's `+d.module.binding` row, whose text is the
+  // remote export name), then the operands of the callee's own kind: the
+  // actuals as InvokeFrame's for a frame descriptor, or ApplyClosure's after
+  // its handle (mode, context stream, count, name and value pairs) for a
+  // closure descriptor. Out: the callee's result slots. The VM asks the
+  // context's link resolver for the descriptor, which answers only for the
+  // generation current at the dependency's path and not revoked. A module
+  // holding it requires ext.linked-calls. Appended to preserve persisted
+  // opcode-kind integers.
+  LinkedCall,
+  // ext.linked-calls, the hand-back form (135): LinkedCall's operands and
+  // result slot, but the call succeeds once per answer. A generator in an
+  // instance's image runs on the calling cursor, and each value it yields
+  // reaches the caller as a one-item stream while the generator's choice
+  // points stay; the caller's backtracking resumes it for the next answer,
+  // and its exhaustion fails the call. Its writes stand until the caller
+  // backtracks past the call. Any other callee answers once, as LinkedCall
+  // does. Appended to preserve persisted opcode-kind integers.
+  LinkedCallEach,
+  // ext.linked-calls, the caller's side of the hand-back (136): opens a
+  // collection that outlives backtracking. In: the alternative op (the
+  // collection's end, as Choice's), the mode (0: the kept cells as a stream,
+  // 1: how many were kept, 2: each kept cell copied as the term it was then,
+  // its unbound variables fresh) and a limit (0: none). Out: the result. It
+  // pushes
+  // a sentinel choice point whose alternative is the end; Keep adds to the
+  // collection, and when backtracking reaches the sentinel (every answer
+  // read, or the limit met) the result is written and the run goes on at the
+  // end. Appended to preserve persisted opcode-kind integers.
+  Collect,
+  // ext.linked-calls (137): adds the cells its inputs name (as StreamAppend
+  // reads them) to the cursor's innermost open collection, which keeps them
+  // through backtracking, and goes on. When the collection's limit is met it
+  // backtracks to the collection's sentinel instead. Appended to preserve
+  // persisted opcode-kind integers.
+  Keep,
+  // ext.linked-calls (138): a value of another module, or a module's own
+  // value with state, by link instead of by cell, so code never holds a
+  // dependency's cell (core §6.5) and never writes its own module's. In: the
+  // flags (linkedValueLinked: operand 1 is a reference to a binding row;
+  // otherwise to a cell of the running module. linkedValueInstance: the
+  // answer is the running instance's own copy of that cell, made when the
+  // instance was), the reference, and the payload namespace whose root is a
+  // linked export's value (empty: its definition). Out: a reference to the
+  // value. The VM asks the context's value linker, which answers as the link
+  // resolver does for LinkedCall. Appended to preserve persisted opcode-kind
+  // integers.
+  LinkedValue,
+
+  // What a program asks its host to do: print a text, read a line, or
+  // anything else the host offers by name. In: the service's name, a constant
+  // text of the program, so what a module may ask is known before it runs;
+  // then the cells the request passes. Out: a reference to the host's answer,
+  // absent when it gives none, or nothing. A host that must answer later stops
+  // the run here (ExecutionResult::waiting) and continues it with
+  // VortexVM::answerRequest. Backtracking takes back the answer, never what
+  // the host did. Appended to preserve persisted opcode-kind integers.
+  HostRequest,
+  // ext.lazy: a fresh suspended lazy value. In: one closure handle that takes
+  // no argument. Out: a reference to a new cell whose scalar is the state
+  // (lazy_value.hpp) and whose +d.thunk names the closure. Appended to
+  // preserve persisted opcode-kind integers.
+  Delay,
+  // ext.lazy: the value of each cell operand 0 names, evaluated as far as its
+  // outermost layer. In: the value (a cell or a stream), then the mode, which
+  // says what a failure inside a lazy body means (LazyMode: Propagate fails
+  // the forcing expression, Trap is a LazyFailed fault). A cell that is not
+  // lazy is its own value. A lazy one runs its closure to the first answer,
+  // commits to it, and remembers it. Appended to preserve persisted
+  // opcode-kind integers.
+  Force,
+  // ext.lazy: Force, and then every part of the value, through the argument
+  // ranks of its terms, up to vortex.lazy.max_deep_nodes parts. A part whose
+  // value is a scalar becomes that scalar in place. Closures are left alone.
+  // Operands as Force's. Appended to preserve persisted opcode-kind integers.
+  ForceDeep,
+  // ext.lazy: Unify over terms whose parts may be lazy. In: the two terms.
+  // Out: whether they unify. A lazy part is forced only when it meets
+  // something that is not an unbound variable, one layer at a time; a failure
+  // inside a lazy body fails the goal. Appended to preserve persisted
+  // opcode-kind integers.
+  UnifyLazy,
 };
 
 } // namespace zigzag::vortex

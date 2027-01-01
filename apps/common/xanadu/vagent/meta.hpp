@@ -74,44 +74,48 @@ inline constexpr std::string_view kMetaSerialKey = "meta.serial";
 /// `SystemDimensions` fields, minted through the V10 mechanism on the
 /// no-marks path and filed on the persistent `d.dims` rank.
 struct MetaDimensions {
-  DimRef code{noCell};        ///< d.code — agent → registered fragment heads
-  DimRef patch{noCell};       ///< d.patch — agent → patch records (learn EDL)
-  DimRef weight{noCell};      ///< d.weight — junction/record scalar edge
-  DimRef synapse{noCell};     ///< d.synapse — agent's junction rank
-  DimRef entry{noCell};       ///< d.entry — head → entry op
-  DimRef patchHead{noCell};   ///< d.patch-head — patch → head-name chain
-  DimRef validate{noCell};    ///< d.validate — validate()'s tag-cell dim
-  DimRef refs{noCell};        ///< d.refs — head's marking inventory rank
-  DimRef ref{noCell};         ///< d.ref — record → the cell it marks
-  DimRef recipe{noCell};      ///< d.recipe — head's replay template rank
-  DimRef refFor{noCell};      ///< d.refFor — ref-capture record → slot
-  DimRef patchClause{noCell}; ///< d.patch-clause — patch → reference cell
-                              ///< naming the clause it installed
-  DimRef patchSymbol{noCell}; ///< d.patch-symbol — learn_method patch →
-                              ///< reference cell naming the symbol it installed
-  DimRef patchTarget{noCell}; ///< d.patch-target — learn_where/learn_body patch
-                              ///< → reference cell naming the program-original
-                              ///< clause it patched
-  DimRef patchOver{noCell};   ///< d.patch-over — learn_where/learn_body patch →
-                              ///< reference cell naming the patch that
-                              ///< installed the learned clause it patched
-  DimRef patchFault{noCell};  ///< d.patch-fault — agent rank of fault
-                              ///< tombstones, each `+d.ref` → a dropped patch
-  DimRef patchUnlearn{noCell}; ///< d.patch-unlearn — agent rank of unlearn
-                               ///< tombstones, each `+d.ref` → a retired patch
-  DimRef targetModule{noCell}; ///< d.target-module — a patch or a call
-                               ///< name-record → reference cell naming the
-                               ///< module its symbol target lives on
-  DimRef declarations{noCell}; ///< d.decl — declaration table → its
-                               ///< declaration symbols (records.hpp)
-  DimRef apparatus{noCell};    ///< d.apparatus — a minted label cell → a marker
-                               ///< cell: the label is the machine's own
-                               ///< (`patch:<n>`, `reify:…`), so no user label
-                               ///< can collide with it by spelling
+  DimRef code{};         ///< d.code — agent → registered fragment heads
+  DimRef patch{};        ///< d.patch — agent → patch records (learn EDL)
+  DimRef weight{};       ///< d.weight — junction/record scalar edge
+  DimRef synapse{};      ///< d.synapse — agent's junction rank
+  DimRef entry{};        ///< d.entry — head → entry op
+  DimRef patchHead{};    ///< d.patch-head — patch → head-name chain
+  DimRef validate{};     ///< d.validate — validate()'s tag-cell dim
+  DimRef refs{};         ///< d.refs — head's marking inventory rank
+  DimRef ref{};          ///< d.ref — record → the cell it marks
+  DimRef recipe{};       ///< d.recipe — head's replay template rank
+  DimRef refFor{};       ///< d.refFor — ref-capture record → slot
+  DimRef patchClause{};  ///< d.patch-clause — patch → reference cell
+                         ///< naming the clause it installed
+  DimRef patchSymbol{};  ///< d.patch-symbol — learn_method patch →
+                         ///< reference cell naming the symbol it installed
+  DimRef patchTarget{};  ///< d.patch-target — learn_where/learn_body patch
+                         ///< → reference cell naming the program-original
+                         ///< clause it patched
+  DimRef patchOver{};    ///< d.patch-over — learn_where/learn_body patch →
+                         ///< reference cell naming the patch that
+                         ///< installed the learned clause it patched
+  DimRef patchFault{};   ///< d.patch-fault — agent rank of fault
+                         ///< tombstones, each `+d.ref` → a dropped patch
+  DimRef patchUnlearn{}; ///< d.patch-unlearn — agent rank of unlearn
+                         ///< tombstones, each `+d.ref` → a retired patch
+  DimRef targetModule{}; ///< d.target-module — a patch or a call
+                         ///< name-record → reference cell naming the
+                         ///< module its symbol target lives on
+  DimRef declarations{}; ///< d.decl — declaration table → its
+                         ///< declaration symbols (records.hpp)
+  DimRef apparatus{};    ///< d.apparatus — a minted label cell → a marker
+                         ///< cell: the label is the machine's own
+                         ///< (`patch:<n>`, `reify:…`), so no user label
+                         ///< can collide with it by spelling
   /// One dim per patch verb, indexed by `PatchVerb`: the patch cell's link
   /// along its verb's dim *is* the verb, so replay dispatches on which dim
   /// the patch leaves by and never on a verb's spelling.
-  std::array<DimRef, 5> patchVerb{noCell, noCell, noCell, noCell, noCell};
+  std::array<DimRef, 5> patchVerb{};
+  DimRef lineage{};        ///< d.lineage — reify twin → source head rank
+  DimRef kindRegistered{}; ///< d.kind-registered — durable registered heads
+  DimRef pendingReg{};     ///< d.pending-reg — trailed pending reg queue
+  DimRef astKinds{};       ///< d.ast.kinds — R1 AST kind vocabulary rank
   /// VAgent's fragment descriptor and image fields (records.hpp).
   FragmentRecordDims fragment{};
 };
@@ -135,6 +139,13 @@ struct SymbolTarget {
   std::string_view name;
 };
 
+struct MetaRuntimeLimits {
+  std::size_t maxRegisterOps{512};
+  std::size_t maxPendingRegisters{64};
+  std::size_t maxRegisteredHeads{256};
+  std::size_t maxReplayFailures{1};
+};
+
 /// `validate`'s adapter-bound constants (§6.1: the enum's integers are
 /// serialized data, so they arrive as bound cells, not prelude literals):
 ///
@@ -156,10 +167,10 @@ struct SymbolTarget {
 /// - `impureKinds` — a cell whose `+d.step` rank lists the Int64 op ordinals
 ///   a `pure`-flagged fragment may not contain.
 struct MetaValidateConstants {
-  CellRef linkedCeiling{noCell};
-  CellRef arityTable{noCell};
-  CellRef variadicKinds{noCell};
-  CellRef impureKinds{noCell};
+  CellRef linkedCeiling{};
+  CellRef arityTable{};
+  CellRef variadicKinds{};
+  CellRef impureKinds{};
 };
 
 /// The program-lineage record `learn_*`'s sideness gate consumes
@@ -170,20 +181,21 @@ struct MetaValidateConstants {
 /// persistent incarnation compares the spool position. Absent, every
 /// `learn_*` refuses closed as "no program lineage".
 struct MetaLineage {
-  CellRef programRef{noCell};
+  CellRef programRef{};
   std::uint32_t imageExtent{0};
 };
 
 /// `std:meta`'s runtime roots — everything the resolvers start from.
 struct MetaBindSet {
-  CellRef programRoot{noCell}; ///< `program()` — the program root cell.
-  CellRef agentCell{noCell};   ///< `agent_cell()` — this agent's own cell.
+  CellRef programRoot{}; ///< `program()` — the program root cell.
+  CellRef agentCell{};   ///< `agent_cell()` — this agent's own cell.
   /// The agent's own declaration table (module.hpp) — the home bare
   /// `goal`/`owner` names in `graft_*`/`learn_*` resolve against, and the
   /// rank they rewrite: the instance image's, never the published module's.
-  CellRef ownModule{noCell};
+  CellRef ownModule{};
   MetaDimensions dims{};
   MetaValidateConstants validate{};
+  MetaRuntimeLimits limits{};
   /// `learn_*`'s sideness/closedness gate — absent binds refuse the
   /// durable verbs fail-closed (§6.6).
   std::optional<MetaLineage> lineage;
@@ -238,7 +250,7 @@ struct MetaClosedReport {
 };
 
 /// The options §7.2's walk needs from the calling context: whether the
-/// graph is `run`-reachable (the Return-tail and bound-output-New checks)
+/// graph is `run`-reachable (the Return-tail check)
 /// and whether the fragment's descriptor flags it `pure` (the
 /// impure-kind-set check).
 struct MetaValidateOptions {
@@ -260,9 +272,20 @@ struct MetaValidateOptions {
 class MetaRuntime {
 public:
   MetaRuntime(VortexCore &core, VortexVM &vm, MetaBindSet binds)
-      : core_(core), vm_(vm), binds_(binds) {}
+      : core_(core), vm_(vm), binds_(binds) {
+    // Structural nil is a self-link on d.nil; make the dimension available to
+    // set_link/append_link before any emitter constructs an empty list.
+    core_.findOrMintDimension(zigzag::kNilDimension);
+  }
 
   [[nodiscard]] const MetaBindSet &binds() const noexcept { return binds_; }
+  [[nodiscard]] const MetaRuntimeLimits &limits() const noexcept {
+    return binds_.limits;
+  }
+  MetaRuntime *setLimits(MetaRuntimeLimits limits) noexcept {
+    binds_.limits = limits;
+    return this;
+  }
   [[nodiscard]] VortexCore &core() noexcept { return core_; }
   [[nodiscard]] VortexVM &vm() noexcept { return vm_; }
   [[nodiscard]] zigzag::ArenaManifold &arena() const noexcept {
@@ -361,8 +384,8 @@ public:
 
   /// `validate(c)`: the §7.2 bounded well-formedness walk — op `int64`s
   /// decode in `[0, ceiling]` off the bound ceiling cell, wing arities
-  /// match the bound table, control-op targets resolve to ops, no
-  /// bound-output `New` in `run`-reachable graphs, `+d.spin` tails are
+  /// match the bound table, control-op targets resolve to ops, `+d.spin`
+  /// tails in `run`-reachable graphs are
   /// `Return`, and a `pure`-flagged graph holds no bound-impure op.
   /// Tag-cells on `d.validate` carry the pass serial off the agent
   /// cell's `d.vars` counter.
@@ -525,11 +548,21 @@ public:
   // goal's declared parameters, so position is the contract).
   //
   // The result pairs the clause with its runtime owner — the mounted
-  // behavior instance whose table contributed it, `noCell` for the
+  // behavior instance whose table contributed it, empty for the
   // agent's own. Two mounts of one behavior share a clause cell, so
   // the owner travels with the candidate, not in a clause-keyed map.
-  [[nodiscard]] std::expected<std::optional<std::pair<CellRef, CellRef>>,
-                              std::string>
+  //
+  // Clauses on the host's own `+d.clause` rank are owner-filtered the
+  // way `dispatchEvent` filters `on` clauses: each clause's `+d.holder`
+  // mark (falling back to the host symbol's first-writer mark, then
+  // legacy broadcast when neither exists) must name the bound agent or
+  // its agent *type* — the directory/`+d.name` walk that lets a spawned
+  // incarnation select its declaration's clauses. Behavior-table
+  // candidates skip the filter: the instance walk is already scoped to
+  // the bound agent's own mounts, and the clause's `+d.holder` names
+  // the behavior's declarer, not the mounting agent.
+  [[nodiscard]] std::expected<
+      std::optional<std::pair<CellRef, std::optional<CellRef>>>, std::string>
   selectClause(CellRef host, const std::unordered_set<CellRef> &tried = {},
                std::size_t whereFuel              = 256,
                const std::vector<CellValue> &args = {});
@@ -576,7 +609,7 @@ public:
   /// intention, a remote member — so it mints through `refCell`, a reference
   /// that promote relocates by what it names across a fold.
   void setIntentionRef(CellRef intention, std::string_view field,
-                       CellRef referent);
+                       std::optional<CellRef> referent);
 
   /// `reify(c)`'s recipe replay (§6.1): walks the head's `+d.recipe`
   /// chain — `(from, dim, dir, to)` tuples anchored on the `+d.name`-
@@ -612,6 +645,17 @@ public:
   /// position versus a plain scalar at the durable-store boundary —
   /// `CellValue` alone cannot say which side the bits sit on.
   [[nodiscard]] std::optional<std::string> resultTypeOf(CellRef head) const;
+
+  /// Whether the head's declared result type carries cell refs — the
+  /// Int64-position vs Int64-literal disambiguation `member:call`'s
+  /// `refTypedResult` and the staged driver's product transport share.
+  /// Plain scalars (`Int`/`Float`/`Str`/`Bool`/`()`/`Duration`/`Time`)
+  /// and untyped results (`<any>`/absent descriptor) never mint a
+  /// referent cell, so their Int64 is always a literal. `Opt<X>`
+  /// inherits X's answer — the wrapper adds no referent of its own;
+  /// whether a `none` payload rides position 0 or the `noneCell`
+  /// sentinel is the producer's encoding, not this classification's.
+  [[nodiscard]] bool resultIsRefTyped(CellRef head) const;
 
   // -- Mutation surface (§6.1's phase-4 half) ------------------------------
 
@@ -724,6 +768,107 @@ public:
   /// fail-forever (refused — a guaranteed-dead patch).
   [[nodiscard]] MetaClosedReport verifyClosed(CellRef head) const;
 
+  // -- Stage 2 & Stage 4 Metacircular Registration & Synthesis ---------------
+
+  /// Whether @p head is committed on `agentCell +d.kind-registered`.
+  [[nodiscard]] bool kindRegistered(CellRef head) const;
+
+  /// `registration(h)`: `"absent"` | `"pending"` | `"committed"`.
+  [[nodiscard]] std::string_view registration(CellRef head) const;
+
+  /// `dim_named(name)`: resolve a filed dimension by name without minting.
+  [[nodiscard]] std::optional<CellRef> dimNamed(std::string_view name) const;
+
+  /// `as_body(c)`: narrow a `Code<T>` head to `Code<()>` after verifying its
+  /// descriptor declares `arity == 0` and `result == "()"`.
+  [[nodiscard]] std::optional<CellRef> asBody(CellRef head) const;
+
+  /// `var_of(owner, key)`: read `owner`'s `+d.vars` value cell for `key`.
+  [[nodiscard]] std::optional<CellRef> varOf(CellRef owner,
+                                             std::string_view key) const;
+
+  /// Collect and verify the op cells covered by @p head's `+d.recipe` and
+  /// `+d.refs` against its `+d.entry` control-flow reachability.
+  [[nodiscard]] std::expected<std::vector<CellRef>, std::string>
+  collectCoveredOps(CellRef head) const;
+
+  /// `register(h)`: atomic verification (`headShape` + `validate` +
+  /// `verifyClosed` + recipe coverage) and registration. Queues onto
+  /// `agentCell +d.pending-reg` when marks or scoped frames are live;
+  /// commits immediately to `d.kind-registered`, `d.code`, and `opcodeMap_`
+  /// when quiescent.
+  [[nodiscard]] std::expected<CellRef, std::string> registerCode(CellRef head);
+
+  /// `register_all(hs)`: mutually-recursive atomic batch registration.
+  [[nodiscard]] std::expected<std::vector<CellRef>, std::string>
+  registerAll(std::span<const CellRef> heads);
+
+  /// Two-pass post-commit drain of `agentCell +d.pending-reg` at `marks == 0`.
+  [[nodiscard]] std::size_t drainPendingRegisters();
+
+  /// Stage 4 2-degree-safe batched value/link join verb (`join_batch`).
+  [[nodiscard]] bool joinBatch(CellRef batch);
+
+  /// Stage 4 R2 fragment apparatus builder (`build_fragment`).
+  [[nodiscard]] std::optional<CellRef> buildFragmentFromSpec(CellRef spec);
+
+  /// 2-degree AST & metadata navigation and annotation.
+  [[nodiscard]] std::optional<CellRef> grabOf(CellRef cell) const;
+  [[nodiscard]] std::optional<CellRef> stepOf(CellRef cell) const;
+  [[nodiscard]] std::optional<CellRef> valuesOf(CellRef cell) const;
+  bool setValues(CellRef cell, CellRef val);
+  bool setVar(CellRef owner, std::string_view key, CellRef val);
+
+  /// Generic dim-structure I/O — the verbs a `.vagent` pass needs to
+  /// author/read cell graphs the dedicated grab/step/values accessors do
+  /// not name (the R1 AST schema's `+d.name` text, its `+d.vars` records,
+  /// and rank appends). `dim` is a dimension name resolved through
+  /// dimNamed (`"d.name"`, `"d.grab"`, `"d.vars"`, …); an unknown name
+  /// refuses. `linksOf` walks the dim's rank ring and excludes @p cell
+  /// itself — the vars-record enumeration shape.
+  [[nodiscard]] std::optional<CellRef> linkOf(CellRef cell,
+                                              std::string_view dim) const;
+  [[nodiscard]] std::vector<CellRef> linksOf(CellRef cell,
+                                             std::string_view dim) const;
+  /// `linkOr` is `linkOf`'s guard-free sibling for spine-bodied defs:
+  /// member:call'd def guards evaluate through scalar `runFragment`s
+  /// that cannot carry an `Opt<Cell>` payload, so `link_of`'s optional
+  /// result deadlocks any `if`/`??`/`!` that consumes it there. This
+  /// returns the Posward target or @p fallback — a plain `Cell` the
+  /// spine can branch on via `zz.text_of`/equality without unwrapping.
+  [[nodiscard]] CellRef linkOr(CellRef cell, std::string_view dim,
+                               CellRef fallback) const;
+  bool setLink(CellRef cell, std::string_view dim, CellRef val);
+  bool appendLink(CellRef cell, std::string_view dim, CellRef val);
+
+  /// Opcode-graph authoring — the primitives an in-language emitter
+  /// needs that plain dim links can't express: `mintOp*` registers a
+  /// fresh opcode cell in this VM's opcodeMap_ (the only channel that
+  /// names kinds above the content-decodable ceiling, e.g. the scan
+  /// ops), and `bindOp*` wire operands through the core's OpHandle slot
+  /// protocol (`+d.grab`/`+d.step` rank of relocation-marked slots).
+  /// `bindOp*` refuse cells the arena doesn't contain; spin links stay
+  /// ordinary `setLink(…, "d.spin", …)` edges.
+  [[nodiscard]] std::optional<CellRef> mintOpKind(std::int64_t kind,
+                                                  std::string_view label = {});
+  [[nodiscard]] std::optional<CellRef> mintOpNamed(std::string_view name,
+                                                   std::string_view label = {});
+  bool bindOpInput(CellRef op, CellRef operand);
+  bool bindOpOutput(CellRef op, CellRef target);
+
+  /// Append @p head on the agent's `d.code` rank; refuses a second
+  ///  head carrying an existing `d.name` label.
+  [[nodiscard]] MetaMutation registerHead(CellRef head) const;
+
+  /// Stamp a dynamically minted clause's `+d.holder` owner to the bound
+  /// agent — the same scalar-int64 channel Lowerer::mintClause writes, so
+  /// dispatchEvent's per-clause owner filter isolates learned/grafted
+  /// clauses to their learner exactly like declared `on` clauses. Public
+  /// so genesis replay — which re-mints learn_plan/learn_handler clauses
+  /// directly rather than through those verbs — stamps the same owner.
+  /// A no-op when no agent cell is bound (pure-meta contexts).
+  void stampClauseOwner(CellRef clause) const;
+
 private:
   /// A descriptor's declared signature: ordered `(name, type)` pairs
   /// off the `+d.grab → +d.step` parameter chain, the `result` record's
@@ -737,8 +882,8 @@ private:
   /// The two reified copies a `learn_*` installs: `registered` lives on
   /// the agent's `d.code`, `installed` is the session-attached twin.
   struct MetaLearnCopies {
-    CellRef registered{noCell};
-    CellRef installed{noCell};
+    CellRef registered{};
+    CellRef installed{};
   };
 
   /// Read @p head's descriptor signature; `descriptor` false when the
@@ -802,9 +947,6 @@ private:
   /// The install candidate: reify first when @p head is `d.code`-
   /// registered (a registered head is never mutated in place).
   [[nodiscard]] std::expected<CellRef, std::string> installable(CellRef head);
-  /// Append @p head on the agent's `d.code` rank; refuses a second
-  /// head carrying an existing `d.name` label.
-  [[nodiscard]] MetaMutation registerHead(CellRef head) const;
   /// `learn_*`'s two reifications — the `d.code`-registered argument
   /// reuse carve-out installs a single fresh copy.
   [[nodiscard]] std::expected<MetaLearnCopies, std::string>
@@ -869,6 +1011,22 @@ private:
   /// a reified prior or detach, then the patch drops and un-named
   /// `d.code` registrations follow.
   [[nodiscard]] MetaMutation undoPatch(CellRef patch);
+  /// `name` reserved for apparatus labels (`patch:<n>` is minted, never
+  /// an argument).
+  [[nodiscard]] static bool reservedName(std::string_view name) noexcept {
+    return name.starts_with("patch:");
+  }
+
+  /// The bound agent's *type* cell — records.hpp's `agentTypeCellOf`
+  /// directory walk over `binds_.agentCell`, so a spawned incarnation
+  /// matches the declaring agent its clauses' `+d.holder` marks name.
+  /// Nullopt when no agent is bound, `d.dirs`/`d.agents` are unfiled,
+  /// or the member sits on no directory — the exact `agentCell` match
+  /// then stands alone.
+  [[nodiscard]] std::optional<CellRef> agentTypeCell() const;
+  /// A descriptor's `+d.vars` record whose content is @p key verbatim.
+  [[nodiscard]] std::optional<CellRef>
+  descriptorField(CellRef descriptor, std::string_view key) const;
   /// The descriptor's field record along @p fieldDim (d.fragment-result,
   /// d.fragment-produced, d.fragment-arity, d.fragment-pure, ...). The
   /// dimension is the field's identity; no key text is read.

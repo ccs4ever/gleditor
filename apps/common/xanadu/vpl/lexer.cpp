@@ -4,6 +4,8 @@
  */
 #include "common/xanadu/vpl/lexer.hpp"
 
+#include "common/xanadu/shape_literal.hpp"
+
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -224,8 +226,10 @@ Token Lexer::scanString(char quoteChar) {
 Token Lexer::scanDimension() {
   SourceLocation loc = currentLocation();
   std::size_t start  = pos_;
-  pos_ += 2; // consume 'd.'
-  column_ += 2;
+  // Consume the sign, if there is one, and 'd.'.
+  const std::size_t prefix = peekChar() == 'd' ? 2 : 3;
+  pos_ += prefix;
+  column_ += prefix;
 
   while (!isAtEnd()) {
     char c = peekChar().value();
@@ -294,6 +298,8 @@ Token Lexer::scanIdentifierOrKeyword() {
     kind = TokenKind::QuadSplit;
   else if (word == "print." || word == "out.")
     kind = TokenKind::Quad;
+  else if (word == "import")
+    kind = TokenKind::Import;
 
   Token tok;
   tok.kind        = kind;
@@ -333,6 +339,17 @@ Token Lexer::scanSymbolOrGlyph() {
     return Token{
         .kind = TokenKind::OuterProduct, .text = "∘.", .location = loc};
   }
+
+  // What a program that is a function is given: names, not verbs. The longer
+  // ones start with the shorter.
+  for (const auto argument :
+       {kLeftOperand, kRightOperand, kLeftArgument, kRightArgument})
+    if (matchUtf8(argument)) {
+      Token name{
+          .kind = TokenKind::Identifier, .text = argument, .location = loc};
+      name.stringValue = std::string{argument};
+      return name;
+    }
 
   // Multi-byte APL glyphs
   if (matchUtf8("\xe2\x8d\xb3"))
@@ -448,6 +465,11 @@ Token Lexer::scanSymbolOrGlyph() {
     pos_ += 2;
     column_ += 2;
     return Token{.kind = TokenKind::Drop, .text = "}.", .location = loc};
+  }
+  if (rem.starts_with("?:")) {
+    pos_ += 2;
+    column_ += 2;
+    return Token{.kind = TokenKind::Default, .text = "?:", .location = loc};
   }
   if (rem.starts_with("-:")) {
     pos_ += 2;
@@ -575,6 +597,14 @@ Token Lexer::scanSymbolOrGlyph() {
     return Token{.kind = TokenKind::LBracket, .text = "[", .location = loc};
   case ']':
     return Token{.kind = TokenKind::RBracket, .text = "]", .location = loc};
+  case '{':
+    return Token{.kind = TokenKind::LBrace, .text = "{", .location = loc};
+  case '}':
+    return Token{.kind = TokenKind::RBrace, .text = "}", .location = loc};
+  case '!':
+    return Token{.kind = TokenKind::Bang, .text = "!", .location = loc};
+  case ':':
+    return Token{.kind = TokenKind::Colon, .text = ":", .location = loc};
   case ';':
     return Token{.kind = TokenKind::Semicolon, .text = ";", .location = loc};
   case '\n':
@@ -641,9 +671,9 @@ Token Lexer::nextToken() {
   }
 
   // Dimension reference: starts with "d." followed by alphanumeric (e.g. d.1,
-  // d.doc, d.clone)
-  if (rem.size() >= 3 && rem.starts_with("d.") &&
-      (std::isalnum(static_cast<unsigned char>(rem[2])) || rem[2] == '_')) {
+  // d.doc, d.clone), after a sign right before it if there is one. No verb
+  // takes a dimension on its right alone, so the sign is never one.
+  if (dimensionLiteralLength(rem) != 0) {
     return scanDimension();
   }
 

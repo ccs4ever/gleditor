@@ -533,7 +533,7 @@ void literalDepthCeiling() {
     best = depth;
   }
   std::cout << "\n# deepest nested shape literal accepted: " << best
-            << " (vql.shape.max_depth = " << engine.shapeLimits().maxDepth
+            << " (vortex.shape.max_depth = " << engine.shapeLimits().maxDepth
             << ")\n";
 }
 
@@ -620,8 +620,8 @@ void reclaimSweep(const Options &options) {
 // ---------------------------------------------------------------------------
 // Spike S2 (design section 7.1): what a run-time shape costs `project` and
 // `apply_shape`. The prototype is probe-only: a reader that folds a shape's
-// rule rank on d.vql.rule, as compile_semantic_shape.cpp folds the syntax, and
-// hands the result to the same copyTopology (project) or to the arena's own
+// rule rank on d.vortex.rule, as compile_semantic_shape.cpp folds the syntax,
+// and hands the result to the same copyTopology (project) or to the arena's own
 // unlink and link (apply_shape). Nothing in the core is edited.
 // ---------------------------------------------------------------------------
 
@@ -1190,7 +1190,7 @@ void growthSweep(const Options &options) {
     local.candidates = 1;
     Bench bench(row, local);
     bench.engine.setShapeLimits({.reclaimTriggerCells = std::size_t{1} << 30});
-    // The first shape of a session names the d.vql.* dimensions, which keeps
+    // The first shape of a session names the shape dimensions, which keeps
     // that query's program and pins the arena below it; warm up so the nest
     // under test is not that query.
     (void)bench.engine.tryExecute("let $warm := { +d.warm } return $warm");

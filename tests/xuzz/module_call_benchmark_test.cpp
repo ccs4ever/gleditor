@@ -76,7 +76,7 @@ TEST(ModuleCallBenchmarkTest, PerCallCostAgainstTheStdlibAndTheBareVm) {
   ASSERT_TRUE(shared->end(abi::ScopeEnd::Rollback));
 
   // The bare VM: the actuals already in the wings, one cursor reused.
-  const auto inputs = f.stdlib.routineInputs(*entry);
+  const auto inputs = f.stdlib.wingParameters(*entry).value().inputs;
   ASSERT_EQ(inputs.size(), 2U);
   f.core.writeValue(inputs[0], 0, std::nullopt, CellValue{std::int64_t{2}});
   f.core.writeValue(inputs[1], 0, std::nullopt, CellValue{std::int64_t{3}});
@@ -176,13 +176,14 @@ TEST(ModuleCallBenchmarkTest, PerCallCostWithLiveVmTables) {
   const auto add              = f.entry("std:math", "add");
   ASSERT_TRUE(add);
   for (std::size_t i = 0; i < kPins; ++i) {
-    const auto pin = f.stdlib.memoize(*add, "bench-" + std::to_string(i));
-    ASSERT_TRUE(pin) << pin.error();
+    const auto enabled =
+        f.vm.enableMemoization(*add, "bench-" + std::to_string(i));
+    ASSERT_TRUE(enabled) << enabled.error();
   }
   const double loaded = measure();
   // The bare run of the same op with the same pins, so what the pins cost
   // the op itself is told apart from what they cost the call's choice point.
-  const auto inputs = f.stdlib.routineInputs(*add);
+  const auto inputs = f.stdlib.wingParameters(*add).value().inputs;
   f.core.writeValue(inputs[0], 0, std::nullopt, CellValue{std::int64_t{2}});
   f.core.writeValue(inputs[1], 0, std::nullopt, CellValue{std::int64_t{3}});
   const CellRef cursor = f.vm.spawnCursor(*add, "bench");

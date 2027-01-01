@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "common/xanadu/shape_literal.hpp"
+
 namespace xanadu::vicon {
 
 namespace {
@@ -73,6 +75,7 @@ TokenKind keywordKind(std::string_view s) {
       {"local", TokenKind::Local},
       {"global", TokenKind::Global},
       {"static", TokenKind::Static},
+      {"import", TokenKind::Import},
   };
   const auto it = kw.find(s);
   return it == kw.end() ? TokenKind::Identifier : it->second;
@@ -88,6 +91,9 @@ TokenKind keywordKind(std::string_view s) {
 bool beginsContinuation(const ::xanadu::ScannerBase &scanner) {
   const auto next = scanner.peekChar();
   if (!next) return false;
+  // `+d.x` and `~d.x` open an expression, which no operator here does.
+  if (dimensionLiteralLength(scanner.source().substr(scanner.position())) != 0)
+    return false;
   const char c = *next;
   switch (c) {
   case ')':
@@ -167,6 +173,7 @@ bool Lexer::prevEndsExpression() const noexcept {
   case TokenKind::RealLiteral:
   case TokenKind::StringLiteral:
   case TokenKind::CsetLiteral:
+  case TokenKind::Dimension:
   case TokenKind::CloseParen:
   case TokenKind::CloseBracket:
   case TokenKind::CloseBrace:
@@ -275,6 +282,12 @@ Token Lexer::scanToken() {
   const std::size_t start  = scanner_.position();
   const char c             = scanner_.peekChar().value();
 
+  if (const auto length =
+          dimensionLiteralLength(scanner_.source().substr(start));
+      length != 0) {
+    while (scanner_.position() < start + length) scanner_.advanceChar();
+    return makeToken(TokenKind::Dimension, loc, start);
+  }
   if (isIdentStart(c)) {
     return scanIdentifierOrKeyword();
   }
@@ -449,6 +462,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "StringLiteral";
   case TokenKind::CsetLiteral:
     return "CsetLiteral";
+  case TokenKind::Dimension:
+    return "Dimension";
   case TokenKind::OpenParen:
     return "(";
   case TokenKind::CloseParen:
@@ -513,6 +528,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "global";
   case TokenKind::Static:
     return "static";
+  case TokenKind::Import:
+    return "import";
   case TokenKind::Assign:
     return ":=";
   case TokenKind::RevAssign:

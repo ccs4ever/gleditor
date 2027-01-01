@@ -13,6 +13,10 @@
 #include "common/xanadu/limits.hpp"
 #include "common/xanadu/vlace/ast.hpp"
 
+namespace zigzag::vortex {
+struct WorkerContext;
+}
+
 namespace xanadu::vlace {
 
 struct DriverError {
@@ -44,6 +48,15 @@ public:
     return this;
   }
 
+  /// Runs every later program on @p worker, whose core holds the modules the
+  /// program may import (module_host.hpp), instead of on an arena of the run's
+  /// own. The caller keeps it and gives its VM its limits. Null undoes it.
+  /// Chainable.
+  Driver *onWorker(zigzag::vortex::WorkerContext *worker) noexcept {
+    worker_ = worker;
+    return this;
+  }
+
   /// The limits a run is actually under: the configured ones, with the frame
   /// depth raised to the least a lazy recursion needs (a run has at least
   /// `evaluationNestingBudget` frames). For naming the row in a refusal.
@@ -68,8 +81,14 @@ public:
   [[nodiscard]] static std::string formatError(const DriverError &e);
 
 private:
+  /// The type of @p prog, its imports typed by the modules they name; empty
+  /// when type checking is off.
+  [[nodiscard]] std::expected<std::string, DriverError>
+  check(const Program &prog) const;
+
   bool typeCheck_{true};
   EngineLimits limits_{};
+  zigzag::vortex::WorkerContext *worker_{nullptr};
 };
 
 } // namespace xanadu::vlace

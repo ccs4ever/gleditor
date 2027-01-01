@@ -485,27 +485,51 @@ PYEOF
 
 if echo "$backends" | grep -q vulkan; then
   echo "comparing threaded against single-threaded recording"
-  for threads in 4 1; do
-    GLEDITOR_RECORD_THREADS="$threads" "$BIN" --backend vulkan --profile \
-      $STRICT --screenshot "$OUT/vk.threads$threads.ppm" "$SAMPLE" \
-      >"$OUT/vk.threads$threads.log" 2>&1 ||
-      {
-        echo "FAIL: vulkan run with $threads recording thread(s) exited non-zero"
-        tail -20 "$OUT/vk.threads$threads.log"
-        exit 1
-      }
+  # Each frame comes from its own process, and the camera does not settle on
+  # exactly the same sub-pixel position in every process (see PICK_PIXELS
+  # above): on lavapipe about one run in four comes out shaded slightly
+  # differently, whatever the thread count. So the comparison stays exact but
+  # looks for agreement across up to three runs of each. A recording-order
+  # mistake differs on every run and still fails; a camera that happened to
+  # settle elsewhere once does not.
+  matched=""
+  for attempt in 1 2 3; do
+    for threads in 4 1; do
+      GLEDITOR_RECORD_THREADS="$threads" "$BIN" --backend vulkan --profile \
+        $STRICT --screenshot "$OUT/vk.threads$threads.$attempt.ppm" "$SAMPLE" \
+        >"$OUT/vk.threads$threads.$attempt.log" 2>&1 ||
+        {
+          echo "FAIL: vulkan run with $threads recording thread(s)" \
+            "exited non-zero"
+          tail -20 "$OUT/vk.threads$threads.$attempt.log"
+          exit 1
+        }
+    done
+    for four in $(seq 1 "$attempt"); do
+      for one in $(seq 1 "$attempt"); do
+        if [ -z "$matched" ] &&
+          cmp -s "$OUT/vk.threads4.$four.ppm" "$OUT/vk.threads1.$one.ppm"; then
+          matched="$four,$one"
+        fi
+      done
+    done
+    [ -n "$matched" ] && break
   done
 
-  if ! cmp -s "$OUT/vk.threads4.ppm" "$OUT/vk.threads1.ppm"; then
-    echo "FAIL: recording on four threads drew a different frame than one"
+  if [ -z "$matched" ]; then
+    echo "FAIL: recording on four threads drew a different frame than one," \
+      "on each of three runs"
     exit 1
   fi
+  [ "$matched" = "1,1" ] ||
+    echo "note: the first runs' cameras settled differently; runs $matched agree"
 
   # A document small enough to be recorded in one piece whatever was asked for
   # compares two identical code paths, which proves nothing. Say so rather than
   # reporting a pass: the split is only reached above the device's own
   # threshold, and the device announces when it takes it.
-  if grep -q 'recording .* draws on [2-9]' "$OUT/vk.threads4.log"; then
+  threadedLog="$OUT/vk.threads4.${matched%,*}.log"
+  if grep -q 'recording .* draws on [2-9]' "$threadedLog"; then
     echo "ok: threaded recording matches single-threaded exactly"
   else
     echo "ok: frames match, but $SAMPLE has too few page draws to split;"

@@ -44,24 +44,26 @@ capacity Meta {
   // Labels are opaque text: nothing here splits a `:`. The runtime takes a
   // module and a symbol name as two arguments (`SymbolTarget`), and
   // `plan_named`/`code_named` compare the whole label (`demo:Forager.f`
-  // never becomes `code_named("f")` on `demo`).
-  def module_named(path: Str): Opt<Cell>
-  def symbol_named(owner: Str, name: Str): Opt<Cell>
+  // never becomes `code_named("f")` on `demo`). A lookup with no answer
+  // fails rather than returning an empty value.
+  def module_named(path: Str): Cell
+  def symbol_named(owner: Str, name: Str): Cell
   def clauses_of(cell: Cell): List<Cell>
-  def test_of(clause: Cell): Opt<Code<Cell>>
-  def body_of(clause: Cell): Opt<Code<Cell>>
-  def plan_named(qualified: Str): Opt<Cell>
-  def code_named(label: Str): Opt<Code<Cell>>
-  def label_of(cell: Cell): Opt<Str>
+  def test_of(clause: Cell): Code<Cell>
+  def body_of(clause: Cell): Code<Cell>
+  def plan_named(qualified: Str): Cell
+  def code_named(label: Str): Code<Cell>
+  def label_of(cell: Cell): Str
   // The registered heads a `d.patch` record installed, in chain order, as
   // cells — what `learn_*` recorded, so user code never spells a head label.
   def patch_heads(patch: Cell): List<Cell>
 
   // The reads. `validate` walks the op graph under the bound constants
   // (Linked ceiling, per-op arity table, impure-kind set) that arrive
-  // as data cells in the bind set — never as prelude literals.
-  def validate(cell: Cell): Bool
-  def weight_of(cell: Cell): Opt<Float>
+  // as data cells in the bind set — never as prelude literals. It
+  // succeeds with () on a well-formed graph and fails otherwise.
+  def validate(cell: Cell)
+  def weight_of(cell: Cell): Float // fails when the cell has no weight
   def next_rand(seed: Cell): Int
 
   // The mutation half — every member impure (each writes arena edges).
@@ -97,4 +99,32 @@ capacity Meta {
   // keyed by the clause's +d.name (a name-less clause is refused).
   def set_weight(cell: Cell, w: Float)
   def sprout_synapse(from_name: Str, to_name: Str, w: Float): Cell
+
+  // Stage 2 & Stage 4 Metacircular Registration & Synthesis.
+  // `register` and `register_all` atomically verify and register heads,
+  // queuing onto d.pending-reg under live marks and committing at turn boundary.
+  def register(h: Cell): Code<Cell>
+  def register_all(hs: List<Cell>): List<Code<Cell>>
+  def registration(h: Cell): Str
+
+  // Structural reflection & decomposition.
+  def dim_named(name: Str): Cell
+  def as_body(c: Code): Code<()>
+  def head_of(c: Code): Cell
+  def var_of(owner: Cell, var_name: Str): Cell
+  def make_cell(val: Cell): Cell
+
+  // Stage 4 bootstrap primitives and batched joins.
+  def boot_writer(): Code<Cell>
+  def boot_linker(): Code<Cell>
+  def join_batch(batch: Cell)
+  def build_fragment(spec: Cell): Cell
+  def compile_fragment(label: Str, params: Cell, result_type: Str, src: Cell): Code<Cell>
+
+  // 2-degree AST & metadata navigation and annotation.
+  def grab_of(cell: Cell): Cell
+  def step_of(cell: Cell): Cell
+  def values_of(cell: Cell): Cell
+  def set_values(cell: Cell, val: Cell)
+  def set_var(owner: Cell, var_name: Str, val: Cell)
 }

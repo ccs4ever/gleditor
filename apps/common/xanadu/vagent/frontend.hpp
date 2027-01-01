@@ -40,13 +40,17 @@ struct CompileArtifacts {
 // diagnostics end the pipeline, and the parser's single Diagnostic
 // arrives as a one-element vector so callers see one error stream.
 [[nodiscard]] std::expected<Program, std::vector<Diagnostic>>
-compile(std::string_view source, FrontendLimits limits = {});
+compile(std::string_view source, FrontendLimits limits = {},
+        const ImportResolver *imports = nullptr);
 
 // Same pipeline, plus the side tables phase-3 emission consumes:
 // Expansion::fragments/fragmentMeta/captures/synthesized and the
-// per-fragment FragmentInfo check() computes.
+// per-fragment FragmentInfo check() computes. @p imports resolves an
+// import outside the std: catalogs (OAF-23); without it such an import is
+// refused.
 [[nodiscard]] std::expected<CompileArtifacts, std::vector<Diagnostic>>
-compileArtifacts(std::string_view source, FrontendLimits limits = {});
+compileArtifacts(std::string_view source, FrontendLimits limits = {},
+                 const ImportResolver *imports = nullptr);
 
 } // namespace xanadu::vagent
 

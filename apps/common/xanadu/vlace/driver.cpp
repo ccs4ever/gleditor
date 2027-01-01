@@ -9,10 +9,12 @@
 #include <istream>
 #include <ostream>
 
+#include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/lower_cards.hpp"
 #include "common/xanadu/vlace/lower_context.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/types.hpp"
+#include "common/xanadu/vortex/worker_context.hpp"
 
 namespace xanadu::vlace {
 
@@ -28,83 +30,63 @@ EngineLimits Driver::limitsInForce() const {
   return limits;
 }
 
+namespace {
+
+std::expected<Program, DriverError> parsed(const std::string_view source) {
+  auto prog = Parser(source).parseProgram();
+  if (prog) return std::move(*prog);
+  const auto &pe = prog.error();
+  return std::unexpected(DriverError{
+      .code = pe.code, .detail = pe.detail, .loc = pe.loc, .phase = "parse"});
+}
+
+} // namespace
+
 std::expected<std::string, DriverError>
-Driver::typeOf(std::string_view source) {
-  Parser parser(source);
-  auto prog = parser.parseProgram();
-  if (!prog) {
-    const auto &pe = prog.error();
-    return std::unexpected(DriverError{
-        .code = pe.code, .detail = pe.detail, .loc = pe.loc, .phase = "parse"});
-  }
+Driver::check(const Program &prog) const {
   if (!typeCheck_) return std::string{};
-  TypeChecker tc;
-  auto t = tc.checkProgram(*prog);
-  if (!t) {
-    const auto &te = t.error();
+  const auto refuse = [](const auto &te) {
     return std::unexpected(DriverError{
         .code = te.code, .detail = te.detail, .loc = te.loc, .phase = "type"});
-  }
-  return *t;
+  };
+  TypeChecker checker;
+  if (worker_ != nullptr)
+    if (auto declared = Compiler(worker_->core, worker_->vm)
+                            .declareImportTypes(checker, prog);
+        !declared)
+      return refuse(declared.error());
+  auto type = checker.checkProgram(prog);
+  if (!type) return refuse(type.error());
+  return *type;
+}
+
+std::expected<std::string, DriverError>
+Driver::typeOf(std::string_view source) {
+  const auto prog = parsed(source);
+  if (!prog) return std::unexpected(prog.error());
+  return check(*prog);
 }
 
 std::expected<DriverResult, DriverError> Driver::run(std::string_view source) {
-  // 1. Parse.
-  Parser parser(source);
-  auto prog = parser.parseProgram();
-  if (!prog) {
-    const auto &pe = prog.error();
-    return std::unexpected(DriverError{
-        .code = pe.code, .detail = pe.detail, .loc = pe.loc, .phase = "parse"});
-  }
-
-  DriverResult result;
-
-  // 2. Type-check (normative): reject an ill-typed program before evaluation.
-  if (typeCheck_) {
-    TypeChecker tc;
-    auto t = tc.checkProgram(*prog);
-    if (!t) {
-      const auto &te = t.error();
-      return std::unexpected(DriverError{.code   = te.code,
-                                         .detail = te.detail,
-                                         .loc    = te.loc,
-                                         .phase  = "type"});
-    }
-    result.type = *t;
-  }
-
-  return lower::driverEvaluate(*prog, std::move(result), limits_);
+  const auto prog = parsed(source);
+  if (!prog) return std::unexpected(prog.error());
+  // Normative: an ill-typed program is rejected before evaluation.
+  auto type = check(*prog);
+  if (!type) return std::unexpected(std::move(type.error()));
+  return lower::driverEvaluate(
+      *prog, DriverResult{.type = std::move(*type), .value = {}}, limits_,
+      worker_);
 }
 
 std::expected<DriverResult, DriverError>
 Driver::runIO(std::string_view source, std::istream &in, std::ostream &out) {
-  // 1. Parse.
-  Parser parser(source);
-  auto prog = parser.parseProgram();
-  if (!prog) {
-    const auto &pe = prog.error();
-    return std::unexpected(DriverError{
-        .code = pe.code, .detail = pe.detail, .loc = pe.loc, .phase = "parse"});
-  }
-
-  DriverResult result;
-
-  // 2. Type-check (normative).
-  if (typeCheck_) {
-    TypeChecker tc;
-    auto t = tc.checkProgram(*prog);
-    if (!t) {
-      const auto &te = t.error();
-      return std::unexpected(DriverError{.code   = te.code,
-                                         .detail = te.detail,
-                                         .loc    = te.loc,
-                                         .phase  = "type"});
-    }
-    result.type = *t;
-  }
-
-  return lower::driverEvaluateIO(*prog, std::move(result), in, out, limits_);
+  const auto prog = parsed(source);
+  if (!prog) return std::unexpected(prog.error());
+  auto type = check(*prog);
+  if (!type) return std::unexpected(std::move(type.error()));
+  return lower::driverEvaluateIO(
+      *prog, DriverResult{.type = std::move(*type), .value = {}}, in, out,
+      limits_, worker_);
 }
 
 } // namespace xanadu::vlace

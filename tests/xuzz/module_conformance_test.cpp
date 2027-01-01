@@ -1469,7 +1469,8 @@ TEST(ModuleConformanceTest, AViconUntilAboveAnOpenStreamLeavesItIntact) {
   AbiFixture f;
   ArenaManifold sourceArena;
   VortexCore sourceCore{sourceArena};
-  xanadu::vicon::Compiler compiler{sourceCore};
+  zigzag::vortex::VortexVM sourceVm{sourceCore};
+  xanadu::vicon::Compiler compiler{sourceCore, sourceVm};
   compiler.withExports();
   auto compiled = compiler.compileSource(
       "procedure upto(n) 1 to n end\n"

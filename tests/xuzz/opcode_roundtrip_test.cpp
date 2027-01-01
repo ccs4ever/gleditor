@@ -990,6 +990,197 @@ std::vector<Recipe> recipes() {
        },
        std::nullopt, Norm::Opaque});
 
+  // ext.linked-calls: the same adder, reached through a binding that the
+  // host's resolver maps to its descriptor, as a context maps a manifest's
+  // binding row to the export it names. The binding holds a reference to the
+  // descriptor here, so the resolver still finds it after relocation.
+  add({OpcodeKind::LinkedCall,
+       [](Asm &a) {
+         const auto x     = a.blank();
+         const auto y     = a.blank();
+         const auto sum   = a.blank();
+         const auto adder = a.op(OpcodeKind::Add);
+         const auto ret   = a.op(OpcodeKind::ReturnFrame);
+         a.in(adder, x);
+         a.in(adder, y);
+         a.out(adder, sum);
+         a.link(adder, ret);
+         const auto descriptor = a.env.vm.makeFrameDescriptor(
+             FrameDescriptorSpec{.entry         = adder,
+                                 .locals        = {x, y, sum},
+                                 .argumentPorts = {x, y},
+                                 .resultPorts   = {sum}});
+         a.in(ret, descriptor.value());
+         const auto binding = a.env.core.makeReference(descriptor.value());
+         const auto site    = a.env.core.makeReference(binding.value());
+         const auto linked  = a.op(OpcodeKind::LinkedCall);
+         const auto answer  = a.blank();
+         a.in(linked, site.value());
+         a.in(linked, a.num(20));
+         a.in(linked, a.num(22));
+         a.out(linked, answer);
+         a.place(linked);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setLinkResolver([&vm](const CellRef binding) {
+           return vm.core().referenceTarget(binding);
+         });
+       }});
+
+  // The hand-back form: a frame callee answers once, as LinkedCall does.
+  add({OpcodeKind::LinkedCallEach,
+       [](Asm &a) {
+         const auto x     = a.blank();
+         const auto y     = a.blank();
+         const auto sum   = a.blank();
+         const auto adder = a.op(OpcodeKind::Add);
+         const auto ret   = a.op(OpcodeKind::ReturnFrame);
+         a.in(adder, x);
+         a.in(adder, y);
+         a.out(adder, sum);
+         a.link(adder, ret);
+         const auto descriptor = a.env.vm.makeFrameDescriptor(
+             FrameDescriptorSpec{.entry         = adder,
+                                 .locals        = {x, y, sum},
+                                 .argumentPorts = {x, y},
+                                 .resultPorts   = {sum}});
+         a.in(ret, descriptor.value());
+         const auto binding = a.env.core.makeReference(descriptor.value());
+         const auto site    = a.env.core.makeReference(binding.value());
+         const auto linked  = a.op(OpcodeKind::LinkedCallEach);
+         const auto answer  = a.blank();
+         a.in(linked, site.value());
+         a.in(linked, a.num(20));
+         a.in(linked, a.num(22));
+         a.out(linked, answer);
+         a.place(linked);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setLinkResolver([&vm](const CellRef binding) {
+           return vm.core().referenceTarget(binding);
+         });
+       }});
+
+  // A Collect counting what two alternatives Keep: 7, then 8 and 9, kept
+  // through the backtracking between them; with a limit of 1 the first Keep
+  // ends it.
+  const auto collect = [](const std::int64_t limit) {
+    return [limit](Asm &a) {
+      const auto end     = a.op(OpcodeKind::Nop);
+      const auto collect = a.op(OpcodeKind::Collect);
+      const auto count   = a.blank();
+      a.in(collect, end);
+      a.in(collect, a.num(1));
+      a.in(collect, a.num(limit));
+      a.out(collect, count);
+      a.place(collect);
+      const auto second = a.op(OpcodeKind::Keep);
+      a.in(second, a.num(8));
+      a.in(second, a.num(9));
+      const auto choice = a.op(OpcodeKind::Choice);
+      a.in(choice, second);
+      a.place(choice);
+      const auto first = a.op(OpcodeKind::Keep);
+      a.in(first, a.num(7));
+      a.place(first);
+      a.place(a.op(OpcodeKind::Fail));
+      a.link(*a.tail, second);
+      a.tail = second;
+      a.place(a.op(OpcodeKind::Fail));
+      a.place(end);
+      a.halt({count});
+    };
+  };
+  add({OpcodeKind::Collect, collect(0)});
+  add({OpcodeKind::Keep, collect(1)});
+
+  // A linked value: the linker answers the cell operand 1 names, and the op
+  // answers a reference to it.
+  add({OpcodeKind::LinkedValue,
+       [](Asm &a) {
+         const auto value  = a.text("value");
+         const auto site   = a.env.core.makeReference(value);
+         const auto linked = a.op(OpcodeKind::LinkedValue);
+         const auto answer = a.blank();
+         a.in(linked, a.num(0));
+         a.in(linked, site.value());
+         a.in(linked, a.text(""));
+         a.out(linked, answer);
+         a.place(linked);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setValueLinker([](std::int64_t, const CellRef target,
+                              std::string_view) { return target; });
+       }});
+
+  // A host request: the service answers with the cell it was passed.
+  add({OpcodeKind::HostRequest,
+       [](Asm &a) {
+         const auto request = a.op(OpcodeKind::HostRequest);
+         const auto answer  = a.blank();
+         a.in(request, a.text("echo"));
+         a.in(request, a.text("value"));
+         a.out(request, answer);
+         a.place(request);
+         a.halt({answer});
+       },
+       std::nullopt, Norm::Opaque,
+       [](VortexVM &vm) {
+         vm.setHostService("echo", [](const HostRequest &request) {
+           return HostAnswer{std::optional{request.arguments.front()}};
+         });
+       }});
+  // ext.lazy: a closure of no argument that adds 3 and 4, delayed, then
+  // demanded by each of the ways to demand it.
+  const auto lazily = [](const OpcodeKind demand) {
+    return [demand](Asm &a) {
+      const auto sum = a.blank();
+      const auto add = a.op(OpcodeKind::Add);
+      const auto ret = a.op(OpcodeKind::ReturnFrame);
+      a.in(add, a.num(3));
+      a.in(add, a.num(4));
+      a.out(add, sum);
+      a.link(add, ret);
+      const auto frame = a.env.vm.makeFrameDescriptor(FrameDescriptorSpec{
+          .entry = add, .locals = {sum}, .resultPorts = {sum}});
+      a.in(ret, frame.value());
+      const auto descriptor = a.env.vm.makeClosureDescriptor(
+          ClosureDescriptorSpec{.frameDescriptor    = frame.value(),
+                                .captureStreamCount = 0,
+                                .maxFormalCount     = 0});
+      const auto handle = a.blank();
+      const auto create = a.op(OpcodeKind::CreateClosure);
+      a.in(create, descriptor.value());
+      a.out(create, handle);
+      a.place(create);
+      const auto lazy  = a.blank();
+      const auto delay = a.op(OpcodeKind::Delay);
+      a.in(delay, handle);
+      a.out(delay, lazy);
+      a.place(delay);
+      const auto answer = a.blank();
+      const auto force  = a.op(demand);
+      a.in(force, lazy);
+      a.in(force, demand == OpcodeKind::UnifyLazy ? a.num(7) : a.num(0));
+      a.out(force, answer);
+      a.place(force);
+      a.halt({answer});
+    };
+  };
+  add({OpcodeKind::Delay, lazily(OpcodeKind::Force), std::nullopt,
+       Norm::Opaque});
+  add({OpcodeKind::Force, lazily(OpcodeKind::Force), std::nullopt,
+       Norm::Opaque});
+  add({OpcodeKind::ForceDeep, lazily(OpcodeKind::ForceDeep), std::nullopt,
+       Norm::Opaque});
+  add({OpcodeKind::UnifyLazy, lazily(OpcodeKind::UnifyLazy)});
+
   // Guards: a validator frame that copies its argument, pushed, checked and
   // popped.
   const auto guarded = [](Asm &a, const bool scoped) {
@@ -1438,6 +1629,70 @@ std::vector<Recipe> recipes() {
   refused(OpcodeKind::PinHistorical, 2, 1, "does not name a valid attached");
   refused(OpcodeKind::GroupBegin, 1, 1, "is not a Groups port");
   refused(OpcodeKind::GroupNext, 1, 2, "is not a group iterator");
+  // Scoped evaluation runs only under the owner cursor's dispatch, with a
+  // descriptor and a frame register: operands that are none of these are
+  // refused before anything runs.
+  refused(OpcodeKind::ScopedEvaluate, 5, 1, "ScopedEvaluate");
+
+  // Strings: positions count from 1, inclusive at both ends.
+  add({OpcodeKind::StrLen,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::StrLen, {a.text("abc")})}); }});
+  add({OpcodeKind::ByteAt, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::ByteAt, {a.text("abc"), a.num(2)})});
+       }});
+  add({OpcodeKind::StrSlice, [](Asm &a) {
+         a.halt({a.step(OpcodeKind::StrSlice,
+                        {a.text("hello"), a.num(2), a.num(4)})});
+       }});
+  add({OpcodeKind::IntToStr,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::IntToStr, {a.num(42)})}); }});
+  add({OpcodeKind::StrToInt,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::StrToInt, {a.text("42")})}); }});
+  add({OpcodeKind::Exp,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::Exp, {a.real(0.0)})}); }});
+  add({OpcodeKind::Ln,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::Ln, {a.real(1.0)})}); }});
+  add({OpcodeKind::Sqrt,
+       [](Asm &a) { a.halt({a.step(OpcodeKind::Sqrt, {a.real(4.0)})}); }});
+  // Point rebinds its output to the cell a reference names: the answer is a
+  // relocating handle, so the cell it names is what is compared.
+  add({OpcodeKind::Point,
+       [](Asm &a) {
+         a.halt({a.step(OpcodeKind::Point, {a.ref(a.text("a cell"))})});
+       },
+       std::nullopt, Norm::CellNumber});
+
+  // Scanning: a subject pushed on the scan rank, one scanner over it (its
+  // second operand is where a failure goes), the subject popped again.
+  const auto scanning = [](const OpcodeKind kind,
+                           std::function<CellRef(Asm &)> argument) {
+    return [=](Asm &a) {
+      const auto subject = a.step(OpcodeKind::ScanPush, {a.text("hello")});
+      std::vector<CellRef> operands;
+      if (argument) operands.push_back(argument(a));
+      operands.push_back(a.op(OpcodeKind::Fail));
+      const auto result = a.step(kind, operands);
+      a.step(OpcodeKind::ScanPop, {subject}, false);
+      a.halt({result});
+    };
+  };
+  const auto number = [](const std::int64_t value) {
+    return [=](Asm &a) { return a.num(value); };
+  };
+  const auto word = [](const char *value) {
+    return [=](Asm &a) { return a.text(value); };
+  };
+  add({OpcodeKind::ScanPush, scanning(OpcodeKind::ScanSubject, {})});
+  add({OpcodeKind::ScanPop, scanning(OpcodeKind::ScanPos, {})});
+  add({OpcodeKind::ScanTab, scanning(OpcodeKind::ScanTab, number(3))});
+  add({OpcodeKind::ScanMove, scanning(OpcodeKind::ScanMove, number(2))});
+  add({OpcodeKind::ScanMatch, scanning(OpcodeKind::ScanMatch, word("he"))});
+  add({OpcodeKind::ScanMany, scanning(OpcodeKind::ScanMany, word("eh"))});
+  add({OpcodeKind::ScanUpto, scanning(OpcodeKind::ScanUpto, word("l"))});
+  add({OpcodeKind::ScanAny, scanning(OpcodeKind::ScanAny, word("h"))});
+  add({OpcodeKind::ScanFind, scanning(OpcodeKind::ScanFind, word("lo"))});
+  add({OpcodeKind::ScanPos, scanning(OpcodeKind::ScanPos, number(1))});
+  add({OpcodeKind::ScanSubject, scanning(OpcodeKind::ScanSubject, {})});
   add({OpcodeKind::ProbeNamedLink, [](Asm &a) {
          a.halt({a.step(OpcodeKind::ProbeNamedLink,
                         {a.text("owner"), a.text("field"), a.num(1)})});

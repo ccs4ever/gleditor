@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "common/xanadu/foreign_op_handle.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
 #include "common/xanadu/vortex/module_capability.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
@@ -50,7 +51,7 @@ namespace {
 // this (§7.10).
 struct NamedModuleDimensions {
   std::array<std::optional<DimRef>, kModuleDimensionNames.size()> dims{};
-  DimRef tail{noCell};
+  DimRef tail;
 };
 
 NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
@@ -71,7 +72,14 @@ NamedModuleDimensions namedModuleDimensions(const VortexCore &core) {
 } // namespace
 
 Result<ModuleDimensions> ensureModuleDimensions(VortexCore &core) {
-  auto named          = namedModuleDimensions(core);
+  auto named = namedModuleDimensions(core);
+  // A base may already name them off this arena's own rank; finding one there
+  // mints nothing, so it needs no free mark.
+  if (const auto *base = core.arena().base()) {
+    for (std::size_t i = 0; i < kModuleDimensionNames.size(); ++i)
+      if (!named.dims[i])
+        named.dims[i] = base->dimensionNamed(kModuleDimensionNames[i]);
+  }
   const bool complete = std::ranges::all_of(
       named.dims, [](const auto &dim) { return dim.has_value(); });
   if (!complete && core.arena().outstandingMarks() != 0)
@@ -128,6 +136,24 @@ std::optional<CellRef> exportEntry(const VortexCore &core,
   if (arena.valueKindOf(*entry) == xanadu::ValueKind::OpHandle)
     return arena.handleTarget(*entry);
   return entry;
+}
+
+std::optional<CellRef> payloadRoot(const VortexCore &core,
+                                   const ModuleDimensions &dims,
+                                   const CellRef owner,
+                                   const std::string_view namespaceId) {
+  const auto &arena = core.arena();
+  for (const CellRef block :
+       recordChain(arena, owner, dims[ModuleDim::Payload], core.dims().step)) {
+    if (arena.textOf(block) != namespaceId) continue;
+    const auto root =
+        arena.linked(block, dims[ModuleDim::PayloadRoot], DimVector::POS);
+    if (!root) return std::nullopt;
+    if (arena.valueKindOf(*root) == xanadu::ValueKind::OpHandle)
+      return arena.handleTarget(*root);
+    return root;
+  }
+  return std::nullopt;
 }
 
 std::vector<CellRef> recordChain(const ArenaManifold &arena,
@@ -253,6 +279,20 @@ Result<RoutineDescriptor> deriveFragment(const VortexCore &core,
   return routine;
 }
 
+std::vector<bool> cellParameters(const VortexCore &core, const CellRef head) {
+  const auto &arena     = core.arena();
+  const auto &dims      = core.dims();
+  const auto descriptor = arena.linked(head, dims.values, DimVector::POS);
+  std::vector<bool> out;
+  if (!descriptor) return out;
+  for (const CellRef record :
+       recordChain(arena, *descriptor, dims.grab, dims.step)) {
+    const auto type = arena.linked(record, dims.values, DimVector::POS);
+    out.push_back(type && arena.textOf(*type) == cellParameterType);
+  }
+  return out;
+}
+
 std::optional<CellRef> signatureDescriptor(const VortexCore &core,
                                            const ModuleDimensions &dims,
                                            const CellRef symbol) {
@@ -328,6 +368,8 @@ public:
         ImportBinding row{.remote = std::move(*key), .localAlias = {}};
         if (const auto alias = field(binding, ModuleDim::Alias))
           row.localAlias = arena_.textOf(*alias);
+        if (const auto signature = field(binding, ModuleDim::Signature))
+          row.signature = arena_.textOf(*signature);
         dependency.bindings.push_back(std::move(row));
       }
       info.dependencies.push_back(std::move(dependency));
@@ -716,8 +758,18 @@ Result<void> ModuleBuilder::addOp(const CellRef instruction) {
     return std::unexpected(
         descriptorFault("instruction " + std::to_string(instruction) +
                         " is not a cell of the source arena"));
-  if (std::ranges::find(ops_, instruction) == ops_.end())
-    ops_.push_back(instruction);
+  if (std::ranges::find(ops_, instruction) != ops_.end()) return {};
+  ops_.push_back(instruction);
+  // A module that holds a row of one of these needs the extension, whichever
+  // front end wrote it.
+  const auto number = source_->arena().asInt64(instruction);
+  const auto kind   = number ? opcodeKindAt(*number) : std::nullopt;
+  if (!kind) return {};
+  const auto needed = opcodeInfo(*kind).extension;
+  if ((needed == kLazyExtension || needed == kLinkedCallsExtension) &&
+      std::ranges::find(extensions_, needed, &ExtensionRequirement::id) ==
+          extensions_.end())
+    return addExtension(std::string{needed}, true);
   return {};
 }
 
@@ -786,6 +838,34 @@ Result<void> ModuleBuilder::addExtension(std::string id, const bool required) {
     return std::unexpected(
         descriptorFault("extension " + id + " is empty or already named"));
   extensions_.push_back({.id = std::move(id), .required = required});
+  return {};
+}
+
+Result<void> ModuleBuilder::addLinkSite(const CellRef holder,
+                                        const ModuleId &id,
+                                        const ExportKey &key) {
+  if (!source_->arena().contains(holder))
+    return std::unexpected(descriptorFault(
+        "link site " + std::to_string(holder) + " is not in the source arena"));
+  const auto dependency =
+      std::ranges::find(dependencies_, id, &DependencyInfo::id);
+  if (dependency == dependencies_.end() ||
+      std::ranges::find(dependency->bindings, key, &ImportBinding::remote) ==
+          dependency->bindings.end())
+    return std::unexpected(
+        descriptorFault("module " + path_ + " links " + keyName(key) + " of " +
+                        id.hex() + " without a dependency binding for it"));
+  if (std::ranges::any_of(linkSites_, [&](const LinkSiteRecord &known) {
+        return known.holder == holder;
+      }))
+    return std::unexpected(descriptorFault("cell " + std::to_string(holder) +
+                                           " is already a link site"));
+  if (std::ranges::none_of(extensions_, [](const ExtensionRequirement &known) {
+        return known.id == kLinkedCallsExtension;
+      }))
+    extensions_.push_back(
+        {.id = std::string(kLinkedCallsExtension), .required = true});
+  linkSites_.push_back({.holder = holder, .id = id, .key = key});
   return {};
 }
 
@@ -1098,7 +1178,14 @@ Result<BuiltModule> ModuleBuilder::build() {
       const CellRef row = write.keyRecord(binding.remote);
       if (binding.localAlias)
         write.link(row, ModuleDim::Alias, write.text(*binding.localAlias));
+      if (binding.signature)
+        write.link(row, ModuleDim::Signature, write.text(*binding.signature));
       bindings.push_back(row);
+      // A link site names its binding row before the id is computed, so
+      // the call site's target is part of the module's identity.
+      for (const auto &site : linkSites_)
+        if (site.id == dependency.id && site.key == binding.remote)
+          source_->setReference(site.holder, row);
     }
     write.chain(record, ModuleDim::Binding, bindings);
     records.push_back(record);
@@ -1184,10 +1271,21 @@ Result<BuiltModule> ModuleBuilder::build() {
   }
 
   const auto dimensions = dimensionRank(*source_);
-  auto closure          = walkModuleClosure(
-      arena, nullptr,
-      {.module = module, .home = source_->home(), .dimensions = dimensions});
+  auto closure =
+      walkModuleClosure(arena, nullptr,
+                        {.module     = module,
+                         .home       = source_->home(),
+                         .dimensions = dimensions,
+                         .maxCells   = RuntimeLimits{}.closureCellsFor(path_)});
   if (!closure) return std::unexpected(closure.error());
+  // A closure value among the cells is the module's from here on, and the
+  // digest reads its witness.
+  if (settleModuleWitnesses(*source_, closure->copySet)) {
+    closure = walkModuleClosure(
+        arena, nullptr,
+        {.module = module, .home = source_->home(), .dimensions = dimensions});
+    if (!closure) return std::unexpected(closure.error());
+  }
   // The id row is written after the digest it records, and the digest does
   // not read it, so nothing is circular.
   write.link(module, ModuleDim::Id, write.text(closure->id.hex()));
@@ -1227,7 +1325,7 @@ std::optional<CellRef> ModuleInstaller::installed() const {
 
 Result<void> ModuleInstaller::adopt(const CellRef existing) {
   const auto &core = stdlib_->core();
-  for (const auto &[name, entry] : exports_) {
+  for (const auto &[name, entry, frame, signature] : exports_) {
     const auto symbol = resolveExport(core, dims_, existing, ExportKey{name});
     if (!symbol) return std::unexpected(symbol.error());
     const auto target = exportEntry(core, *symbol);
@@ -1255,6 +1353,26 @@ Result<void> ModuleInstaller::addExport(std::string name, const CellRef entry) {
         fault(FaultKind::DuplicateExport,
               "module " + path_ + " already exports " + name));
   exports_.push_back({.name = std::move(name), .entry = entry});
+  return {};
+}
+
+Result<void> ModuleInstaller::addFrameExport(std::string name,
+                                             const CellRef descriptor,
+                                             const std::string_view signature) {
+  if (const auto routine = deriveFrameRoutine(stdlib_->vm(), descriptor);
+      !routine)
+    return std::unexpected(routine.error());
+  std::optional<Signature> typed;
+  if (!signature.empty()) {
+    auto read = parseSignature(signature);
+    if (!read)
+      return std::unexpected(
+          fault(FaultKind::Unsupported, name + ": " + read.error()));
+    typed = *std::move(read);
+  }
+  if (auto added = addExport(std::move(name), descriptor); !added) return added;
+  exports_.back().frame     = true;
+  exports_.back().signature = std::move(typed);
   return {};
 }
 
@@ -1316,19 +1434,21 @@ Result<CellRef> ModuleInstaller::install() {
     const auto params = stdlib_->wingParameters(record.entry);
     if (stdlib_->routineOf(record.entry))
       kind = SymbolKind::HostRoutine;
-    else if (params)
+    else if (params || record.frame)
       kind = SymbolKind::Routine;
     write.link(symbol, ModuleDim::Kind,
                write.integer(static_cast<std::int64_t>(kind)));
     // A routine whose entry's wings are its parameters is read from them
     // (form B); one whose parameters reach past its entry op (clamp's hi is
     // an operand of its second op) stores its signature (form D).
-    if (kind != SymbolKind::Data &&
-        (!params ||
-         wingCount(core, record.entry, DimVector::POS) !=
-             params->inputs.size() ||
-         wingCount(core, record.entry, DimVector::NEG) !=
-             params->outputs.size())) {
+    if (record.frame) {
+      write.link(symbol, ModuleDim::Signature, write.reference(record.entry));
+    } else if (kind != SymbolKind::Data &&
+               (!params ||
+                wingCount(core, record.entry, DimVector::POS) !=
+                    params->inputs.size() ||
+                wingCount(core, record.entry, DimVector::NEG) !=
+                    params->outputs.size())) {
       RoutineDescriptor routine{.convention =
                                     kind == SymbolKind::HostRoutine
                                         ? CallConvention::Host
@@ -1339,6 +1459,8 @@ Result<CellRef> ModuleInstaller::install() {
       }
       write.signature(symbol, routine, {});
     }
+    if (record.signature)
+      write.payloads(symbol, {signaturePayload(core, *record.signature)});
     zigzag::expectWritten(arena.link(previous.value_or(module),
                                      core.dims().symbols, DimVector::POS,
                                      symbol));
@@ -1439,8 +1561,8 @@ Result<void> materializeInstallerTables(VortexStdLib &stdlib,
     for (const auto &link : arena.dimensionsOf(cell)) {
       if (link.dim == core.dims().stdlib || link.dim == core.dims().dims)
         continue;
-      if (link.pos != noCell) stack.push_back(link.pos);
-      if (link.neg != noCell) stack.push_back(link.neg);
+      if (const auto pos = present(link.pos)) stack.push_back(*pos);
+      if (const auto neg = present(link.neg)) stack.push_back(*neg);
     }
     if (const auto target = arena.handleTarget(cell)) stack.push_back(*target);
   }

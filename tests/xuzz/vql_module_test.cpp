@@ -417,12 +417,12 @@ TEST(VQLModuleTest, AnUnknownDefRefusesByName) {
       << compiled.errorMessage;
 }
 
-TEST(VQLModuleTest, ADefThatStepsADynamicViewRefuses) {
+TEST(VQLModuleTest, ADefThatMayMeetAViewIsExported) {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core(arena);
   zigzag::vortex::VortexVM vm(core);
   // A view compiled first names the view dimensions, so the def's dimension
-  // step may meet a view handle and is compiled through the view routines.
+  // step may meet a view and is compiled through the view routines.
   {
     VQLCompiler views(core, vm);
     const auto made = views.compile("##{ d.1 <=> d.priority }", {});
@@ -431,11 +431,7 @@ TEST(VQLModuleTest, ADefThatStepsADynamicViewRefuses) {
   VQLCompiler compiler(core, vm);
   const auto compiled = compiler.compile(
       "def pure step($n: Cell): Cell := $n/+d.1; ##", exporting({"step"}));
-  ASSERT_FALSE(compiled.success);
-  EXPECT_NE(compiled.errorMessage.find(
-                "def step is not exportable: it steps a dynamic view"),
-            std::string::npos)
-      << compiled.errorMessage;
+  EXPECT_TRUE(compiled.success) << compiled.errorMessage;
 }
 
 TEST(VQLModuleTest, ARefusedExportLeavesNoCell) {

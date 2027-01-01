@@ -8,22 +8,22 @@
  * what needs neither code nor an environment: signed dimension steps and
  * literal clamps. It is minted as a path cell P that carries
  *
- *  - a self-link on d.vql.path, the marker that tells a path from a shape or a
- *    view handle by an edge and not by sniffing a type;
- *  - the release epoch it was minted in on d.vql.epoch, the witness every
+ *  - a self-link on d.vortex.path, the marker that tells a path from a shape or
+ *    a view handle by an edge and not by sniffing a type;
+ *  - the release epoch it was minted in on d.vortex.epoch, the witness every
  *    reader checks so a number reused by a later cell is refused by name;
- *  - its steps in order on d.vql.step, the rank the head P starts. A step
+ *  - its steps in order on d.vortex.step, the rank the head P starts. A step
  *    cell's text is the dimension it names (as a rule cell's is), its sign is a
- *    cell on d.vql.dir and its bidirectionality a cell on d.vql.bidir, the
- *    dimensions a shape rule uses. A literal clamp is a cell on d.vql.clamp
- *    holding the start index, which carries a second d.vql.clamp edge to the
- *    end index when there is one: an absent end is an absent edge, never a
- *    value, so `[1]` and `[1, 1]` differ only by that edge as they do in the
- *    grammar.
+ *    cell on d.vortex.dir and its bidirectionality a cell on d.vortex.bidir,
+ *    the dimensions a shape rule uses. A literal clamp is a cell on
+ *    d.vortex.clamp holding the start index, which carries a second
+ *    d.vortex.clamp edge to the end index when there is one: an absent end is
+ *    an absent edge, never a value, so `[1]` and `[1, 1]` differ only by that
+ *    edge as they do in the grammar.
  *
  * A step has no negation (a path is read, not tested for absence), so
- * d.vql.neg is not minted and the dimension needs no d.vql.to edge: the text
- * of the step cell is read by the same code as a rule's.
+ * d.vortex.neg is not minted and the dimension needs no d.vortex.to edge: the
+ * text of the step cell is read by the same code as a rule's.
  *
  * Nothing here appends an operation (R8): the cells are the session's arena
  * and a path is immutable once minted, which is what lets a reader share it.
@@ -51,11 +51,11 @@
 namespace zigzag::vortex {
 
 /// The path handle's marker: a cell carrying a self-link here is a path.
-inline constexpr std::string_view pathMarkerDimension = "d.vql.path";
+inline constexpr std::string_view pathMarkerDimension = "d.vortex.path";
 /// The rank a path's steps are on, headed by the path cell.
-inline constexpr std::string_view pathStepDimension = "d.vql.step";
+inline constexpr std::string_view pathStepDimension = "d.vortex.step";
 /// A step's literal clamp: step -> start index -> optional end index.
-inline constexpr std::string_view pathClampDimension = "d.vql.clamp";
+inline constexpr std::string_view pathClampDimension = "d.vortex.clamp";
 
 struct PathDimensions {
   zigzag::DimRef marker{};
@@ -82,7 +82,7 @@ struct PathStepSpec {
   zigzag::DimVector direction{zigzag::DimVector::POS};
   bool bidirectional{false};
   std::optional<RangeClamp> clamp;
-  /// The dimension cell the step's d.vql.dim edge names. Set by readPath and
+  /// The dimension cell the step's d.vortex.dim edge names. Set by readPath and
   /// absent in a spec nothing has read from cells; it is not part of the
   /// step's identity, so it is left out of operator==.
   std::optional<zigzag::DimRef> cell;
@@ -101,7 +101,7 @@ enum class PathRefusalKind : std::uint8_t {
   FreeVariable,      ///< a `$name`: a closure, which is V6's
   BeyondFunctorTier, ///< anything but signed dimension steps and clamps
   NoSteps,           ///< nothing to walk
-  TooManySteps,      ///< over the vql.path.max_steps ceiling
+  TooManySteps,      ///< over the vortex.path.max_steps ceiling
   NotAPath,          ///< the cell carries no marker, or its cells are damaged
   Stale,             ///< the witness is missing or names another epoch
   SeveralResults,    ///< a match needs exactly one cell (Q10)
@@ -119,11 +119,11 @@ struct PathRefusal {
 
 /// Mints @p steps as a path cell, or refuses before minting anything: a `$name`
 /// in a dimension, no steps, or more than @p maxSteps. The ceiling is the
-/// caller's (ShapeLimits::maxPathSteps, the vql.path.max_steps setting), so a
-/// host that lowers it is obeyed by the mint and by every later read. Each
+/// caller's (ShapeLimits::maxPathSteps, the vortex.path.max_steps setting), so
+/// a host that lowers it is obeyed by the mint and by every later read. Each
 /// step's dimension is named in the core now (minted if it is not) and its
-/// cell written on the step's d.vql.dim edge, so a walk never searches for it
-/// by text; that is why the mint takes the core.
+/// cell written on the step's d.vortex.dim edge, so a walk never searches for
+/// it by text; that is why the mint takes the core.
 [[nodiscard]] std::expected<zigzag::CellRef, PathRefusal>
 mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
          std::span<const PathStepSpec> steps, std::size_t maxSteps);
@@ -183,8 +183,8 @@ struct PathWalk {
 /// and a bidirectional step the positive walk then the negative one. A
 /// step's clamp then windows that step's whole output, 1-based with negative
 /// indices from the end and out-of-range indices clamped into it. A step
-/// reads its dimension from its d.vql.dim edge; a path without one is refused
-/// by readPath, never walked by searching for the dimension by text.
+/// reads its dimension from its d.vortex.dim edge; a path without one is
+/// refused by readPath, never walked by searching for the dimension by text.
 ///
 /// Zero, one or many cells are all answers: the caller decides what the count
 /// means (exactly one for an assignment, pathTargetMatches for a test).

@@ -782,7 +782,8 @@ TEST(ManifoldTest, aCellsMicroHistoryIsAChainOfOperations) {
 TEST(ManifoldTest, setValueRestatesContentAndBits) {
   Slice slice;
   const auto cell = slice.cell("42");
-  const auto span = slice.store.userPermascrollPtr()->append("43");
+  const auto span =
+      xanadu::requireSpoolWrite(slice.store.userPermascrollPtr()->append("43"));
   slice.at = slice.store.setValue(slice.at, cell, span, ValueKind::Double,
                                   0x4045800000000000ULL);
 
@@ -1456,6 +1457,7 @@ TEST(ManifoldTest, StoreSplicesPreflightCapacityAndAllowExactLimitCoalescing) {
   auto manifold       = slice.store.rebuildManifold(slice.at);
   const auto original = manifold.contentOf(cell).front();
   const auto quoted   = slice.store.userPermascroll().append("z");
+  ASSERT_TRUE(quoted);
   std::vector<PrimediaSpan> saturated(zigzag::maxCellContentSpanCount,
                                       original);
   ASSERT_TRUE(
@@ -1466,7 +1468,7 @@ TEST(ManifoldTest, StoreSplicesPreflightCapacityAndAllowExactLimitCoalescing) {
   const auto opsBefore   = slice.store.opCount();
   const auto bytesBefore = slice.store.userPermascroll().size();
 
-  EXPECT_THROW(slice.store.spliceCellSpan(slice.at, cell, 1, 0, quoted),
+  EXPECT_THROW(slice.store.spliceCellSpan(slice.at, cell, 1, 0, *quoted),
                std::length_error);
   EXPECT_EQ(slice.store.opCount(), opsBefore);
   EXPECT_EQ(slice.store.userPermascroll().size(), bytesBefore);
@@ -2198,7 +2200,9 @@ public:
                              "never >/dev/null 2>&1"));
   }
   ~Keyring() {
-    std::system("gpgconf --kill gpg-agent >/dev/null 2>&1");
+    // Best effort: a missing agent is fine, so the status is not checked.
+    if (std::system("gpgconf --kill gpg-agent >/dev/null 2>&1") != 0) {
+    }
     std::error_code ignored;
     std::filesystem::remove_all(path, ignored);
     unsetenv("GNUPGHOME");
@@ -2421,8 +2425,10 @@ TEST(ManifoldTest, aLinkIsACellWithAnAddress) {
   Store store(perma);
   auto at = store.sliceGenesis(MicroversionId{});
 
-  const auto spanA = perma->append("Theodor Holm Nelson");
-  const auto spanB = perma->append("Literary Machines");
+  const auto spanA =
+      xanadu::requireSpoolWrite(perma->append("Theodor Holm Nelson"));
+  const auto spanB =
+      xanadu::requireSpoolWrite(perma->append("Literary Machines"));
 
   Link link;
   link.type  = LinkType::Comment;
@@ -2487,14 +2493,18 @@ TEST(ManifoldTest, aMultiSpanLinkSurvivesPublicationAndTransclusion) {
     Store store(perma);
     auto at = store.sliceGenesis(MicroversionId{});
 
-    const auto spanA1 = perma->append("Multi-span left end piece 1. ");
-    perma->append(
-        "Filler separating left pieces so R9 does not coalesce them.");
-    const auto spanA2 = perma->append("Multi-span left end piece 2.");
-    const auto spanB1 = perma->append("Multi-span right end piece 1. ");
-    perma->append(
-        "Filler separating right pieces so R9 does not coalesce them.");
-    const auto spanB2 = perma->append("Multi-span right end piece 2.");
+    const auto spanA1 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span left end piece 1. "));
+    xanadu::requireSpoolWrite(perma->append(
+        "Filler separating left pieces so R9 does not coalesce them."));
+    const auto spanA2 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span left end piece 2."));
+    const auto spanB1 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span right end piece 1. "));
+    xanadu::requireSpoolWrite(perma->append(
+        "Filler separating right pieces so R9 does not coalesce them."));
+    const auto spanB2 = xanadu::requireSpoolWrite(
+        perma->append("Multi-span right end piece 2."));
 
     originalLink.type    = LinkType::Quotation;
     originalLink.tier    = ProminenceTier::Curated;
@@ -2534,9 +2544,11 @@ TEST(ManifoldTest, anotherAuthorsLinkSetFoldsOverMine) {
   const auto perma = std::make_shared<xanadu::UserPermascroll>();
 
   Store storeMine(perma);
-  auto atMine          = storeMine.sliceGenesis(MicroversionId{});
-  const auto spanMineA = perma->append("My text on side A");
-  const auto spanMineB = perma->append("My text on side B");
+  auto atMine = storeMine.sliceGenesis(MicroversionId{});
+  const auto spanMineA =
+      xanadu::requireSpoolWrite(perma->append("My text on side A"));
+  const auto spanMineB =
+      xanadu::requireSpoolWrite(perma->append("My text on side B"));
 
   Link linkMine;
   linkMine.type  = LinkType::Comment;
@@ -2549,9 +2561,11 @@ TEST(ManifoldTest, anotherAuthorsLinkSetFoldsOverMine) {
   // Author Theirs receives Author Mine's document, and authors links over it
   Store storeTheirs(perma);
   storeTheirs.adoptOpRecords(storeMine.opRecords());
-  auto atTheirs          = atMine;
-  const auto spanTheirsA = perma->append("Their commentary on side A");
-  const auto spanTheirsB = perma->append("Their response on side B");
+  auto atTheirs = atMine;
+  const auto spanTheirsA =
+      xanadu::requireSpoolWrite(perma->append("Their commentary on side A"));
+  const auto spanTheirsB =
+      xanadu::requireSpoolWrite(perma->append("Their response on side B"));
 
   Link linkTheirs;
   linkTheirs.type  = LinkType::Disagreement;

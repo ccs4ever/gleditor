@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <gmock/gmock.h>
+
 #include <gtest/gtest.h>
 
 #include "../support/scratch_dir.hpp"
 #include "common/ui/vortex_host.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/system_docs.hpp"
+#include "common/xanadu/vortex/result_text.hpp"
 #include "common/xanadu/vortex/vortex_worker_pool.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/manifold.hpp"
@@ -43,47 +45,74 @@ TEST(VortexHostTest, InitializationAndStdLibRegistration) {
   EXPECT_THAT(gcSymbols, testing::Contains("sweep"));
 }
 
-TEST(VortexHostTest, ZigzagStdLibOperations) {
+// A Prolog goal compiles and runs on the host's own VM. A VM the compiler made
+// for itself took the core's one write guard and cleared it when it went, so
+// after one goal a stray write could change a compiled opcode.
+TEST(VortexHostTest, ALogicGoalLeavesTheHostsOpcodesProtected) {
+  using zigzag::vortex::CellValue;
   VortexHost host;
-  auto &core   = host.core();
-  auto &stdlib = host.stdlib();
-  auto &arena  = host.arena();
+  const CellRef op  = host.vm().mintOpcode(zigzag::vortex::OpcodeKind::Nop);
+  const auto refuse = [&] {
+    auto fault = zigzag::vortex::WriteFault::None;
+    EXPECT_FALSE(host.core().writeValue(op, 0, std::nullopt,
+                                        CellValue{std::int64_t{9}}, &fault));
+    EXPECT_EQ(fault, zigzag::vortex::WriteFault::OpcodeKind);
+  };
+  refuse();
+  const auto solved = host.solveLogic("member(X, [a, b]).", 5);
+  ASSERT_TRUE(solved.has_value());
+  EXPECT_EQ(solved->size(), 2U);
+  refuse();
+  const auto batch = host.solveLogicBatchParallel({"member(X, [a])."}, 5);
+  ASSERT_EQ(batch.size(), 1U);
+  EXPECT_TRUE(batch[0].has_value());
+  refuse();
+}
 
-  DimRef dimX = arena.makeCell("d.1");
-  CellRef c1  = arena.makeCell("Node 1");
+// The keymap's cell actions are the host's module; std:zigzag holds only the
+// cell routines.
+TEST(VortexHostTest, TheCellActionsAreTheHostsModule) {
+  VortexHost host;
+  const auto actions = host.symbolsInModule("std:zigzag-actions");
+  EXPECT_EQ(actions.size(), 13U);
+  EXPECT_THAT(actions, testing::Contains("save_store"));
+  EXPECT_THAT(host.symbolsInModule("std:zigzag"),
+              testing::UnorderedElementsAre(
+                  "step", "insert", "unlink", "link", "delete",
+                  "clone_to_chain", "duplicate", "make_cell", "text_of",
+                  "set_text", "set_value", "resolve_dim", "promote"));
+}
 
-  // Test zzInsert posward
-  CellRef c2 = stdlib.zzInsert(c1, dimX, DimVector::POS, "Node 2").value();
-  EXPECT_NE(c2, c1);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), c2);
-  EXPECT_EQ(stdlib.zzStep(c2, dimX, DimVector::NEG), c1);
-
-  // Test zzInsert negward
-  CellRef c0 = stdlib.zzInsert(c1, dimX, DimVector::NEG, "Node 0").value();
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::NEG), c0);
-  EXPECT_EQ(stdlib.zzStep(c0, dimX, DimVector::POS), c1);
-
-  // Test zzUnlink
-  CellRef unlinked = stdlib.zzUnlink(c1, dimX, DimVector::POS).value();
-  EXPECT_EQ(unlinked, c2);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), std::nullopt);
-
-  // Test zzLink
-  CellRef linked = stdlib.zzLink(c1, c2, dimX, DimVector::POS).value();
-  EXPECT_EQ(linked, c2);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), c2);
-
-  // Test zzDelete
-  CellRef del = stdlib.zzDelete(c2).value();
-  EXPECT_EQ(del, c2);
-  EXPECT_EQ(stdlib.zzStep(c1, dimX, DimVector::POS), std::nullopt);
-
-  // Test zzCloneToChain
-  CellRef c3     = arena.makeCell("Original");
-  CellRef clone  = stdlib.zzCloneToChain(c3, c1).value();
-  auto cloneLink = core.readLink(c3, core.dims().clone, DimVector::POS);
-  EXPECT_TRUE(cloneLink.has_value());
-  EXPECT_EQ(*cloneLink, clone);
+TEST(VortexHostTest, CallRunsALibraryRoutineAndAnswersItsCells) {
+  VortexHost host;
+  const auto values = [&](const std::string_view action,
+                          const std::vector<zigzag::vortex::CellValue> &args) {
+    std::vector<std::string> out;
+    const auto answer = host.callRoutine(action, args);
+    if (!answer) return std::vector{answer.error()};
+    for (const zigzag::vortex::CellValue &value : *answer)
+      if (const auto *ref = std::get_if<CellReference>(&value))
+        out.push_back(
+            zigzag::vortex::resultText(host.core().render(ref->cell).value_or(
+                zigzag::vortex::CellValue{})));
+    return out;
+  };
+  EXPECT_THAT(
+      values("std:list/range", {zigzag::vortex::CellValue{std::int64_t{3}}}),
+      testing::ElementsAre("1", "2", "3"));
+  // One with an optional argument, given and left out.
+  EXPECT_THAT(
+      values("sys:array/iota", {zigzag::vortex::CellValue{std::int64_t{3}}}),
+      testing::ElementsAre("1"));
+  EXPECT_THAT(
+      values("sys:array/iota", {zigzag::vortex::CellValue{std::int64_t{-1}}}),
+      testing::ElementsAre(testing::HasSubstr("negative")));
+  // A failed call leaves nothing behind that a later one trips on.
+  EXPECT_THAT(
+      values("std:list/range", {zigzag::vortex::CellValue{std::int64_t{2}}}),
+      testing::ElementsAre("1", "2"));
+  EXPECT_THAT(values("std:math/add", {}),
+              testing::ElementsAre(testing::HasSubstr("module context")));
 }
 
 TEST(VortexHostTest, GarbageCollectorSweepAndDaemon) {
@@ -220,9 +249,9 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
 
   // A refused goal names itself; a query with no solutions is still a
   // success with an empty answer.
-  const auto refused = roomy.solveLogic("atom(a).", 1);
+  const auto refused = roomy.solveLogic("writeq(a).", 1);
   ASSERT_FALSE(refused.has_value());
-  EXPECT_NE(refused.error().message.find("atom/1"), std::string::npos)
+  EXPECT_NE(refused.error().message.find("writeq/1"), std::string::npos)
       << refused.error().message;
   const auto none = roomy.solveLogic("member(x, [a, b]).", 1);
   ASSERT_TRUE(none.has_value());
@@ -230,18 +259,19 @@ TEST(VortexHostTest, LogicBudgetFromStoreTripsASolve) {
 
   // The command bar's :logic path reports the failure instead of "0
   // solutions".
-  const auto script = roomy.executeScript(":logic atom(a).");
+  const auto script = roomy.executeScript(":logic writeq(a).");
   EXPECT_FALSE(script.success);
-  EXPECT_NE(script.message.find("atom/1"), std::string::npos) << script.message;
+  EXPECT_NE(script.message.find("writeq/1"), std::string::npos)
+      << script.message;
 
   // The batch keeps the failure of one query beside the answers of the rest.
   const auto batch =
-      roomy.solveLogicBatchParallel({"member(E, [a, b]).", "atom(a)."}, 5);
+      roomy.solveLogicBatchParallel({"member(E, [a, b]).", "writeq(a)."}, 5);
   ASSERT_EQ(batch.size(), 2U);
   ASSERT_TRUE(batch[0].has_value());
   EXPECT_EQ(batch[0]->size(), 2U);
   ASSERT_FALSE(batch[1].has_value());
-  EXPECT_NE(batch[1].error().message.find("atom/1"), std::string::npos);
+  EXPECT_NE(batch[1].error().message.find("writeq/1"), std::string::npos);
 }
 
 TEST(VortexHostTest, VQLCompilationAndAttachmentToArena) {

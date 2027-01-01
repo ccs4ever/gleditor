@@ -107,6 +107,8 @@ void chargeStepCopyWork(const PathStep &step, FunctorCopyCharge charge) {
       chargeString(morphism->dimension->dimName);
       charge(multiplyWork(morphism->dimension->creates.size(),
                           sizeof(CreateValue)));
+      for (const auto &create : morphism->dimension->creates)
+        chargeString(create.literal);
     }
     charge(multiplyWork(morphism->targets.size(), sizeof(ValueExpr)));
     for (const auto &target : morphism->targets)

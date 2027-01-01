@@ -6,10 +6,12 @@
 #include <ranges>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 
 #include <gleditor/logging.hpp>
 
+#include "common/xanadu/relocation_marks.hpp"
 #include "common/xanadu/scalar.hpp"
 #include "common/xanadu/truthiness.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -30,6 +32,8 @@ CellRef VortexCore::mintNamedDimension(std::string_view name, CellRef &rankTail,
   zigzag::expectWritten(
       arena_.link(rankTail, dimsDim, DimVector::POS, dimCell));
   rankTail = dimCell;
+  for (KnownDimension *const known : {&thunk_, &origin_})
+    if (name == known->name) remember(*known, dimCell);
   return dimCell;
 }
 
@@ -115,6 +119,9 @@ void VortexCore::initGenesis() {
                 symbols, values, pinningCursors, name, role, dimsDim, stdlib,
                 clause, stores, absent, open, varName, fragmentResult,
                 fragmentProduced, std::optional<DimRef>{runtimeObjectClaim});
+  // A base, or the arena itself, may already hold lazy values and copies.
+  for (KnownDimension *const known : {&thunk_, &origin_})
+    if (const auto found = findDimension(known->name)) remember(*known, *found);
 }
 
 CellRef VortexCore::mintDimension(std::string_view name) {
@@ -130,12 +137,85 @@ CellRef VortexCore::mintDimension(std::string_view name) {
   return mintNamedDimension(name, tail, dims().dims);
 }
 
+std::optional<DimRef> VortexCore::whereIs(KnownDimension &known) const {
+  if (!known.cell) return std::nullopt;
+  if (arena_.contains(*known.cell) &&
+      arena_.epochOfCell(*known.cell) == known.epoch)
+    return known.cell;
+  // Released, or moved by a collection: look once more, and remember either
+  // answer until the next one is minted.
+  known.cell.reset();
+  const auto found = findDimension(known.name);
+  if (found) remember(known, *found);
+  return found;
+}
+
+void VortexCore::remember(KnownDimension &known, const DimRef dim) const {
+  known.cell  = dim;
+  known.epoch = arena_.epochOfCell(dim);
+}
+
+std::optional<DimRef> VortexCore::thunkDimension() const {
+  return whereIs(thunk_);
+}
+
+DimRef VortexCore::mintThunkDimension() {
+  if (const auto known = thunkDimension()) return *known;
+  const DimRef dim = findOrMintDimension(thunkDimensionName);
+  remember(thunk_, dim);
+  return dim;
+}
+
+std::optional<DimRef> VortexCore::originDimension() const {
+  return whereIs(origin_);
+}
+
+std::optional<CellRef> VortexCore::originOf(const CellRef copy) const {
+  const auto dim = originDimension();
+  if (!dim) return std::nullopt;
+  const auto edge = arena_.linked(masterOf(copy), *dim, DimVector::POS);
+  if (!edge) return std::nullopt;
+  const auto original = referenceTarget(*edge);
+  if (!original || !arena_.contains(*original) ||
+      render(*original) != render(copy))
+    return std::nullopt;
+  return original;
+}
+
+void VortexCore::setOrigin(const CellRef copy, const CellRef original) {
+  const auto named = makeReference(originOf(original).value_or(original));
+  if (!named) return;
+  auto dim = whereIs(origin_);
+  if (!dim) {
+    dim = findOrMintDimension(originDimensionName);
+    remember(origin_, *dim);
+  }
+  zigzag::expectWritten(
+      arena_.link(masterOf(copy), *dim, DimVector::POS, *named));
+}
+
 std::optional<DimRef>
 VortexCore::findDimension(const std::string_view name) const {
-  return zigzag::firstOf(zigzag::rank(arena_, dims().dims, dims().dims) |
-                         std::views::filter([&](const DimRef dim) {
-                           return arena_.textOf(dim) == name;
-                         }));
+  if (const auto found = foundDimensions_.find(name);
+      found != foundDimensions_.end()) {
+    const auto [cell, epoch] = found->second;
+    if (arena_.contains(cell) && arena_.witnessHolds(cell, epoch) &&
+        (cell == dims().dims ||
+         arena_.linked(cell, dims().dims, DimVector::NEG)) &&
+        arena_.textOf(cell) == name)
+      return cell;
+    foundDimensions_.erase(found);
+  }
+  const auto found =
+      zigzag::firstOf(zigzag::rank(arena_, dims().dims, dims().dims) |
+                      std::views::filter([&](const DimRef dim) {
+                        return arena_.textOf(dim) == name;
+                      }));
+  if (found)
+    if (const auto epoch = arena_.epochOfCell(*found))
+      foundDimensions_.insert_or_assign(std::string{name},
+                                        FoundDimension{*found, *epoch});
+  return found;
 }
 
 DimRef VortexCore::resolveDimension(const std::string_view name) {
@@ -188,7 +268,7 @@ std::optional<CellRef> VortexCore::readLink(const CellRef cell,
 std::optional<CellRef> VortexCore::setLink(const CellRef cell, const DimRef dim,
                                            const DimVector dir,
                                            const CellRef target) {
-  if (!arena_.contains(cell) || target == noCell || !arena_.contains(target)) {
+  if (!arena_.contains(cell) || !arena_.contains(target)) {
     return std::nullopt;
   }
   zigzag::expectWritten(arena_.link(cell, dim, dir, target));
@@ -253,15 +333,13 @@ VortexCore::writeValue(CellRef cell, const std::int64_t offset,
     return std::nullopt;
   }
   const CellRef master = masterOf(cell);
-  // P15 (spec §6.5/M10): kind immutability. The VM-installed predicate
-  // tests opcodeMap_ membership of the resolved master — a clone of a
-  // registered op is unregistered but writes the registered master's
-  // bits, so the master is the cell to test. Restating a registered
-  // cell's content would desync the map's recorded kind, and the map
-  // is VM-private — no trail can undo it. A write to an unregistered
-  // cell stays free: its content is its kind, which is exactly how
-  // New+Value mints runtime ops.
-  if (writeGuard_ && writeGuard_(master)) {
+  // P15 (spec §6.5/M10): each live VM protects its own registered opcode
+  // masters; a write is refused if any map claims this cell.
+  const bool guarded =
+      std::ranges::any_of(writeGuards_, [master](const auto &entry) {
+        return entry.second(master);
+      });
+  if (guarded) {
     if (fault != nullptr) {
       *fault = WriteFault::OpcodeKind;
     }
@@ -271,6 +349,9 @@ VortexCore::writeValue(CellRef cell, const std::int64_t offset,
                        master);
     return std::nullopt;
   }
+  if (const auto origin = originDimension();
+      origin && arena_.linked(master, *origin, DimVector::POS))
+    zigzag::expectWritten(arena_.unlink(master, *origin, DimVector::POS));
   if (std::holds_alternative<Absent>(replacement)) {
     zigzag::expectWritten(arena_.setAbsent(master));
   } else if (std::holds_alternative<double>(replacement)) {
@@ -427,6 +508,34 @@ bool VortexCore::evaluateTruthiness(const CellValue &val) {
   return xanadu::evaluateStringTruthiness(std::get<std::string>(val));
 }
 
+CellRef VortexCore::sentinel(std::optional<Sentinel> &slot,
+                             const std::string_view content) {
+  // Minted on first use, which may be inside a mark: if that mark is
+  // released the number goes back to the arena and the next cell minted
+  // takes it, so a held ref would silently name that cell. The epoch
+  // witness catches it, and the sentinel is minted again.
+  if (!slot || arena_.epochOfCell(slot->cell) != slot->epoch) {
+    const CellRef cell = arena_.makeCell(content);
+    slot =
+        Sentinel{.cell = cell, .epoch = arena_.epochOfCell(cell).value_or(0)};
+  }
+  return slot->cell;
+}
+
+CellRef VortexCore::noneCell() {
+  // The payload is the ref, not the content: the `#`-host ops' empty arm
+  // carries `int64(noneCell())`, so the cell only needs a stable identity.
+  // Naming it keeps a stray render legible in a dump.
+  return sentinel(noneCell_, "none");
+}
+
+CellRef VortexCore::emptyListCell() {
+  // Same contract as noneCell(): the payload is the ref identity, and
+  // the cell must never gain links or content — rank ops treat it as
+  // the empty sequence before any shape walk.
+  return sentinel(emptyListCell_, "[]");
+}
+
 std::function<CellRef()> VortexCore::cloneGenerator(CellRef source) {
   return [this, source]() -> CellRef {
     const CellRef fresh = arena_.makeCell();
@@ -504,12 +613,37 @@ std::vector<CellRef> VortexCore::wingOf(const CellRef opcode,
          std::ranges::to<std::vector>();
 }
 
+std::expected<std::vector<CellRef>, ScopedRefusal>
+VortexCore::rawWingSlotsOf(CellRef opcode, DimVector side,
+                           std::size_t maxSlots) const {
+  std::vector<CellRef> slots;
+  std::unordered_set<CellRef> seen;
+  auto slot = arena_.linked(opcode, dims().grab, side);
+  while (slot) {
+    arena_.consumeWork();
+    if (slots.size() >= maxSlots || !seen.insert(*slot).second)
+      return std::unexpected(ScopedRefusal::InvalidOperands);
+    slots.push_back(*slot);
+    slot = arena_.linked(*slot, dims().step, DimVector::POS);
+  }
+  return slots;
+}
+
 std::vector<CellRef> VortexCore::inputsOf(CellRef opcode) const {
   return wingOf(opcode, DimVector::POS);
 }
 
 std::vector<CellRef> VortexCore::outputsOf(CellRef opcode) const {
   return wingOf(opcode, DimVector::NEG);
+}
+
+std::vector<CellRef> VortexCore::rawWingSlotsOf(CellRef opcode,
+                                                bool rightWing) const {
+  const auto side  = rightWing ? DimVector::NEG : DimVector::POS;
+  const auto first = arena_.linked(opcode, dims().grab, side);
+  if (!first) return {};
+  return zigzag::rank(arena_, *first, dims().step) |
+         std::ranges::to<std::vector>();
 }
 
 void VortexCore::bindInput(CellRef opcode, CellRef operand) {
@@ -565,7 +699,7 @@ std::optional<CellRef> VortexCore::referenceTarget(const CellRef holder) const {
 }
 
 bool VortexCore::hasPipeline(CellRef paramCell) const {
-  if (paramCell == home_ || paramCell == noCell) {
+  if (paramCell == home_) {
     return false;
   }
   // A cell inside an instruction stream has a predecessor along -d.spin;
@@ -577,7 +711,7 @@ bool VortexCore::hasPipeline(CellRef paramCell) const {
 }
 
 std::optional<CellRef> VortexCore::getPipelineHead(CellRef paramCell) const {
-  if (paramCell == home_ || paramCell == noCell) {
+  if (paramCell == home_) {
     return std::nullopt;
   }
   if (arena_.linked(paramCell, dims().spin, DimVector::NEG)) {

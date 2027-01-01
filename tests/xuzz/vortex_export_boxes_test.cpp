@@ -133,7 +133,8 @@ TEST_F(VortexExportBoxesTest, ShapeAndPathBoxesNameTheirCellsAfterReload) {
       }
     }
   }
-  EXPECT_GE(dimBoxes, 3u) << "rules and path steps each carry a d.vql.dim box";
+  EXPECT_GE(dimBoxes, 3u)
+      << "rules and path steps each carry a d.vortex.dim box";
   EXPECT_EQ(nestedBoxes, 1u);
 }
 

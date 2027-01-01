@@ -7,6 +7,8 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include <string>
 #include <string_view>
 
@@ -14,7 +16,9 @@
 #include "common/xanadu/vlace/compiler.hpp"
 #include "common/xanadu/vlace/parser.hpp"
 #include "common/xanadu/vlace/prelude.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vql/compiler.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace xanadu::vlace {
@@ -106,21 +110,74 @@ TEST(VlaceModuleTest, AUserModuleExportsFunctionsAndConstructors) {
             "12");
 }
 
-TEST(VlaceModuleTest, ALazyValueIsALiveThunkAndIsNotExported) {
+// A lazy value is exported as Data of its template thunk, with the template
+// as its vlace.value payload; the module's own code reads it through the
+// instance's own cell (LinkedValue with the instance flag), so no code
+// forces the template.
+TEST(VlaceModuleTest, AModuleExportsALazyValueAsATemplate) {
   Vlace f;
-  const auto refused = f.publish("xs = [1, 2, 3];\n", "lib:values");
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code, CompileError::NotExportable);
-  EXPECT_NE(refused.error().detail.find("live thunk"), std::string::npos);
+  const auto built = f.publish(
+      "xs = [1, 2, 3];\nfirst = case xs of (h : t) => h ;\n", "lib:values");
+  ASSERT_TRUE(built) << built.error().detail;
+  const auto dims = abi::findModuleDimensions(f.core);
+  ASSERT_TRUE(dims);
+  const auto info = abi::readModuleInfo(f.vm, *dims, *built);
+  ASSERT_TRUE(info);
+  ASSERT_EQ(info->exports.size(), 2U);
+  for (const auto &exported : info->exports) {
+    EXPECT_EQ(exported.kind, abi::SymbolKind::Generator);
+    EXPECT_TRUE(std::ranges::any_of(exported.payloads, [](const auto &payload) {
+      return payload.namespaceId == "vlace.value";
+    }));
+  }
+  // `first` reads xs, and what the other languages call reads each.
+  const auto sites = abi::valueSitesOf(f.core, *dims, *built);
+  EXPECT_FALSE(sites.empty());
+  for (const auto &site : sites)
+    EXPECT_EQ(site.flags, zigzag::vortex::kLinkedValueInstance);
 }
 
-TEST(VlaceModuleTest, AnImportingModuleIsNotBuiltYet) {
+// An importing module builds: it reads each imported value through a
+// LinkedValue whose binding the loader resolves, so its closure holds none of
+// the dependency's cells, and it requires ext.linked-calls.
+TEST(VlaceModuleTest, AnImportingModuleLinksTheValuesItUses) {
   Vlace f;
-  const auto refused =
+  const auto built =
       f.publish("import \"std:fun\";\ntwice xs = map (fn x => x * 2) xs;\n",
                 "lib:importer");
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code, CompileError::NotExportable);
+  ASSERT_TRUE(built) << built.error().detail;
+  const auto dims = abi::findModuleDimensions(f.core);
+  ASSERT_TRUE(dims);
+  const auto sites = abi::valueSitesOf(f.core, *dims, *built);
+  ASSERT_EQ(sites.size(), 1U);
+  EXPECT_EQ(sites.front().payload, "vlace.value");
+  const auto site = abi::readLinkSite(f.core, *dims, sites.front().target);
+  ASSERT_TRUE(site) << site.error().message;
+  EXPECT_EQ(site->key, abi::ExportKey{"map"});
+  const auto info = abi::readModuleInfo(f.vm, *dims, *built);
+  ASSERT_TRUE(info);
+  EXPECT_TRUE(std::ranges::any_of(info->extensions, [](const auto &e) {
+    return e.id == "ext.linked-calls";
+  }));
+}
+
+// Another frontend's code is called as a function of its arity (OAF-23); a
+// VQL def that takes no argument is the value it answers, a list like any other
+// VQL answer.
+TEST(VlaceModuleTest, CodeThatTakesNoArgumentIsImportedAsItsAnswers) {
+  Vlace f;
+  vql::VQLCompiler vql(f.core, f.vm);
+  vql::CompilationOptions options;
+  options.module = vql::CompilationOptions::ModuleBuild{
+      .path = "lib:vqlgen", .version = "1", .definitions = {"seven"}};
+  auto compiled = vql.compile("def seven() := 7; seven()", options);
+  ASSERT_TRUE(compiled.success) << compiled.errorMessage;
+  ASSERT_TRUE(compiled.module);
+  const auto built = compiled.module->build();
+  ASSERT_TRUE(built) << built.error().message;
+  ASSERT_TRUE(abi::publishModule(f.core, built->module));
+
+  EXPECT_EQ(f.run("import \"lib:vqlgen\" (seven);\nseven"), "[7]");
 }
 
 TEST(VlaceModuleTest, ThePreludeHasOneModuleIdOnEveryCore) {
@@ -155,13 +212,22 @@ TEST(VlaceModuleTest, ThePreludeModuleFinishesIntoAContext) {
   // (ext.tail-call, design §8.8); a runtime that would link it enables the
   // extension, as core §7.11 and the extension design require by name.
   context.runtime->enableExtension("ext.tail-call");
+  context.runtime->enableExtension("ext.lazy");
   const auto made = module->finish(*context.context, {});
   ASSERT_TRUE(made) << made.error().message;
   const auto info = context.context->inspect(*made);
   ASSERT_TRUE(info);
   EXPECT_FALSE(info->exports.empty());
-  for (const auto &exported : info->exports)
-    EXPECT_EQ(exported.kind, abi::SymbolKind::Data);
+  // A function is its callable form, a Generator carrying its lazy value
+  // for a VLACE importer; a constructor is Data.
+  for (const auto &exported : info->exports) {
+    const bool value = std::ranges::any_of(
+        exported.payloads, [](const abi::PayloadInfo &payload) {
+          return payload.namespaceId == "vlace.value";
+        });
+    EXPECT_EQ(exported.kind,
+              value ? abi::SymbolKind::Generator : abi::SymbolKind::Data);
+  }
 }
 
 } // namespace

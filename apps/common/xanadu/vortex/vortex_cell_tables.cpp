@@ -172,7 +172,12 @@ std::optional<VortexVM::LiveControl>
 VortexVM::liveControlState() const noexcept {
   if (!choiceStack_.empty() || hasActiveFrames() || hasActiveGuards() ||
       !pendingGuardChecks_.empty() || !resumeValues_.empty() ||
-      !resumeTokenIds_.empty())
+      !resumeTokenIds_.empty() ||
+      std::ranges::any_of(imageCalls_,
+                          [](const auto &entry) {
+                            return entry.second && !entry.second->empty();
+                          }) ||
+      !lazyRuns_.empty())
     return LiveControl::Control;
   const auto live = [](const auto &entry) {
     return entry.second && !entry.second->empty();
@@ -250,11 +255,12 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
 
   // Built aside and swapped in, so an allocation failure leaves every table as
   // it was.
-  auto opcodeMap      = renamedMap(opcodeMap_, rename, keep);
-  auto memoizedOps    = renamedMap(memoizedOps_, rename, keep);
-  auto cursorPC       = renamedMap(cursorPC_, rename, cell);
-  auto cellReferences = renamedMap(cellReferences_, rename, cell);
-  auto streams        = renamedMap(
+  auto opcodeMap           = renamedMap(opcodeMap_, rename, keep);
+  auto memoizedOps         = renamedMap(memoizedOps_, rename, keep);
+  auto cursorPC            = renamedMap(cursorPC_, rename, cell);
+  auto cellReferences      = renamedMap(cellReferences_, rename, cell);
+  auto valueReferenceSlots = renamedSet(valueReferenceSlots_, rename);
+  auto streams             = renamedMap(
       streams_, rename, [&](std::shared_ptr<std::vector<CellRef>> &payload) {
         if (!payload) return true;
         payload = memo.cells(payload);
@@ -270,10 +276,13 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
   auto iteratorSlots      = renamedSet(iteratorSlots_, rename);
   auto groupIteratorSlots = renamedSet(groupIteratorSlots_, rename);
 
+  // A quiescent VM has no choice point whose release these would answer.
+  opsUnderChoice_.clear();
   opcodeMap_.swap(opcodeMap);
   memoizedOps_.swap(memoizedOps);
   cursorPC_.swap(cursorPC);
   cellReferences_.swap(cellReferences);
+  valueReferenceSlots_.swap(valueReferenceSlots);
   streams_.swap(streams);
   iterators_.swap(iterators);
   streamSlots_.swap(streamSlots);

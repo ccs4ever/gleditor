@@ -7,10 +7,12 @@
  * a nesting-depth ceiling, and a functor-tier path (path_cells.hpp) under a
  * step-count one. The numbers are not the compiler's to hard-code: they are
  * the defaults of three `system://settings` entries
- * (settings::kVqlShapeMaxRules, kVqlShapeMaxDepth, kVqlPathMaxSteps), and a
- * host that has read those hands them to the engine
- * (VQLEngine::setShapeLimits), so the compiler and every later reader of a
- * shape's or path's cells hold the same ones.
+ * (vortex.shape.max_rules, vortex.shape.max_depth and vortex.path.max_steps;
+ * vql.expression.max_depth rides in the same struct),
+ * and a host that has read those hands them to the VM
+ * (VortexVM::setShapeLimits) and to each engine that writes shapes, so every
+ * maker and every later reader of a shape's or path's cells hold the same
+ * ones.
  */
 #ifndef COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
 #define COMMON_XANADU_VORTEX_SHAPE_LIMITS_HPP
@@ -36,6 +38,21 @@ inline constexpr std::size_t defaultShapeMaxDepth = 128;
 /// walker's fuel bounds the rest.
 inline constexpr std::size_t defaultPathMaxSteps = 64;
 
+/// Longest chain of terms one VQL expression may hold (`a + 1 + 1 ...`). A
+/// chain of N terms nests N expressions in the tree, and each pass over the
+/// tree recurses once per level, so the ceiling bounds native stack use as
+/// well. The frame eligibility walk (vql/frame_eligibility.hpp) allows five
+/// of its own levels for each term. Measured: 60 terms passed and 80 failed
+/// under the earlier ceiling of 256 levels.
+inline constexpr std::size_t defaultExpressionMaxDepth = 256;
+
+/// Opcodes one compiled VQL contract graph may emit across all the defs a
+/// module exports. A def costs about 65 of them, so the earlier ceiling of
+/// 65,536 refused a module of 1,000 exported defs ("compiled contract graph
+/// emission budget exhausted"). The ceiling keeps room for 1,000 defs of
+/// about 250 emissions each.
+inline constexpr std::size_t defaultContractMaxEmissions = 262'144;
+
 /// Cells the session's arena may grow by above what a collection last left
 /// before the next one runs (RECLAIM R-C, vql-shape-dispatch-design.md §7.4).
 /// A one-rule shape leaves about seven cells, so this is a few thousand
@@ -51,25 +68,27 @@ struct ShapeLimits {
   std::size_t maxDepth{defaultShapeMaxDepth};
   std::size_t maxPathSteps{defaultPathMaxSteps};
   std::size_t reclaimTriggerCells{defaultReclaimTriggerCells};
+  std::size_t maxExprDepth{defaultExpressionMaxDepth};
+  std::size_t maxContractEmissions{defaultContractMaxEmissions};
   bool operator==(const ShapeLimits &) const = default;
 };
 
-/// The four VQL settings, in the order they are seeded. Native recursion
+/// The six settings, in the order they are seeded. Native recursion
 /// bounds the depth rows (limits-as-settings.md §3.5); their `max` is the
 /// member type's until card L4 measures the stack.
 inline constexpr std::array kShapeLimitRows{
     xanadu::limitRow<&ShapeLimits::maxRules>(
-        "vql.shape.max_rules", "rules",
-        "the most rules one expanded VQL shape may hold, counting the rules "
+        "vortex.shape.max_rules", "rules",
+        "the most rules one expanded shape may hold, counting the rules "
         "of shapes it names",
         "a larger shape is refused"),
     xanadu::limitRow<&ShapeLimits::maxDepth>(
-        "vql.shape.max_depth", "shapes",
-        "the deepest nest of VQL shapes inside shapes",
+        "vortex.shape.max_depth", "shapes",
+        "the deepest nest of shapes inside shapes",
         "a deeper one is refused; the compiler recurses once per level"),
     xanadu::limitRow<&ShapeLimits::maxPathSteps>(
-        "vql.path.max_steps", "steps",
-        "the most steps one rootless VQL path (a functor such as "
+        "vortex.path.max_steps", "steps",
+        "the most steps one rootless path (a functor such as "
         "/+d.fwd[1]) may hold",
         "a longer one is refused when it is made and when it is walked"),
     xanadu::limitRow<&ShapeLimits::reclaimTriggerCells>(
@@ -79,6 +98,20 @@ inline constexpr std::array kShapeLimitRows{
         "the cells that no variable, result or held handle reaches are "
         "dropped and the rest close the gap. Held cell numbers from earlier "
         "queries are not roots"),
+    xanadu::limitRow<&ShapeLimits::maxExprDepth>(
+        "vql.expression.max_depth", "terms",
+        "the longest chain of terms one VQL expression may hold, as in "
+        "a + 1 + 1 + ...",
+        "a longer expression is refused with a budget error; each term "
+        "costs about five levels of the frame eligibility walk, which "
+        "recurses once per level",
+        xanadu::LimitBounds{.min = 1, .max = 1024}),
+    xanadu::limitRow<&ShapeLimits::maxContractEmissions>(
+        "vql.contract.max_emissions", "opcodes",
+        "the most opcodes one compiled VQL contract graph may emit, across "
+        "every def a module exports",
+        "a module past it is refused with a budget error. Each def costs "
+        "about 65, and each opcode is cells the module closure counts"),
 };
 
 } // namespace zigzag::vortex

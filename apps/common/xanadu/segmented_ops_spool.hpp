@@ -17,6 +17,7 @@
 
 #include "compact_op.hpp"
 #include "microversion.hpp"
+#include "spool_write.hpp"
 #include "virtual_memory_arena.hpp"
 
 namespace xanadu {
@@ -57,12 +58,12 @@ inline constexpr std::array<std::uint8_t, 12> opsSegmentSignature{
 /// for the old shape).
 ///
 /// Version 4: a shape or path handle operand is the handle's own cell, and the
-/// boxes that held a cell number (a rule's or step's d.vql.dim edge, a shared
-/// handle's d.vql.nested edge) are reference cells (OpHandle) naming it. The
-/// node layout did not change, but a version 3 segment holds those as Int64
-/// numbers, and reading one as a reference would follow a number that names
-/// whatever cell now sits there (R11: refuse, do not carry a reader for the
-/// old shape).
+/// boxes that held a cell number (a rule's or step's d.vortex.dim edge, a
+/// shared handle's d.vortex.nested edge) are reference cells (OpHandle) naming
+/// it. The node layout did not change, but a version 3 segment holds those as
+/// Int64 numbers, and reading one as a reference would follow a number that
+/// names whatever cell now sits there (R11: refuse, do not carry a reader for
+/// the old shape).
 ///
 /// Version 5: an operand slot (a cell on an opcode's +d.grab wing) is a
 /// reference cell (OpHandle) naming the operand, not an Int64 holding its cell
@@ -306,14 +307,15 @@ public:
    * @brief Append a new operation to the active segment.
    * @param node The operation payload.
    * @param produces The microversion state produced.
-   * @return The 1-based index of the new operation.
+   * @return The 1-based index, or a read-only refusal before changing state.
    * @throws SpoolExhausted when the reservation is full, which is a fact
    *         about this document. Nothing is appended and the spool is left
    *         exactly as it was.
    * @throws std::bad_alloc when there is room in the reservation but the
    *         machine will not back it, which is a fact about the machine.
    */
-  std::uint32_t append(CompactOpNode node, const MicroversionId &produces);
+  SpoolResult<std::uint32_t> append(CompactOpNode node,
+                                    const MicroversionId &produces);
 
   /**
    * @brief Get a pointer to an operation by its 1-based index.
@@ -400,16 +402,22 @@ public:
   bool addSealedSegment(const std::filesystem::path &path);
 
   /**
-   * @brief Open the writable segment that new operations are appended to.
+   * @brief Open the active segment, optionally requiring read-only access.
    *
    * A file that does not exist yet, or exists and is empty, is created with a
    * header and nothing after it. A file that already holds nodes is adopted
    * rather than overwritten, so reopening a spool picks up where it left off.
-   * Anything appended after that is written to this file by flush().
+   * Anything appended after that is written to this file by flush(). A
+   * requested read-only open uses O_RDONLY only and refuses a missing or
+   * empty file rather than creating its header.
    *
    * @throws OpsSegmentUnreadable as addSealedSegment() does.
    */
-  bool openActiveSegment(const std::filesystem::path &path);
+  bool openActiveSegment(const std::filesystem::path &path,
+                         bool readOnly = false);
+
+  /// Whether this spool was opened without write access.
+  [[nodiscard]] bool isReadOnly() const noexcept { return readOnly; }
 
   /**
    * @brief Write every operation held to @p path as a whole segment file.
@@ -547,6 +555,7 @@ private:
   /// activeFlushedOps), so a flush writes from where it left off.
   std::uint32_t activeStartIndex{1};
   std::uint32_t activeFlushedOps{0};
+  bool readOnly{false};
 };
 
 } // namespace xanadu

@@ -110,8 +110,8 @@ TEST(ModuleInstallerTest, OneExportPerSymbolAfterAHostAndAWorker) {
 // (§13.4); std:nav keeps its three native routines.
 TEST(ModuleInstallerTest, TheCoreCatalogHoldsNoUiModule) {
   WorkerContext worker;
-  for (const auto path :
-       {"std:ui", "std:bridge", "std:xuzz", "std:xudu", "std:nav-actions"})
+  for (const auto path : {"std:ui", "std:bridge", "std:xuzz", "std:xudu",
+                          "std:nav-actions", "std:zigzag-actions"})
     EXPECT_FALSE(abi::findModuleByPath(worker.core, path)) << path;
   EXPECT_EQ(worker.stdlib.symbolsInModule("std:nav"),
             (std::vector<std::string>{"hop_head", "hop_tail", "jump_home"}));

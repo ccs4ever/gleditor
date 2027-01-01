@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "common/xanadu/vql/invocation.hpp"
+#include "common/xanadu/vql/lazy_syntax.hpp"
 
 namespace xanadu::vql {
 using zigzag::CellRef;
@@ -286,13 +287,21 @@ std::vector<CellRef> VQLCompiler::compileSelector(const PathStep &step,
 
       nextStream = std::move(attachedClones);
       endMutationGroup(group, "#CLONE_FANOUT_GROUP_END");
-    } else if (!definitions_.contains(fn.name) && fn.name == "string") {
+    } else if (!definitions_.contains(fn.name) &&
+               (fn.name == "string" || isLazyFunction(fn.name))) {
       for (const auto current : stream) {
         const auto result = compileBuiltinInvocation(
             fn, hasContext ? std::optional{current} : std::nullopt);
         if (!result)
           throw std::logic_error("string builtin dispatch unexpectedly failed");
         nextStream.push_back(*result);
+      }
+    } else if (!definitions_.contains(fn.name) && isImported(fn.name)) {
+      for (const auto current : stream) {
+        auto results = compileImportedCall(
+            fn.name, fn, hasContext ? std::optional{current} : std::nullopt,
+            true);
+        nextStream.insert(nextStream.end(), results.begin(), results.end());
       }
     } else if (const auto definition = definitions_.find(fn.name);
                definition != definitions_.end()) {

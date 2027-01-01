@@ -742,16 +742,17 @@ TEST(ModuleTargetMeshTest,
     EXPECT_EQ(!refused.has_value(), expected) << row.identifier;
     admitted += refused ? 0 : 1;
   }
-  EXPECT_EQ(admitted, 62U) << "the 64 mesh rows less the two contract rows";
+  EXPECT_EQ(admitted, 67U) << "the 69 mesh rows less the two contract rows";
 }
 
-TEST(ModuleTargetMeshTest, TheFullVmTargetAdmitsEveryRowWithNothingListed) {
+TEST(ModuleTargetMeshTest, TheFullVmTargetAdmitsEveryRowThatNamesNoService) {
   TargetRegistry targets;
   installBuiltInTargets(targets);
   const ExtensionRegistry extensions;
   for (const auto &row : opcodeTable)
     EXPECT_EQ(!check(targets, extensions, kVm, rowsOf({row.kind})).has_value(),
-              row.requiresService.empty() && row.extension.empty())
+              row.requiresService.empty() && row.extension.empty() &&
+                  row.kind != OpcodeKind::HostRequest)
         << row.identifier;
 }
 

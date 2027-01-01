@@ -11,6 +11,7 @@
   spdlog,
   poppler,
   file,
+  libvlc,
   sdl3,
   sdl3-image,
   libGL,
@@ -20,7 +21,7 @@
   vulkan-loader,
   libtorrent-rasterbar,
   lmdb,
-  rnp,
+  ncurses,
   # libtorrent-rasterbar's own public headers reach into boost/predef and
   # openssl/opensslv.h, but nixpkgs' derivation for it does not propagate
   # either as a build input of its own -- so a consumer that only links
@@ -35,6 +36,11 @@
   sqlite,
   gmime3,
   libetpan,
+  gtest,
+  zstd,
+  libblake3,
+  zeromq,
+  ngtcp2,
   version ? "0.1.0",
 }:
 
@@ -74,6 +80,7 @@ stdenv.mkDerivation {
     spdlog
     poppler
     file
+    libvlc
     sdl3
     sdl3-image
     libGL
@@ -84,13 +91,20 @@ stdenv.mkDerivation {
     vulkan-loader
     libtorrent-rasterbar
     lmdb
-    rnp
+    ncurses
     boost
     openssl
     curl
     sqlite
     gmime3
     libetpan
+    # Headers only: the Makefile writes a .dep file for every source it
+    # knows, tests included, before building any target.
+    gtest
+    zstd
+    libblake3
+    zeromq
+    ngtcp2
   ];
 
   # The Makefile's compiler default is clang++; stdenv supplies its own, and

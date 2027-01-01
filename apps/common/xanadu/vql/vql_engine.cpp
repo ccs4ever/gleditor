@@ -40,6 +40,12 @@ checkSourceSyntax(const std::string_view source, const std::size_t maxTokens,
 }
 using zigzag::DimVector;
 
+// Any reader of a term asks for the dimension that marks the empty list, so it
+// is named with the session and not by the first query that reads one.
+static void nameNilDimension(zigzag::vortex::VortexCore &core) {
+  (void)core.findOrMintDimension(zigzag::kNilDimension);
+}
+
 // The shape dimensions (the marker and the ones a shape's rules are cells on)
 // are named here rather than by the first shape, so the first shape query does
 // not count as minting a dimension and keep its whole program (a one-time cost
@@ -50,6 +56,7 @@ VQLEngine::VQLEngine(MultiStoreCoordinator &coordinator)
   ensureContractDimensions(*core_);
   zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
+  nameNilDimension(*core_);
 }
 
 VQLEngine::VQLEngine(zigzag::vortex::VortexCore &core)
@@ -59,6 +66,7 @@ VQLEngine::VQLEngine(zigzag::vortex::VortexCore &core)
   ensureContractDimensions(*core_);
   zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
+  nameNilDimension(*core_);
 }
 
 VQLEngine::VQLEngine(zigzag::ArenaManifold &arena)
@@ -69,6 +77,7 @@ VQLEngine::VQLEngine(zigzag::ArenaManifold &arena)
   ensureContractDimensions(*core_);
   zigzag::vortex::ensureFrameDimensions(*core_);
   (void)ensurePathDimensions(*core_);
+  nameNilDimension(*core_);
 }
 
 zigzag::DimRef VQLEngine::resolveDimension(std::string_view name) {
@@ -219,15 +228,9 @@ void VQLEngine::publishShapes(ShapeTable shapes,
   std::unordered_set<zigzag::CellRef> named(results.begin(), results.end());
   for (const auto &[name, cells] : env_)
     named.insert(cells.begin(), cells.end());
-  // The computed rules of a view are keyed by the view cell, which a handle a
-  // caller keeps names after a later query has run, so they live as long as
-  // that cell does; shapes and lenses live as long as a variable or a result
-  // names them.
-  std::erase_if(shapes, [&](const auto &entry) {
-    if (std::holds_alternative<ComputedViewRules>(entry.second))
-      return !arena().contains(entry.first);
-    return !named.contains(entry.first);
-  });
+  // Shapes and lenses live as long as a variable or a result names them.
+  std::erase_if(
+      shapes, [&](const auto &entry) { return !named.contains(entry.first); });
   std::unordered_map<zigzag::CellRef, zigzag::ArenaManifold::ReleaseEpoch>
       epochs;
   for (const auto &entry : shapes) {
@@ -480,8 +483,9 @@ VQLEngine::watchTopology(const zigzag::CellRef cell) {
     // The manifold's link record spells an empty side noCell; it stops here.
     const auto side =
         [&](const zigzag::CellRef end) -> std::optional<WatchSourceKey> {
-      if (end == zigzag::noCell) return std::nullopt;
-      return watchSourceKey(end);
+      const auto cell = zigzag::present(end);
+      if (!cell) return std::nullopt;
+      return watchSourceKey(*cell);
     };
     topology.push_back({.dim = watchSourceKey(link.dim),
                         .pos = side(link.pos),

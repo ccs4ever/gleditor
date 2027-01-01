@@ -80,7 +80,7 @@ TEST_F(VQLReclaimTest, DistinctShapesHaveAFootprintTheLiveSetDecides) {
     peak = std::max(peak, arena.cellCount());
   }
   // One rule with a literal target is a handle, its witness, six cells for
-  // the rule (its text, three flags, its kind and its d.vql.dim box) and one
+  // the rule (its text, three flags, its kind and its d.vortex.dim box) and one
   // for the target; the live set is one of those, and a collection runs once
   // the arena has grown by the trigger.
   constexpr std::size_t cellsOfOneShape = 1 + 1 + 6 + 1;
@@ -143,7 +143,8 @@ TEST_F(VQLReclaimTest, ALowTriggerCollectsAfterEveryQueryAndResultsFollow) {
     EXPECT_FALSE(
         staleShapeReason(arena, shapeDims(), result.front()).has_value());
   }
-  EXPECT_LE(arena.cellCount(), baseline + 8);
+  // The one shape held: its handle, field and witness, and its rule's cells.
+  EXPECT_LE(arena.cellCount(), baseline + 9);
 }
 
 TEST_F(VQLReclaimTest, AHeldHandleResolvesAfterTheCellsUnderItAreCollected) {
@@ -243,14 +244,14 @@ TEST_F(VQLReclaimTest, ANestedShapeKeepsItsWitnessesAfterASwap) {
               testing::Eq(std::expected<bool, std::string>{false}));
 }
 
-// P1 (ShapeHolds) gives a rule a copy of its path steps, linked on d.vql.via.
-// The collection reaches it by following links like any cell, and the path's
-// witness is refreshed because the walk names every reached path cell; nothing
-// shape-specific is needed. Written here by hand so it holds before P1 lands
-// and after.
+// P1 (ShapeHolds) gives a rule a copy of its path steps, linked on
+// d.vortex.via. The collection reaches it by following links like any cell, and
+// the path's witness is refreshed because the walk names every reached path
+// cell; nothing shape-specific is needed. Written here by hand so it holds
+// before P1 lands and after.
 TEST_F(VQLReclaimTest, ARulesOwnPathCellIsReachedAndItsWitnessRefreshed) {
   // Named first: a dimension minted after the garbage would pin it.
-  const auto via = engine.resolveDimension("d.vql.via");
+  const auto via = engine.resolveDimension("d.vortex.via");
   engine.setShapeLimits({.reclaimTriggerCells = 1u << 20});
   for (int round = 1; round <= 15; ++round) distinctShape(round, "t");
   const auto made = engine.tryExecute("let $p := /+d.keep[1]; return $p");
@@ -499,9 +500,9 @@ TEST_F(VQLReclaimViewTest,
   const auto held = engine.getVariable("v").front();
   const auto now  = viewEndsOf(arena, *dims, held);
   ASSERT_TRUE(now.has_value());
-  // The view the handle names moved with it: the box was rewritten, and the
+  // The shape the view names moved with it: the box was rewritten, and the
   // witness taken for the cell's new epoch rather than the old one.
-  EXPECT_NE(now->view, parts->view);
+  EXPECT_NE(now->shape, parts->shape);
   EXPECT_EQ(arena.textOf(now->source), "task");
   EXPECT_TRUE(viewHandleIsFresh(arena, *dims, held, *now));
   EXPECT_EQ(textsOf("$v/+d.1/value()"), "low");
@@ -531,8 +532,11 @@ TEST_F(VQLReclaimTest, AContextCellFromAnEarlierQueryKeepsItsNumberUnderChurn) {
   EXPECT_FALSE(staleShapeReason(arena, dims, context).has_value())
       << "the context cell kept its number and still is the handle";
   EXPECT_GT(engine.reclaimFloor(), context & ~zigzag::ephemeralBit);
-  EXPECT_LE(arena.cellCount(),
-            (context & ~zigzag::ephemeralBit) + 1 + 10 + trigger + 2 * 10);
+  // The context cell links to cells of its own past the floor, which stops the
+  // first collection: the floor settles above what the trigger let grow, and
+  // later ones hold the arena to the trigger over that.
+  EXPECT_LE(arena.cellCount(), (context & ~zigzag::ephemeralBit) + 1 +
+                                   (trigger + 10) + (trigger + 2 * 10));
 }
 
 TEST_F(VQLReclaimTest, WithoutTheContextRouteTheSameCellMoves) {

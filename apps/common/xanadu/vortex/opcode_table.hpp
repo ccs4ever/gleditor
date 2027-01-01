@@ -350,6 +350,22 @@ struct OpcodeInfo {
 /// require (PR-25, PR-27). A host enables it with Runtime::enableExtension.
 inline constexpr std::string_view kTailCallExtension = "ext.tail-call";
 
+/// The extension a module holding LinkedCall must require (PR-28). A host
+/// enables it with Runtime::enableExtension.
+inline constexpr std::string_view kLinkedCallsExtension = "ext.linked-calls";
+
+/// LinkedValue's flags (operand 0). Linked: operand 1 names a binding row of
+/// a dependency record, whose export's value is answered; otherwise it names
+/// a cell of the running module. Instance: the answer is the running
+/// instance's own copy of that cell, so a value with state (a lazy thunk that
+/// its first force writes) is never written where it is published.
+inline constexpr std::int64_t kLinkedValueLinked   = 1;
+inline constexpr std::int64_t kLinkedValueInstance = 2;
+
+/// The extension a module holding Delay, Force, ForceDeep or UnifyLazy must
+/// require. A host enables it with Runtime::enableExtension.
+inline constexpr std::string_view kLazyExtension = "ext.lazy";
+
 /// The extension a module must require when a tail row of it may replace a
 /// Stream-result frame with a Cell-result callee (TAILGEN-b): the VM then
 /// returns the callee's result as a stream. It adds no row, so no opcode names
@@ -403,9 +419,17 @@ inline constexpr std::string_view kMeshShapeProject =
 inline constexpr std::string_view kMeshApplyLens =
     "Vortex mesh does not support ApplyLens: a held lens is a cell of the "
     "evaluating session's arena and has no sealed form";
+inline constexpr std::string_view kMeshScan =
+    "the scan opcodes read the cursor's open scan, which a sealed form does "
+    "not "
+    "carry";
 inline constexpr std::string_view kMeshProjectTopology =
     "Vortex mesh does not support ProjectTopology: it mints cells on every "
     "run";
+
+inline constexpr std::string_view kMeshLazy =
+    "Vortex mesh does not support lazy values: one is a closure of the "
+    "evaluating arena and has no sealed form";
 
 inline constexpr std::string_view kMeshJumpIndirect =
     "Vortex mesh does not support JumpIndirect: a reference cell is a cell of "
@@ -1368,42 +1392,54 @@ describe(const OpcodeKind kind) noexcept {
                       .computedOperand    = 0,
                       .exportRefusal      = kExportEpochOfCell};
   case OpcodeKind::ApplyPath: // 100
-    return OpcodeInfo{.kind           = OpcodeKind::ApplyPath,
-                      .identifier     = "ApplyPath",
-                      .name           = "APPLY_PATH",
-                      .in             = exactly(3),
-                      .out            = exactly(1),
+    return OpcodeInfo{.kind       = OpcodeKind::ApplyPath,
+                      .identifier = "ApplyPath",
+                      .name       = "APPLY_PATH",
+                      .in         = exactly(3),
+                      .out        = exactly(1),
+                      // Without its ceilings it is held to the VM's own.
+                      .acceptedForms  = {form(exactly(2), exactly(1)),
+                                         form(exactly(3), exactly(1))},
                       .stream         = true,
                       .readsHostState = true,
                       .meshRefusal    = kMeshApplyPath,
                       .handleOperand  = 1};
   case OpcodeKind::ShapeHolds: // 101
-    return OpcodeInfo{.kind               = OpcodeKind::ShapeHolds,
-                      .identifier         = "ShapeHolds",
-                      .name               = "SHAPE_HOLDS",
-                      .in                 = exactly(5),
-                      .out                = exactly(1),
+    return OpcodeInfo{.kind       = OpcodeKind::ShapeHolds,
+                      .identifier = "ShapeHolds",
+                      .name       = "SHAPE_HOLDS",
+                      .in         = exactly(5),
+                      .out        = exactly(1),
+                      // Without its ceilings it is held to the VM's own.
+                      .acceptedForms      = {form(exactly(2), exactly(1)),
+                                             form(exactly(5), exactly(1))},
                       .readsHostState     = true,
                       .rawOperandSnapshot = true,
                       .meshRefusal        = kMeshShapeHolds,
                       .handleOperand      = 1};
   case OpcodeKind::ApplyShape: // 102
-    return OpcodeInfo{.kind               = OpcodeKind::ApplyShape,
-                      .identifier         = "ApplyShape",
-                      .name               = "APPLY_SHAPE",
-                      .in                 = exactly(5),
-                      .out                = exactly(1),
+    return OpcodeInfo{.kind       = OpcodeKind::ApplyShape,
+                      .identifier = "ApplyShape",
+                      .name       = "APPLY_SHAPE",
+                      .in         = exactly(5),
+                      .out        = exactly(1),
+                      // Without its ceilings it is held to the VM's own.
+                      .acceptedForms      = {form(exactly(2), exactly(1)),
+                                             form(exactly(5), exactly(1))},
                       .stream             = true,
                       .readsHostState     = true,
                       .sourceMutatingFrom = 0,
                       .meshRefusal        = kMeshApplyShape,
                       .handleOperand      = 1};
   case OpcodeKind::ShapeProject: // 103
-    return OpcodeInfo{.kind           = OpcodeKind::ShapeProject,
-                      .identifier     = "ShapeProject",
-                      .name           = "SHAPE_PROJECT",
-                      .in             = exactly(5),
-                      .out            = exactly(1),
+    return OpcodeInfo{.kind       = OpcodeKind::ShapeProject,
+                      .identifier = "ShapeProject",
+                      .name       = "SHAPE_PROJECT",
+                      .in         = exactly(5),
+                      .out        = exactly(1),
+                      // Without its ceilings it is held to the VM's own.
+                      .acceptedForms  = {form(exactly(2), exactly(1)),
+                                         form(exactly(5), exactly(1))},
                       .stream         = true,
                       .readsHostState = true,
                       .meshRefusal    = kMeshShapeProject,
@@ -1507,6 +1543,311 @@ describe(const OpcodeKind kind) noexcept {
                       .family      = Family::Closure,
                       .meshRefusal = kMeshClosures,
                       .extension   = kTailCallExtension};
+  case OpcodeKind::StrLen: // 113
+    return OpcodeInfo{.kind         = OpcodeKind::StrLen,
+                      .identifier   = "StrLen",
+                      .name         = "STR_LEN",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::ByteAt: // 114
+    return OpcodeInfo{.kind         = OpcodeKind::ByteAt,
+                      .identifier   = "ByteAt",
+                      .name         = "BYTE_AT",
+                      .in           = exactly(2),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::StrSlice: // 115
+    return OpcodeInfo{.kind         = OpcodeKind::StrSlice,
+                      .identifier   = "StrSlice",
+                      .name         = "STR_SLICE",
+                      .in           = exactly(3),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::IntToStr: // 116
+    return OpcodeInfo{.kind         = OpcodeKind::IntToStr,
+                      .identifier   = "IntToStr",
+                      .name         = "INT_TO_STR",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::StrToInt: // 117
+    return OpcodeInfo{.kind         = OpcodeKind::StrToInt,
+                      .identifier   = "StrToInt",
+                      .name         = "STR_TO_INT",
+                      .in           = exactly(1),
+                      .out          = exactly(1),
+                      .meshRunnable = true,
+                      .memoizable   = true};
+  case OpcodeKind::ScanPush: // 118
+    return OpcodeInfo{.kind               = OpcodeKind::ScanPush,
+                      .identifier         = "ScanPush",
+                      .name               = "SCAN_PUSH",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .readsHostState     = true,
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .meshRefusal        = kMeshScan};
+  case OpcodeKind::ScanPop: // 119
+    return OpcodeInfo{.kind           = OpcodeKind::ScanPop,
+                      .identifier     = "ScanPop",
+                      .name           = "SCAN_POP",
+                      .in             = exactly(1),
+                      .out            = exactly(0),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan};
+  case OpcodeKind::ScanTab: // 120
+    return OpcodeInfo{.kind           = OpcodeKind::ScanTab,
+                      .identifier     = "ScanTab",
+                      .name           = "SCAN_TAB",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanMove: // 121
+    return OpcodeInfo{.kind           = OpcodeKind::ScanMove,
+                      .identifier     = "ScanMove",
+                      .name           = "SCAN_MOVE",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanMatch: // 122
+    return OpcodeInfo{.kind           = OpcodeKind::ScanMatch,
+                      .identifier     = "ScanMatch",
+                      .name           = "SCAN_MATCH",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanMany: // 123
+    return OpcodeInfo{.kind           = OpcodeKind::ScanMany,
+                      .identifier     = "ScanMany",
+                      .name           = "SCAN_MANY",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanUpto: // 124
+    return OpcodeInfo{.kind           = OpcodeKind::ScanUpto,
+                      .identifier     = "ScanUpto",
+                      .name           = "SCAN_UPTO",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanAny: // 125
+    return OpcodeInfo{.kind           = OpcodeKind::ScanAny,
+                      .identifier     = "ScanAny",
+                      .name           = "SCAN_ANY",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanFind: // 126
+    return OpcodeInfo{.kind           = OpcodeKind::ScanFind,
+                      .identifier     = "ScanFind",
+                      .name           = "SCAN_FIND",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 1, .transfers = true}};
+  case OpcodeKind::ScanPos: // 127
+    return OpcodeInfo{.kind                   = OpcodeKind::ScanPos,
+                      .identifier             = "ScanPos",
+                      .name                   = "SCAN_POS",
+                      .in                     = between(1, 2),
+                      .out                    = exactly(1),
+                      .executorChecksOperands = true,
+                      .readsHostState         = true,
+                      .meshRefusal            = kMeshScan};
+  case OpcodeKind::ScanSubject: // 128
+    return OpcodeInfo{.kind           = OpcodeKind::ScanSubject,
+                      .identifier     = "ScanSubject",
+                      .name           = "SCAN_SUBJECT",
+                      .in             = exactly(1),
+                      .out            = exactly(1),
+                      .readsHostState = true,
+                      .meshRefusal    = kMeshScan,
+                      .controlTarget =
+                          ControlTarget{.operand = 0, .transfers = true}};
+  case OpcodeKind::Point: // 129
+    return OpcodeInfo{.kind              = OpcodeKind::Point,
+                      .identifier        = "Point",
+                      .name              = "POINT",
+                      .in                = exactly(1),
+                      .out               = exactly(1),
+                      .outputPublication = OutputPublication::Executor};
+  // The elementary math rows stay outside the persisted pure-job range,
+  // which ends at Cut, so no mesh artifact may carry them yet.
+  case OpcodeKind::Exp: // 130
+    return OpcodeInfo{.kind       = OpcodeKind::Exp,
+                      .identifier = "Exp",
+                      .name       = "EXP",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .memoizable = true};
+  case OpcodeKind::Ln: // 131
+    return OpcodeInfo{.kind       = OpcodeKind::Ln,
+                      .identifier = "Ln",
+                      .name       = "LN",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .memoizable = true};
+  case OpcodeKind::Sqrt: // 132
+    return OpcodeInfo{.kind       = OpcodeKind::Sqrt,
+                      .identifier = "Sqrt",
+                      .name       = "SQRT",
+                      .in         = exactly(1),
+                      .out        = exactly(1),
+                      .memoizable = true};
+  case OpcodeKind::ScopedEvaluate: // 133
+    return OpcodeInfo{.kind              = OpcodeKind::ScopedEvaluate,
+                      .identifier        = "ScopedEvaluate",
+                      .name              = "SCOPED_EVALUATE",
+                      .in                = exactly(5),
+                      .out               = exactly(1),
+                      .outputPublication = OutputPublication::Executor,
+                      .frameCondition    = true};
+  case OpcodeKind::LinkedCall: // 134
+    // Input 0 is a reference cell to a binding record; the operands after it
+    // are the callee kind's, so the row counts only that one.
+    return OpcodeInfo{.kind           = OpcodeKind::LinkedCall,
+                      .identifier     = "LinkedCall",
+                      .name           = "LINKED_CALL",
+                      .in             = atLeast(1),
+                      .out            = atLeast(0),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = "a linked call needs a module registry",
+                      .extension      = kLinkedCallsExtension};
+  case OpcodeKind::LinkedCallEach: // 135
+    // LinkedCall's operands; it succeeds once for each answer the callee
+    // hands back, so its row is LinkedCall's.
+    return OpcodeInfo{.kind           = OpcodeKind::LinkedCallEach,
+                      .identifier     = "LinkedCallEach",
+                      .name           = "LINKED_CALL_EACH",
+                      .in             = atLeast(1),
+                      .out            = atLeast(0),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = "a linked call needs a module registry",
+                      .extension      = kLinkedCallsExtension};
+  case OpcodeKind::Collect: // 136
+    // Its result is written when backtracking reaches its sentinel, by the
+    // VM, never by the generic output path.
+    return OpcodeInfo{
+        .kind              = OpcodeKind::Collect,
+        .identifier        = "Collect",
+        .name              = "COLLECT",
+        .in                = exactly(3),
+        .out               = exactly(1),
+        .outputPublication = OutputPublication::Executor,
+        .meshRefusal   = "a collection that outlives backtracking needs the VM",
+        .controlTarget = ControlTarget{.operand = 0, .transfers = false},
+        .extension     = kLinkedCallsExtension};
+  case OpcodeKind::Keep: // 137
+    // Reads its operands as StreamAppend does, streams included.
+    return OpcodeInfo{
+        .kind                 = OpcodeKind::Keep,
+        .identifier           = "Keep",
+        .name                 = "KEEP",
+        .in                   = atLeast(0),
+        .out                  = exactly(0),
+        .acceptedForms        = {form(atLeast(0), exactly(0))},
+        .outputPublication    = OutputPublication::Executor,
+        .typedRegisterCarrier = true,
+        .rawOperandSnapshot   = true,
+        .meshRefusal = "a collection that outlives backtracking needs the VM",
+        .extension   = kLinkedCallsExtension};
+  case OpcodeKind::LinkedValue: // 138
+    // Input 1 is a reference cell; the flags and the payload namespace are
+    // values. Its output is a reference to the value the linker answers.
+    return OpcodeInfo{.kind               = OpcodeKind::LinkedValue,
+                      .identifier         = "LinkedValue",
+                      .name               = "LINKED_VALUE",
+                      .in                 = exactly(3),
+                      .out                = exactly(1),
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .meshRefusal = "a linked value needs a module registry",
+                      .extension   = kLinkedCallsExtension};
+  case OpcodeKind::HostRequest: // 139
+    // Its operands are read as cells, never as values: what a cell means to
+    // the service is the host's to say.
+    return OpcodeInfo{.kind               = OpcodeKind::HostRequest,
+                      .identifier         = "HostRequest",
+                      .name               = "HOST_REQUEST",
+                      .in                 = atLeast(1),
+                      .out                = atLeast(0),
+                      .acceptedForms      = {form(atLeast(1), between(0, 1))},
+                      .readsHostState     = true,
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .rawOperandSnapshot = true,
+                      .meshRefusal = "a sealed program has no host to ask"};
+  case OpcodeKind::Delay: // 140
+    return OpcodeInfo{.kind               = OpcodeKind::Delay,
+                      .identifier         = "Delay",
+                      .name               = "DELAY",
+                      .in                 = exactly(1),
+                      .out                = exactly(1),
+                      .outputPublication  = OutputPublication::Reference,
+                      .publishesReference = true,
+                      .rawOperandSnapshot = true,
+                      .meshRefusal        = kMeshLazy,
+                      .extension          = kLazyExtension};
+  case OpcodeKind::Force: // 141
+    // The lazy rows below run a closure in an activation frame and finish
+    // when it returns, so they are the frame dispatcher's.
+    return OpcodeInfo{.kind           = OpcodeKind::Force,
+                      .identifier     = "Force",
+                      .name           = "FORCE",
+                      .in             = exactly(2),
+                      .out            = atLeast(1),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshLazy,
+                      .extension      = kLazyExtension};
+  case OpcodeKind::ForceDeep: // 142
+    return OpcodeInfo{.kind           = OpcodeKind::ForceDeep,
+                      .identifier     = "ForceDeep",
+                      .name           = "FORCE_DEEP",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshLazy,
+                      .extension      = kLazyExtension};
+  case OpcodeKind::UnifyLazy: // 143
+    return OpcodeInfo{.kind           = OpcodeKind::UnifyLazy,
+                      .identifier     = "UnifyLazy",
+                      .name           = "UNIFY_LAZY",
+                      .in             = exactly(2),
+                      .out            = exactly(1),
+                      .family         = Family::Frame,
+                      .frameCondition = true,
+                      .meshRefusal    = kMeshLazy,
+                      .extension      = kLazyExtension};
   }
   return std::nullopt;
 }

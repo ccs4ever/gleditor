@@ -6,6 +6,7 @@
 #define COMMON_XANADU_VQL_AST_HPP
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,12 +15,51 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/scanner_base.hpp"
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/range_clamp.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace xanadu::vql {
 
-using RangeClamp = zigzag::vortex::RangeClamp;
+/// The `[start, end]` window a VQL step writes. VQL counts from 1 and from -1
+/// at the end; the Vortex path cells count from 0 (vortex/range_clamp.hpp), so
+/// the two conversions below are the one place the base changes.
+struct RangeClamp {
+  std::int64_t start{1};
+  std::optional<std::int64_t> end{std::nullopt};
+};
+
+namespace detail {
+/// One written bound as a path cell holds it: a place from 1 becomes one from
+/// 0; a place counted from the end, and the 0 the clamp already read as the
+/// first, stay.
+[[nodiscard]] constexpr std::int64_t toCellBound(const std::int64_t bound) {
+  return bound > 0 ? bound - 1 : bound < 0 ? bound : 0;
+}
+/// One path cell bound as VQL writes it.
+[[nodiscard]] constexpr std::int64_t fromCellBound(const std::int64_t bound) {
+  return bound >= 0 && bound < std::numeric_limits<std::int64_t>::max()
+             ? bound + 1
+             : bound;
+}
+} // namespace detail
+
+/// @p clamp as the 0-based clamp a path cell holds.
+[[nodiscard]] constexpr zigzag::vortex::RangeClamp
+toCellClamp(const RangeClamp &clamp) {
+  return {.start = detail::toCellBound(clamp.start),
+          .end   = clamp.end ? std::optional{detail::toCellBound(*clamp.end)}
+                             : std::nullopt};
+}
+
+/// A path cell's 0-based @p clamp as VQL writes it.
+[[nodiscard]] constexpr RangeClamp
+fromCellClamp(const zigzag::vortex::RangeClamp &clamp) {
+  return {.start = detail::fromCellBound(clamp.start),
+          .end   = clamp.end ? std::optional{detail::fromCellBound(*clamp.end)}
+                             : std::nullopt};
+}
 
 // -- Enums -------------------------------------------------------------------
 
@@ -171,6 +211,12 @@ struct VirtualDimensionDefRule {
   std::string dimName;
   zigzag::DimVector direction{zigzag::DimVector::POS};
   std::shared_ptr<ValueExpr> expr{nullptr};
+  /// Set while a shape that names another is expanded: the rule's own cell in
+  /// the shape a variable holds, which has what answers it.
+  std::optional<zigzag::CellRef> held{};
+  /// The rule was written in a scope that is not the one it is read in, and
+  /// nothing kept what its variables were there.
+  bool detached{false};
 };
 
 /// `+d.x ?: expr`: links the value to the subject only where the subject has
@@ -370,6 +416,8 @@ struct PathExpression {
   /// A bare named or runtime-closure invocation at the path root. This keeps
   /// its one-shot call control distinct from an explicitly rooted context walk.
   bool isInvocationRoot{false};
+  /// No anchor is written, as in `d.child` and unlike `./d.child`.
+  bool implicitContext{false};
   /// `#[...]`: predicates on the anchor's own cells, before any step.
   std::vector<BooleanExpr> anchorPredicates;
   std::optional<ShapeLiteral>
@@ -553,6 +601,8 @@ struct LambdaParam {
   std::shared_ptr<TypeExpr> type{nullptr}; ///< "$p: Cell { ... }"
   std::shared_ptr<ValueExpr> defaultValue{nullptr};
   bool isVariadic{false};
+  /// `$x: lazy Int`: the actual is evaluated when the body first looks at it.
+  bool isLazy{false};
 };
 
 struct PathLambda {
@@ -570,22 +620,15 @@ struct LensPair {
 };
 
 /// What a cell stands for in the compile-time table (decision D4 of the VM
-/// restoration): an expanded shape, a lens pair, or the computed rules of a
-/// dynamic view. All are syntax the compiler resolves while lowering, so one
-/// table, one lifetime rule and one session persistence serve them. This is a
-/// deliberate exception to "cells and dimensions, not side tables"; moving
-/// shapes and lenses into cells is a later card.
+/// restoration): an expanded shape or a lens pair. Both are syntax the compiler
+/// resolves while lowering, so one table, one lifetime rule and one session
+/// persistence serve them. This is a deliberate exception to "cells and
+/// dimensions, not side tables"; moving shapes and lenses into cells is a later
+/// card.
 ///
-/// A dynamic view is not in the table: it is cells (view_cells.hpp), and a
-/// handle names its view and its source in its own boxes. The one thing a view
-/// holds that cannot be a cell is the expression of a computed rule, which is
-/// compiled where the view is stepped, so that entry is keyed by the view cell
-/// and holds only those rules.
-struct ComputedViewRules {
-  std::vector<VirtualDimensionDefRule> rules;
-};
-
-using CompiledHandle = std::variant<ShapeLiteral, LensPair, ComputedViewRules>;
+/// A view is not in the table: it is cells, its computed rules too
+/// (view_cells.hpp).
+using CompiledHandle      = std::variant<ShapeLiteral, LensPair>;
 using CompiledHandleTable = std::unordered_map<zigzag::CellRef, CompiledHandle>;
 
 struct DefDeclaration {
@@ -597,7 +640,18 @@ struct DefDeclaration {
   std::variant<std::shared_ptr<ValueExpr>, std::shared_ptr<ScriptBody>> body;
 };
 
+/// `import "path" (name, ...);` (OAF-23 step 2): each name is an export of
+/// the module current at the path, a Routine or Generator, called as a def
+/// is. The list is never empty: a query names what it calls. A name may be
+/// written `add as plus "Int Int -> Int"` (vortex/module_signature.hpp).
+struct ImportDeclaration {
+  std::string modulePath;
+  std::vector<zigzag::vortex::abi::ImportedName> names;
+  ::xanadu::SourceLocation loc{};
+};
+
 struct QueryExpression {
+  std::vector<ImportDeclaration> imports;
   std::vector<DefDeclaration> defs;
   std::vector<MountDeclaration> mounts;
   std::vector<NamespaceDeclaration> namespaceDeclarations;

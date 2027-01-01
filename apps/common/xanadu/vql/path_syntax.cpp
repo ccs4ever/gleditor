@@ -66,7 +66,9 @@ classifyFunctorSteps(const std::span<const PathStep> steps) {
     out.push_back({.dimension     = dimension.dimName,
                    .direction     = dimension.direction,
                    .bidirectional = dimension.isBidir,
-                   .clamp         = step.rangeClamp});
+                   .clamp         = step.rangeClamp
+                                        ? std::optional{toCellClamp(*step.rangeClamp)}
+                                        : std::nullopt});
   }
   return out;
 }

@@ -16,7 +16,8 @@ Vlog Vlog::over(ArenaManifold &arena) {
   const DimRef name    = arena.makeCell("d.name");
   const DimRef open    = arena.makeCell("d.open");
   const DimRef varName = arena.makeCell("d.var-name");
-  return Vlog{arena, clone, grab, step, vars, name, open, varName};
+  const DimRef nilDim  = arena.ensureDimension(kNilDimension);
+  return Vlog{arena, clone, grab, step, vars, name, open, varName, nilDim};
 }
 
 CellRef Vlog::endOfRank(const CellRef from, const DimRef dim,
@@ -37,7 +38,7 @@ CellRef Vlog::makeVar() {
 std::vector<CellRef> Vlog::chainArguments(const CellRef term,
                                           const std::span<const CellRef> args,
                                           const bool aliasLabelled) {
-  CellRef previous = noCell;
+  std::optional<CellRef> previous;
   std::vector<CellRef> seen;
   for (const CellRef arg : args) {
     CellRef actualArg = arg;
@@ -57,10 +58,10 @@ std::vector<CellRef> Vlog::chainArguments(const CellRef term,
                                    DimVector::POS, actualArg));
     }
     seen.push_back(actualArg);
-    if (noCell == previous) {
+    if (!previous) {
       zigzag::expectWritten(m.link(term, grab, DimVector::POS, actualArg));
     } else {
-      zigzag::expectWritten(m.link(previous, step, DimVector::POS, actualArg));
+      zigzag::expectWritten(m.link(*previous, step, DimVector::POS, actualArg));
     }
     previous = actualArg;
   }
@@ -69,9 +70,32 @@ std::vector<CellRef> Vlog::chainArguments(const CellRef term,
 
 CellRef Vlog::makeTerm(const std::string_view functor,
                        const std::span<const CellRef> args) {
+  if (functor == "[]" && args.empty()) return makeNil();
   const auto term = m.makeCell(functor);
   chainArguments(term, args, false);
   return term;
+}
+
+CellRef Vlog::makeNil() {
+  const auto term = m.makeCell("[]");
+  zigzag::expectWritten(m.link(term, nilDim, DimVector::POS, term));
+  return term;
+}
+
+bool Vlog::isNil(const CellRef ref) const noexcept {
+  const CellRef cell = deref(ref);
+  if (!m.contains(cell)) return false;
+  const auto linked = m.linked(cell, nilDim, DimVector::POS);
+  if (linked && *linked == cell) return true;
+  // A nil can cross an arena/store boundary. The destination may name its
+  // nil dimension by a different cell, but the structural marker is the
+  // same: a self-link on the dimension named `d.nil`. Match by that
+  // structural name, never by the ordinary `d.role` classification rank, so
+  // an arbitrary cell with only a role self-link is not nil.
+  for (const auto &edge : m.dimensionsOf(cell)) {
+    if (edge.pos == cell && m.textOf(edge.dim) == kNilDimension) return true;
+  }
+  return false;
 }
 
 std::expected<CellRef, TermRefusal>
@@ -194,6 +218,21 @@ std::optional<CellRef> Vlog::fieldOf(const CellRef term,
   return std::nullopt;
 }
 
+CellRef Vlog::settled(CellRef master) const noexcept {
+  // A value is never lazy itself, so one step is the rule; the bound is for
+  // cells a caller linked by hand.
+  constexpr int bound = 64;
+  for (int turn = 0; turn < bound; ++turn) {
+    if (m.asInt64(master) != lazy->done) return master;
+    const auto memo = m.linked(master, lazy->dim, DimVector::POS);
+    if (!memo || m.linked(*memo, step, DimVector::POS)) return master;
+    const auto value = m.handleTarget(*memo);
+    if (!value) return master;
+    master = m.cloneMaster(*value, clone).value_or(*value);
+  }
+  return master;
+}
+
 bool Vlog::isUnbound(const CellRef ref) const noexcept {
   const auto cell       = deref(ref);
   const bool onVarsRank = m.linked(cell, vars, DimVector::NEG).has_value() ||
@@ -252,21 +291,23 @@ std::vector<CellRef> Vlog::variablesOf(const CellRef term) const {
   return out;
 }
 
-UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
-  const auto x = deref(a);
-  const auto y = deref(b);
-  if (x == y) {
-    return {}; // already the same rank
-  }
-  if (isUnbound(x)) {
-    bind(x, y);
-    return {};
-  }
-  if (isUnbound(y)) {
-    bind(y, x);
-    return {};
-  }
+std::optional<bool> Vlog::truthOf(const CellRef cell) const {
+  const auto kind = m.valueKindOf(cell);
+  if (xanadu::ValueKind::Bool != kind &&
+      (xanadu::ValueKind::None != kind || !argumentsOf(cell).empty()))
+    return std::nullopt;
+  const auto name = m.textOf(cell);
+  if ("true" == name) return true;
+  if ("false" == name) return false;
+  // A store gives a cell it reads back the kind its text looks like, so "on"
+  // and "yes" are of the Boolean kind too, and are still two atoms.
+  if (xanadu::ValueKind::Bool == kind && name.empty()) return m.asBool(cell);
+  return std::nullopt;
+}
 
+std::expected<std::vector<std::pair<CellRef, CellRef>>, UnifyFailure>
+Vlog::unifyLayer(const CellRef x, const CellRef y) const {
+  using Pairs = std::vector<std::pair<CellRef, CellRef>>;
   // Both bound. Numbers compare as bits and never as text: R6 put the
   // canonical bits in the cell beside the rendering precisely so that a query
   // never has to parse, and every NaN having collapsed to one pattern is what
@@ -280,8 +321,12 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
       xanadu::ValueKind::None != m.valueKindOf(y)) {
     if (kind == m.valueKindOf(y) &&
         m.slot(x)->valueBits == m.slot(y)->valueBits) {
-      return {};
+      return Pairs{};
     }
+    // A Boolean another language put inside a term is the atom a clause
+    // writes it as; without this the two would quietly never match.
+    if (const auto truth = truthOf(x); truth && truth == truthOf(y))
+      return Pairs{};
     return std::unexpected{UnifyFailure::ValueMismatch};
   }
 
@@ -323,17 +368,42 @@ UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
     }
   }
 
+  Pairs pairs;
+  pairs.reserve(left->positional.size() + left->named.size());
   for (const auto [l, r] :
        std::views::zip(left->positional, right->positional)) {
-    if (auto unified = unify(l, r); !unified) {
-      return unified;
-    }
+    pairs.emplace_back(l, r);
   }
   for (const auto &[label, l] : left->named) {
     if (const auto other = lookup(*right, label); right->named.end() != other) {
-      if (auto unified = unify(l, other->second); !unified) {
-        return unified;
-      }
+      pairs.emplace_back(l, other->second);
+    }
+  }
+  return pairs;
+}
+
+UnifyResult Vlog::unify(const CellRef a, const CellRef b) {
+  const auto x = deref(a);
+  const auto y = deref(b);
+  if (x == y) {
+    return {}; // already the same rank
+  }
+  if (isUnbound(x)) {
+    bind(x, y);
+    return {};
+  }
+  if (isUnbound(y)) {
+    bind(y, x);
+    return {};
+  }
+
+  const auto pairs = unifyLayer(x, y);
+  if (!pairs) {
+    return std::unexpected{pairs.error()};
+  }
+  for (const auto &[l, r] : *pairs) {
+    if (auto unified = unify(l, r); !unified) {
+      return unified;
     }
   }
   return {};

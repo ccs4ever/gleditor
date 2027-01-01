@@ -907,6 +907,11 @@ TEST(VlaceLowerDataTest, AClosureInADataCellIsReachedByLinksNeverANumber) {
       if (const auto named = rig.arena.asInt64(cell); named && *named > 0)
         EXPECT_FALSE(rig.vm.closureValue(static_cast<zigzag::CellRef>(*named)))
             << "data cell " << cell << " names closure " << *named;
+    // A finished thunk names its value through a reference cell, which the
+    // arena follows as it does a link (vortex/lazy_value.hpp).
+    if (const auto named = rig.core.referenceTarget(cell);
+        named && seen.insert(*named).second)
+      walk.push_back(*named);
     for (const auto &link : rig.arena.dimensionsOf(cell))
       for (const auto next : {link.pos, link.neg})
         if (next != zigzag::noCell && seen.insert(next).second)

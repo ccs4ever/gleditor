@@ -264,16 +264,17 @@ TEST_F(StandaloneLimitsTest, LimitOverridesBothTheStoreAndTheDefault) {
     EXPECT_EQ(row[3], "command line") << name;
     // Over the compiled default, with no store read.
     ran = run(name, "--no-settings --limit vortex.frame.max_depth=900 "
-                    "--limit vql.shape.max_depth=7 --show-limits");
+                    "--limit vortex.shape.max_depth=7 --show-limits");
     ASSERT_EQ(ran.exitCode, 0) << name << ": " << ran.output;
     row = rowOf(ran.output, kDepthRow);
     ASSERT_EQ(row.size(), 4U) << name;
     EXPECT_EQ(row[1], "900") << name;
     EXPECT_EQ(row[3], "command line") << name;
-    EXPECT_EQ(rowOf(ran.output, "vql.shape.max_depth").at(1), "7")
+    EXPECT_EQ(rowOf(ran.output, "vortex.shape.max_depth").at(1), "7")
         << name << " (the flag repeats)";
     // A row the command line did not name keeps its own source.
-    EXPECT_EQ(rowOf(ran.output, "vql.path.max_steps").at(3), "default") << name;
+    EXPECT_EQ(rowOf(ran.output, "vortex.path.max_steps").at(3), "default")
+        << name;
   }
 }
 
@@ -324,7 +325,8 @@ TEST_F(StandaloneLimitsTest, AMalformedLimitIsRefused) {
 TEST_F(StandaloneLimitsTest,
        ShowLimitsListsEveryRowWithItsValueDefaultAndSource) {
   writeStore(settingsDir(), {{std::string{kCyclesRow}, 5000}});
-  const auto ran = run("vlace", "--limit vql.path.max_steps=9 --show-limits");
+  const auto ran =
+      run("vlace", "--limit vortex.path.max_steps=9 --show-limits");
   ASSERT_EQ(ran.exitCode, 0) << ran.output;
   EXPECT_THAT(ran.output, HasSubstr("limit"));
   EXPECT_THAT(ran.output, HasSubstr("value"));
@@ -336,10 +338,10 @@ TEST_F(StandaloneLimitsTest,
   EXPECT_EQ(rowOf(ran.output, kCyclesRow),
             (std::vector<std::string>{std::string{kCyclesRow}, "5000",
                                       "10000000", "store"}));
-  EXPECT_EQ(rowOf(ran.output, "vql.path.max_steps"),
-            (std::vector<std::string>{"vql.path.max_steps", "9", "64",
+  EXPECT_EQ(rowOf(ran.output, "vortex.path.max_steps"),
+            (std::vector<std::string>{"vortex.path.max_steps", "9", "64",
                                       "command line"}));
-  EXPECT_EQ(rowOf(ran.output, "vql.shape.max_depth").at(3), "default")
+  EXPECT_EQ(rowOf(ran.output, "vortex.shape.max_depth").at(3), "default")
       << "a seeded store holds every row, so only a value that differs from "
          "the compiled default reads as the store's";
 }
@@ -359,13 +361,13 @@ TEST_F(StandaloneLimitsTest, EveryReplHasALimitsCommand) {
                      {"vicon", ":limits\n:quit\n"}};
   for (const auto &[program, input] : repls) {
     const auto ran =
-        run(program, "--limit vql.path.max_steps=9", std::nullopt, input);
+        run(program, "--limit vortex.path.max_steps=9", std::nullopt, input);
     EXPECT_EQ(ran.exitCode, 0) << program << ": " << ran.output;
     const auto depth = rowOf(ran.output, kDepthRow);
     ASSERT_EQ(depth.size(), 4U) << program << ": " << ran.output;
     EXPECT_EQ(depth[1], "600") << program;
     EXPECT_EQ(depth[3], "store") << program;
-    EXPECT_EQ(rowOf(ran.output, "vql.path.max_steps").at(3), "command line")
+    EXPECT_EQ(rowOf(ran.output, "vortex.path.max_steps").at(3), "command line")
         << program;
   }
 }
@@ -377,7 +379,7 @@ TEST_F(StandaloneLimitsTest, AReplReadsAChangedStoreBeforeTheNextEvaluation) {
   xanadu::UserPermascroll::Config config;
   config.storageDir = permascrollDir();
   auto opened       = xanadu::ProgramLimits::open(
-      {.settingsPath = dir.string(), .overrides = {"vql.path.max_steps=9"}},
+      {.settingsPath = dir.string(), .overrides = {"vortex.path.max_steps=9"}},
       diagnostics, std::make_shared<xanadu::UserPermascroll>(config));
   ASSERT_TRUE(opened) << opened.error();
   EXPECT_EQ(opened->get().frame.maxDepth, 600U);

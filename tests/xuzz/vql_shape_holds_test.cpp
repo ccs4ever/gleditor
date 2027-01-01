@@ -1,9 +1,9 @@
 // P1 ShapeHolds: the opcode that tests whether a cell holds a shape handle's
 // rules, read from the shape's cells, and the wiring of a path as a shape
-// target (d.vql.via) through the bounded walker. The match reading is the
-// compiled predicate's (a captured scalar compared by value, d.vql.void never
-// matching, an unbound `$name` a binder), the witnesses are checked where the
-// shape is specialised, where it runs and where settle() copies it out, and
+// target (d.vortex.via) through the bounded walker. The match reading is the
+// compiled predicate's (a captured scalar compared by value, d.vortex.void
+// never matching, an unbound `$name` a binder), the witnesses are checked where
+// the shape is specialised, where it runs and where settle() copies it out, and
 // every place a new opcode must be known is pinned.
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -373,13 +373,13 @@ TEST_F(VQLShapeHoldsTest, ThePathStepCeilingIsHonouredByMintAndByTheOpcode) {
       handleOf("let $s := { +d.tag: /+d.items/+d.items } return $s");
   ShapeLimits lowered  = {};
   lowered.maxPathSteps = 1;
-  EXPECT_THAT(refused(a, handle, lowered), HasSubstr("vql.path.max_steps"));
+  EXPECT_THAT(refused(a, handle, lowered), HasSubstr("vortex.path.max_steps"));
   // And a mint under a lowered ceiling refuses before any cell.
   ShapeLimits engineLimits  = engine.shapeLimits();
   engineLimits.maxPathSteps = 1;
   engine.setShapeLimits(engineLimits);
   EXPECT_THAT(refusal("let $s := { +d.tag: /+d.items/+d.items } return $s"),
-              HasSubstr("vql.path.max_steps"));
+              HasSubstr("vortex.path.max_steps"));
 }
 
 TEST_F(VQLShapeHoldsTest, TheRuleCeilingIsHonouredByTheOpcode) {
@@ -408,10 +408,11 @@ TEST_F(VQLShapeHoldsTest, ANegativeCeilingOrAMissingOperandRefuses) {
   const auto op     = vm.mintOpcode(OpcodeKind::ShapeHolds);
   core.bindInput(op, a);
   core.bindInput(op, handle);
+  core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindOutput(op, arena.makeCell());
   const auto short_ = vm.step(vm.spawnCursor(op));
   EXPECT_FALSE(short_.success);
-  EXPECT_THAT(short_.errorMessage, HasSubstr("ceilings"));
+  EXPECT_THAT(short_.errorMessage, HasSubstr("rejects 3 input operand(s)"));
   const auto negative = vm.mintOpcode(OpcodeKind::ShapeHolds);
   core.bindInput(negative, a);
   core.bindInput(negative, handle);
@@ -573,7 +574,7 @@ TEST_F(VQLShapeHoldsTest, ALateRuleRefusesByNameInsteadOfReadingAsPresence) {
   engine.setVariable("two", std::vector<CellRef>{a, b});
   const auto handles = run("for $i in $two let $s := { +d.tag: $i } return $s");
   ASSERT_EQ(handles.size(), 2u);
-  EXPECT_THAT(refused(a, handles.front()), HasSubstr("d.vql.late"));
+  EXPECT_THAT(refused(a, handles.front()), HasSubstr("d.vortex.late"));
 }
 
 TEST_F(VQLShapeHoldsTest, ASettledHandleCarriesItsPathAndAnswersAfterwards) {
@@ -706,8 +707,8 @@ TEST_F(VQLShapeHoldsTest, NestedRulesAreChargedToo) {
   EXPECT_EQ(inner.cycles, 1 + 1 + 2);
 }
 
-// A composed nest reads its inner rules through a d.vql.nested box instead of
-// a copy of them, and they cost what the copy's cost: one cycle each.
+// A composed nest reads its inner rules through a d.vortex.nested box instead
+// of a copy of them, and they cost what the copy's cost: one cycle each.
 TEST_F(VQLShapeHoldsTest, ASharedNestsRulesAreChargedAsTheCopysAre) {
   const auto literal  = handleOf("let $s := { +d.tag: { +d.sub, +d.tag } } "
                                   "return $s");

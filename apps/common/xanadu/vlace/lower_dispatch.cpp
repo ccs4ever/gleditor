@@ -45,6 +45,8 @@ Lowered<Operand> toWhnf(LowerContext &ctx, Operand value, SourceLocation loc) {
 
 Lowered<Operand> lowerExpr(LowerContext &ctx, const ExprNode &e) {
   const SourceLocation loc = e.loc;
+  if (auto bounded = lowerBoundedForm(ctx, e)) return std::move(*bounded); // L9
+  if (auto direct = lowerHandOver(ctx, e)) return std::move(*direct);      // L9
   return std::visit(
       [&](const auto &node) -> Lowered<Operand> {
         using T = std::decay_t<decltype(node)>;
@@ -79,6 +81,14 @@ Lowered<Operand> lowerExpr(LowerContext &ctx, const ExprNode &e) {
 Lowered<std::optional<Operand>> lowerExprTail(LowerContext &ctx,
                                               const ExprNode &e) {
   const SourceLocation loc = e.loc;
+  if (auto bounded = lowerBoundedForm(ctx, e)) { // L9
+    if (!*bounded) return std::unexpected(bounded->error());
+    return std::optional<Operand>{**bounded};
+  }
+  if (auto direct = lowerHandOver(ctx, e)) { // L9
+    if (!*direct) return std::unexpected(direct->error());
+    return std::optional<Operand>{**direct};
+  }
   if (const auto *ifExpr = std::get_if<EIf>(&e.node))
     return lowerIfTail(ctx, *ifExpr, loc);
   if (const auto *letExpr = std::get_if<ELet>(&e.node))
@@ -150,9 +160,13 @@ Lowered<std::optional<Operand>> lowerProgram(LowerContext &ctx,
 
 Lowered<Operand> resolveGlobalName(LowerContext &ctx, std::string_view name,
                                    SourceLocation loc) {
+  if (name == openArgumentName)
+    return fail(CompileError::UnexpectedToken, std::string{openArgumentRefusal},
+                loc);
   if (auto r = lookupTopLevel(ctx, name, loc)) return *r;     // L2
   if (auto r = lowerFieldAccessor(ctx, name, loc)) return *r; // L4
   if (auto r = lowerIoBuiltin(ctx, name, loc)) return *r;     // L6
+  if (auto r = lowerForeignVerb(ctx, name, loc)) return *r;   // L9
   if (auto r = lowerXanaduBuiltin(ctx, name, loc)) return *r; // L7
   if (auto r = lowerEffectBuiltin(ctx, name, loc)) return *r; // L8
   return fail(CompileError::UnboundIdentifier,

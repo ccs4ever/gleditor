@@ -198,14 +198,14 @@ FontManager::~FontManager() {
 }
 
 FontResult FontManager::findFont(const std::string &fontSpec) {
-  if (const auto it = cache_.find(fontSpec); it != cache_.end()) {
-    return it->second;
+  if (const auto found = cache_.find(fontSpec); found != cache_.end()) {
+    return found->second.result;
   }
   const auto pointSize = parseFontSpec(fontSpec).pointSize;
   auto font = resolveFontPath(fontSpec).and_then([&](const std::string &path) {
     return openFace(ftLib_, path, pointSize);
   });
-  cache_.emplace(fontSpec, font);
+  cache_.emplace(fontSpec, CachedFont{font});
   return font;
 }
 
@@ -261,15 +261,15 @@ FontResult FontManager::getFallbackFont(const FontFacePtr &primaryFont,
     return std::unexpected{FontError::NoPrimary};
   }
   const auto cacheKey = std::format("{}_{:#x}", primaryFont->key(), codepoint);
-  if (const auto it = fallbackCache_.find(cacheKey);
-      it != fallbackCache_.end()) {
-    return it->second;
+  if (const auto found = fallbackCache_.find(cacheKey);
+      found != fallbackCache_.end()) {
+    return found->second.result;
   }
   auto fallback = fallbackPathFor(*primaryFont, codepoint)
                       .and_then([&](const std::string &path) {
                         return openFace(ftLib_, path, primaryFont->pointSize());
                       });
-  fallbackCache_.emplace(cacheKey, fallback);
+  fallbackCache_.emplace(cacheKey, CachedFont{fallback});
   return fallback;
 }
 

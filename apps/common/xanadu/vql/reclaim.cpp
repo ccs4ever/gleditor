@@ -176,7 +176,7 @@ VQLEngine::reclaim(std::vector<zigzag::CellRef> &results) {
           if (const auto ends = viewEndsOf(arena(), *viewDims, cell);
               ends && viewHandleIsFresh(arena(), *viewDims, cell, *ends)) {
             reach(ends->source);
-            reach(ends->view);
+            reach(ends->shape);
             views.push_back(cell);
           }
         // Not only the handles the compiler's table records: a handle a host

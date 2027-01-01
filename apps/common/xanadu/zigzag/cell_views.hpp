@@ -66,6 +66,13 @@ present(const CellRef ref) noexcept {
   return gleditor::fromSentinel<noCell>(ref);
 }
 
+/// An optional CellRef in its wire encoding (VM registers, packed records):
+/// nullopt becomes noCell. The inverse of present().
+[[nodiscard]] constexpr CellRef
+toWire(const std::optional<CellRef> ref) noexcept {
+  return gleditor::toSentinel<noCell>(ref);
+}
+
 /// @p from's neighbour along @p dim, or nullopt, for composing graph hops.
 template <CellGraph M>
 [[nodiscard]] constexpr std::optional<CellRef>

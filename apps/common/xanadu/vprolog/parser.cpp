@@ -4,7 +4,10 @@
  */
 #include "common/xanadu/vprolog/parser.hpp"
 
+#include <initializer_list>
 #include <sstream>
+
+#include "common/xanadu/shape_literal.hpp"
 
 namespace xanadu::vprolog {
 
@@ -44,6 +47,8 @@ std::optional<InfixOp> getInfixOp(TokenKind kind) {
     return InfixOp{.prec = 1100, .assoc = Assoc::XFY, .name = ";"};
   case TokenKind::Arrow:
     return InfixOp{.prec = 1050, .assoc = Assoc::XFY, .name = "->"};
+  case TokenKind::SoftArrow:
+    return InfixOp{.prec = 1050, .assoc = Assoc::XFY, .name = "*->"};
   case TokenKind::Comma:
     return InfixOp{.prec = 1000, .assoc = Assoc::XFY, .name = ","};
   case TokenKind::Equal:
@@ -54,6 +59,14 @@ std::optional<InfixOp> getInfixOp(TokenKind kind) {
     return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "=="};
   case TokenKind::StrictNotEqual:
     return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "\\=="};
+  case TokenKind::OrderLess:
+    return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "@<"};
+  case TokenKind::OrderGreater:
+    return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "@>"};
+  case TokenKind::OrderNotAfter:
+    return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "@=<"};
+  case TokenKind::OrderNotBefore:
+    return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "@>="};
   case TokenKind::Univ:
     return InfixOp{.prec = 700, .assoc = Assoc::XFX, .name = "=.."};
   case TokenKind::Is:
@@ -94,6 +107,8 @@ std::optional<InfixOp> getInfixOp(TokenKind kind) {
     return InfixOp{.prec = 400, .assoc = Assoc::YFX, .name = ">>"};
   case TokenKind::Power:
     return InfixOp{.prec = 200, .assoc = Assoc::XFX, .name = "**"};
+  case TokenKind::Caret:
+    return InfixOp{.prec = 200, .assoc = Assoc::XFY, .name = "^"};
   default:
     return std::nullopt;
   }
@@ -114,6 +129,15 @@ std::optional<PrefixOp> getPrefixOp(TokenKind kind) {
   default:
     return std::nullopt;
   }
+}
+
+/// Whether @p kind ends a term, so that an operator before it stands alone:
+/// the `<` of compare(<, X, Y).
+bool endsTerm(const TokenKind kind) {
+  return kind == TokenKind::Comma || kind == TokenKind::CloseParen ||
+         kind == TokenKind::CloseBracket || kind == TokenKind::CloseBrace ||
+         kind == TokenKind::Pipe || kind == TokenKind::Dot ||
+         kind == TokenKind::EndOfFile;
 }
 
 void extractConjunction(const Term &t, std::vector<Term> &out) {
@@ -220,9 +244,25 @@ Term Parser::parseTerm(int maxPrecedence) {
   Term left;
   if (prefOp && prefOp->prec <= maxPrecedence) {
     advance();
+    if (endsTerm(peek().kind)) return Term(Atom{std::string(prefOp->name)});
     int rightPrec =
         (prefOp->assoc == Assoc::FY) ? prefOp->prec : prefOp->prec - 1;
-    Term operand = parseTerm(rightPrec);
+    Term operand;
+    if ((tok.is(TokenKind::Minus) || tok.is(TokenKind::Plus)) &&
+        peek().is(TokenKind::OpenParen) &&
+        tok.loc.offset + tok.text.size() == peek().loc.offset) {
+      advance();
+      auto args = parseArgumentList();
+      expect(TokenKind::CloseParen, "Expected ')' after arguments");
+      // `-(1, 2)` is the operator's name with its arguments.
+      if (args.size() != 1)
+        return parseInfix(Term(Compound{.functor = std::string(prefOp->name),
+                                        .args    = std::move(args)}),
+                          maxPrecedence);
+      operand = std::move(args.front());
+    } else {
+      operand = parseTerm(rightPrec);
+    }
     // `-4` is a negative number, as in ISO Prolog, not the compound -(4): the
     // lowered arithmetic reads a variable's value as a number, and a compound
     // bound to it (classify(-42, C), N < 0) would never compare.
@@ -238,7 +278,10 @@ Term Parser::parseTerm(int maxPrecedence) {
     left = parsePrimary();
   }
 
-  // Infix operator loop
+  return parseInfix(std::move(left), maxPrecedence);
+}
+
+Term Parser::parseInfix(Term left, const int maxPrecedence) {
   while (true) {
     Token nextTok = peek();
     auto infOp    = getInfixOp(nextTok.kind);
@@ -296,16 +339,136 @@ Term Parser::parsePrimary() {
     return parseList();
   case TokenKind::OpenParen:
     return parseParenthesized();
+  case TokenKind::Dimension:
+    return dimensionTerm(tok);
   case TokenKind::OpenBrace: {
+    if (inShape()) return parseShape();
     Term inner = parseTerm(1200);
     expect(TokenKind::CloseBrace, "Expected '}' after block term");
     return Term(Compound{.functor = "{}", .args = {inner}});
   }
   default:
+    // An operator as an atom or by its name with arguments: maplist(<, L),
+    // +(1, 2).
+    if (tok.kind != TokenKind::Comma &&
+        (getInfixOp(tok.kind) || getPrefixOp(tok.kind))) {
+      const std::string name{tokenKindName(tok.kind)};
+      if (peek().is(TokenKind::OpenParen) &&
+          tok.loc.offset + tok.text.size() == peek().loc.offset) {
+        advance();
+        auto args = parseArgumentList();
+        expect(TokenKind::CloseParen, "Expected ')' after arguments");
+        return Term(Compound{.functor = name, .args = std::move(args)});
+      }
+      if (endsTerm(peek().kind)) return Term(Atom{name});
+    }
     throw ParseError(std::string("Unexpected token '") + std::string(tok.text) +
                          "'",
                      tok.loc);
   }
+}
+
+// -- Shape literals ----------------------------------------------------------
+
+struct Parser::ShapeSyntax {
+  using Expr  = Term;
+  using Error = ParseError;
+
+  Parser &parser;
+  SourceLocation loc;
+
+  bool take(const ShapeMark mark) {
+    switch (mark) {
+    case ShapeMark::All:
+      return take({TokenKind::Star});
+    case ShapeMark::Nothing:
+      return take({TokenKind::Cut, TokenKind::Star});
+    case ShapeMark::Not:
+      return take({TokenKind::Cut});
+    case ShapeMark::Value:
+      return take({TokenKind::Colon});
+    case ShapeMark::Default:
+      return take({TokenKind::Default});
+    case ShapeMark::Computed:
+      return take({TokenKind::ColonEqual});
+    case ShapeMark::Pivot:
+      return take({TokenKind::LessEqual, TokenKind::Greater});
+    }
+    return false;
+  }
+  std::optional<std::string> dimension() {
+    if (!parser.peek().is(TokenKind::Dimension)) return std::nullopt;
+    return std::string{parser.advance().text};
+  }
+  std::expected<Expr, Error> value() { return parser.parseTerm(999); }
+  static bool plain(const Expr &value) {
+    // Vprolog's truth values are two atoms; any other names a predicate.
+    const auto *atom = std::get_if<Atom>(&value.node);
+    return std::holds_alternative<Number>(value.node) ||
+           std::holds_alternative<String>(value.node) ||
+           (atom != nullptr && (atom->name == "true" || atom->name == "false"));
+  }
+  static Expr text(std::string text) { return String{std::move(text)}; }
+  static Expr call(const std::string_view routine, std::vector<Expr> args) {
+    return Compound{.functor = std::string{routine},
+                    .args    = std::move(args),
+                    .literal = true};
+  }
+  [[nodiscard]] Error error(const std::string &message) const {
+    return {message, loc};
+  }
+
+private:
+  bool take(const std::initializer_list<TokenKind> kinds) {
+    Lexer ahead = parser.lexer_;
+    for (const auto kind : kinds)
+      if (!ahead.nextToken().is(kind)) return false;
+    parser.lexer_ = std::move(ahead);
+    return true;
+  }
+};
+
+Term Parser::dimensionTerm(const Token &token) {
+  ShapeSyntax syntax{*this, token.loc};
+  return dimensionValue(syntax, std::string{token.text});
+}
+
+bool Parser::inShape() const {
+  Lexer ahead       = lexer_;
+  std::size_t depth = 1;
+  Token token       = ahead.nextToken();
+  for (bool opens = true; depth > 0;) {
+    if (token.is(TokenKind::EndOfFile) || token.is(TokenKind::Error))
+      return false;
+    Token next = ahead.nextToken();
+    if (opens && (token.is(TokenKind::Dimension) ||
+                  (token.is(TokenKind::Star) && endsTerm(next.kind)) ||
+                  (token.is(TokenKind::Cut) && (next.is(TokenKind::Dimension) ||
+                                                next.is(TokenKind::Star)))))
+      return true;
+    if (token.is(TokenKind::OpenParen) || token.is(TokenKind::OpenBracket) ||
+        token.is(TokenKind::OpenBrace))
+      ++depth;
+    if (token.is(TokenKind::CloseParen) || token.is(TokenKind::CloseBracket) ||
+        token.is(TokenKind::CloseBrace))
+      --depth;
+    opens = depth == 1 && token.is(TokenKind::Comma);
+    token = std::move(next);
+  }
+  return false;
+}
+
+Term Parser::parseShape() {
+  ShapeSyntax syntax{*this, peek().loc};
+  std::vector<Term> rules;
+  do {
+    syntax.loc = peek().loc;
+    auto rule  = readShapeRule(syntax);
+    if (!rule) throw ParseError(rule.error());
+    rules.push_back(std::move(*rule));
+  } while (match(TokenKind::Comma));
+  expect(TokenKind::CloseBrace, "Expected ',' or '}' after a shape rule");
+  return combinedShape(syntax, std::move(rules));
 }
 
 std::vector<Term> Parser::parseArgumentList() {
@@ -384,7 +547,17 @@ std::string formatTerm(const Term &term) {
     oss << "]";
   } else if (const auto *comp = term.asCompound()) {
     if (comp->functor == "." && comp->args.size() == 2) {
-      oss << formatTerm(term.canonicalizeList());
+      oss << "[" << formatTerm(comp->args[0]);
+      const Term *rest = &comp->args[1];
+      for (const auto *more = rest->asCompound();
+           more != nullptr && more->functor == "." && more->args.size() == 2;
+           more = rest->asCompound()) {
+        oss << ", " << formatTerm(more->args[0]);
+        rest = &more->args[1];
+      }
+      if (const auto *end = rest->asAtom(); end == nullptr || end->name != "[]")
+        oss << " | " << formatTerm(*rest);
+      oss << "]";
     } else if (comp->args.size() == 2 &&
                (comp->functor == "=" || comp->functor == "is" ||
                 comp->functor == "+" || comp->functor == "-" ||

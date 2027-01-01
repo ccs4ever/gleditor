@@ -36,12 +36,12 @@ planShapeProject(zigzag::vortex::VortexCore &core, const ShapeDimensions &shape,
     }
     if (rule.kind == shapeKindDefault)
       return std::unexpected{std::format(
-          "VQL project accepts dimension masks; a default rule '{}' assigns a "
+          "project accepts dimension masks; a default rule '{}' assigns a "
           "value only where the edge is absent, so use apply_shape",
           rule.dimension)};
     if (ruleTargetOf(core.arena(), shape, rule.cell).any())
       return std::unexpected{std::format(
-          "VQL project accepts dimension masks; use apply_shape for target "
+          "project accepts dimension masks; use apply_shape for target "
           "assignments (shape rule '{}')",
           rule.dimension)};
     const auto fold = [&](const DimVector direction) {

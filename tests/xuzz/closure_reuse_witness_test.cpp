@@ -165,7 +165,8 @@ std::size_t rootOffset(Harness &h) {
 std::optional<Harness::Made> mintAt(Harness &h, const CellRef number,
                                     const std::int64_t captured,
                                     const std::size_t offset) {
-  const auto wanted = *h.arena.denseOf(number) - offset;
+  // Not denseOf(number): the arena no longer holds the cell the number named.
+  const auto wanted = (number - zigzag::ArenaManifold::refOf(0)) - offset;
   while (h.arena.cellCount() < wanted) (void)h.arena.makeCell("padding");
   if (h.arena.cellCount() != wanted) return std::nullopt;
   const auto made = h.makeClosure(captured);

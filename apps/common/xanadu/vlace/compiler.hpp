@@ -33,6 +33,8 @@ class LowerState;
 } // namespace xanadu::vlace::lower
 
 namespace xanadu::vlace {
+class TypeChecker;
+
 /// A host-side view of a runtime value read back from an arena cell.
 struct Value;
 using ValuePtr = std::shared_ptr<Value>;
@@ -118,6 +120,39 @@ public:
   /// the first time and found by path after: what `import "std:fun"` names,
   /// in place of a prelude prepended to a program's source.
   [[nodiscard]] std::expected<zigzag::CellRef, EvalError> installPrelude();
+  /// Declares in @p checker every name @p prog imports, as its module types
+  /// it (OAF-23 step 3): a VLACE value or constructor by the scheme its
+  /// `vlace.types` payload carries, another frontend's Routine or Generator
+  /// by its arity alone. A module or name that is not there is left for
+  /// lowering to refuse. Run before checkProgram.
+  ///
+  /// An unsigned import of another frontend's export that answers a stream is
+  /// a function to the list of its answers. With @p listedAsOne it is typed
+  /// as answering one value instead, and its name is added to the vector: a
+  /// program that checks only so uses a list of answers as one answer.
+  [[nodiscard]] std::expected<void, EvalError>
+  declareImportTypes(TypeChecker &checker, const Program &prog,
+                     std::vector<std::string> *listedAsOne = nullptr);
+
+  // -- The Vlog bridge (OAF-23 step 5)
+  // ----------------------------------------------------
+
+  /// @p value forced deeply on the VM and rebuilt as a fresh Vlog term on
+  /// this core, the shape Vprolog, Vicon and VAgent beliefs share: a
+  /// constructor its tag as functor and its fields as arguments, with no
+  /// arity header and no thunk slots; `Cons`/`Nil` the list `'.'`/`[]`;
+  /// `True`/`False` and a Bool the atoms `true`/`false`; an Int, Float or
+  /// String a cell holding it. A function, a reference or a partial
+  /// constructor has no term and is refused.
+  [[nodiscard]] std::expected<zigzag::CellRef, EvalError>
+  toVlogTerm(const ValuePtr &value);
+  /// The Vlog term @p term (dereferenced through its bindings) rebuilt as a
+  /// fresh VLACE term on this core, toVlogTerm's inverse, and read back: a
+  /// compound its functor as the tag, the list `'.'`/`[]` as `Cons`/`Nil`,
+  /// the atoms `true`/`false` as Bool, any other atom a String. An unbound
+  /// variable has no value and is refused.
+  [[nodiscard]] std::expected<ValuePtr, EvalError>
+  fromVlogTerm(zigzag::CellRef term);
 
   [[nodiscard]] zigzag::vortex::VortexCore &core() noexcept { return core_; }
   [[nodiscard]] zigzag::vortex::VortexVM &vm() noexcept { return vm_; }

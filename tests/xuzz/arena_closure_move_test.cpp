@@ -322,7 +322,7 @@ TEST(ClosureWitnessTest, TheRootRecordsTheEpochOfItsOwnCell) {
   advanceEpoch(h);
   const auto made = h.makeClosure(3);
   const auto box  = witnessBoxOf(h, made.closure);
-  ASSERT_TRUE(box) << "the root carries a witness box on d.vql.epoch";
+  ASSERT_TRUE(box) << "the root carries a witness box on d.vortex.epoch";
   const auto epoch = h.arena.epochOfCell(made.closure);
   ASSERT_TRUE(epoch);
   EXPECT_NE(*epoch, ArenaManifold::ReleaseEpoch{0});

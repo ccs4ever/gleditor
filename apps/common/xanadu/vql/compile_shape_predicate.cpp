@@ -229,6 +229,37 @@ VQLCompiler::compileShapePredicateValue(const ValueExpr &expression,
   return std::nullopt;
 }
 
+std::optional<CellRef> VQLCompiler::compileBareTest(const ValueExpr &expression,
+                                                    const CellRef candidate) {
+  if (const auto named = compileShapePredicateValue(expression, candidate))
+    return named;
+  // The truth of a value is that of its first cell, but every cell may be the
+  // shape.
+  std::optional<CellRef> truth;
+  std::vector<CellRef> whole;
+  const auto *call =
+      std::get_if<std::shared_ptr<FunctionInvocation>>(&expression.kind);
+  const auto *closure =
+      std::get_if<std::shared_ptr<RuntimeClosureInvocation>>(&expression.kind);
+  if (call && *call &&
+      (definitions_.contains((*call)->name) || isImported((*call)->name)))
+    whole = compileArgument(expression, candidate);
+  else if (closure && *closure)
+    whole = compileClosureInvocation(**closure, ambientContext_,
+                                     zigzag::vortex::ClosureCallMode::Explicit);
+  else
+    truth = compileValueExpr(expression, candidate);
+  if (!whole.empty()) truth = emitFirstCell(whole.front());
+  if (!truth) return std::nullopt;
+  if (const auto named = shapePredicateOfCell(*truth, candidate)) return named;
+  if (const auto *spelled = std::get_if<std::string>(&expression.kind))
+    whole =
+        cellsHeldBy(spelled->starts_with('$') ? spelled->substr(1) : *spelled);
+  return !whole.empty() && mayBeUnseenShape(expression)
+             ? emitValueTest(whole, *truth, candidate)
+             : *truth;
+}
+
 std::optional<ShapeLiteral>
 VQLCompiler::shapeNamedByTarget(const ValueExpr &target) {
   if (const auto *spelled = std::get_if<std::string>(&target.kind)) {

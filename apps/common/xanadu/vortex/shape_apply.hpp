@@ -12,8 +12,8 @@
  *  - a wildcard drops every pending assignment, and a later rule on the same
  *    signed edge replaces an earlier one, whatever that later rule carries;
  *  - an assignment is a signed, non-negated, single-direction dimension rule
- *    carrying a scalar (d.vql.target) or a path (d.vql.via); a void or binder
- *    rule assigns nothing and only takes part in the mask;
+ *    carrying a scalar (d.vortex.target) or a path (d.vortex.via); a void or
+ *    binder rule assigns nothing and only takes part in the mask;
  *  - a negated or bidirectional rule that carries a target is refused, as
  *    "shape assignments require one signed dimension rule" is;
  *  - a nested, pivot, computed or late rule is refused by name, and so is an

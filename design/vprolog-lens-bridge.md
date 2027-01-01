@@ -124,7 +124,7 @@ lens, the argument carries its spec. `lens_open(Spec, Root)` accepts:
 | `git(Path)` / `cfg(Path)` / `log(Path)` | `git:` / `cfg:` / `log:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `journal` / `journal(Unit)`             | `journal:` / `journal:<unit>` (`lens_uri.cpp:93-96`)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `meta(Label)`                           | the `MetaSource` fold path (D9) — **not** an `openLensUri` scheme (`kSchemes` refuses it, `lens_uri.cpp:42-45`)                                                                                                                                                                                                                                                                                                                                                                         |
-| `union([Spec, …])`                      | one `openLensUri` child per list element — `lowerTerm` canonicalizes `[a,b]` to `.(a,.(b,[]))` (`compiler.cpp:74-76`), so the arm decodes the `.`-chain; the \`                                                                                                                                                                                                                                                                                                                         |
+| `union([Spec, …])`                      | one `openLensUri` child per list element — `lowerTerm` canonicalizes `[a,b]` to `.(a,.(b,[]))` (`compiler.cpp:74-76`), so the arm decodes the `.`-chain; the `\|`-delimited sub-grammar (the least xanalogical form) disappears into list syntax, VPL's `⎕UNION` rank analog                                                                                                                                                                                                            |
 | `kw(Spec)`                              | any other functor → the `registerLensScheme` keyword registry (VQL's Q1 row, shared)                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 The spec term lowers like any argument — `dir('/x')` is `Compound{"dir", [String "/x"]}`
@@ -479,8 +479,8 @@ find_key(Dir, Key, Child) :-
     lens_key(Child, Key), !.        % lens_key fails on attr cells — the ! is honest
 
 % mount a delegate, read commit texts, unmount, keep walking —
-% "back" is a bound variable (no findall/3 exists — enumerate at the ?-
-% prompt or accumulate through a recursive clause). unmount_if is the
+% "back" is a bound variable (gather with findall/3, or enumerate at the ?-
+% prompt). unmount_if is the
 % re-fire idiom: a bare trailing lens_unmount would FAIL on the second
 % child (no mount left to drop), pruning every alternative after the
 % first; the wrapper makes "gone" a success.

@@ -129,8 +129,11 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
   if (kind == OpcodeKind::CopyCellRefs) {
     sources.reserve(targetSlots.size());
     for (std::size_t index = 0; index < targetSlots.size(); ++index) {
-      const CellRef source =
-          index < sourceSlots.size() ? sourceSlots[index] : noCell;
+      if (index >= sourceSlots.size()) {
+        sources.push_back({.scalar = std::nullopt});
+        continue;
+      }
+      const CellRef source = sourceSlots[index];
       if (isGroupsPort(source))
         return refuse("generic copy cannot read a private Groups port");
       if (groupIteratorSlots_.contains(source)) {
@@ -170,7 +173,7 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
       if (iteratorSlots_.contains(target)) iterators_.erase(target);
       if (groupIteratorSlots_.contains(target)) groupIterators_.erase(target);
       groupIteratorSlots_.erase(target);
-      outputs.emplace_back(static_cast<std::int64_t>(noCell));
+      outputs.emplace_back(registerOf(std::nullopt));
       continue;
     }
 
@@ -183,7 +186,7 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
       cellReferences_.erase(target);
       streams_.insert_or_assign(target, source.stream);
       iterators_.erase(target);
-      outputs.emplace_back(static_cast<std::int64_t>(noCell));
+      outputs.emplace_back(registerOf(std::nullopt));
     } else if (source.kind == SourceSnapshot::Kind::GroupIterator) {
       iteratorSlots_.insert(target);
       groupIteratorSlots_.insert(target);
@@ -194,7 +197,7 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
       streamSlots_.erase(target);
       streams_.erase(target);
       iterators_.erase(target);
-      outputs.emplace_back(static_cast<std::int64_t>(noCell));
+      outputs.emplace_back(registerOf(std::nullopt));
     } else if (source.kind == SourceSnapshot::Kind::Iterator) {
       iteratorSlots_.insert(target);
       groupIteratorSlots_.erase(target);
@@ -206,7 +209,7 @@ ExecutionResult VortexVM::executeCellRefCopy(const OpcodeKind kind,
         iterators_.erase(target);
       streamSlots_.erase(target);
       streams_.erase(target);
-      outputs.emplace_back(static_cast<std::int64_t>(noCell));
+      outputs.emplace_back(registerOf(std::nullopt));
     } else {
       clearTypedRegister(target);
       // A source slot that names no cell copies as absent, a value, so the
@@ -452,7 +455,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     const auto found = iterators_.find(source);
     if (found == iterators_.end() || !found->second)
       return invalidStreamOperation("IteratorNext iterator is not initialized");
-    if (!found->second.unique())
+    if (found->second.use_count() != 1) // unique() is gone in C++20
       found->second = std::make_shared<IteratorState>(*found->second);
 
     std::optional<CellRef> item;
@@ -504,7 +507,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     streams_.erase(itemSlot);
     iterators_.erase(itemSlot);
     writeCellReferences(std::span<const CellRef>{&itemSlot, 1},
-                        {static_cast<std::int64_t>(item.value_or(noCell))});
+                        {registerOf(item)});
     core_.writeValue(presentSlot, 0, std::nullopt, CellValue{item.has_value()});
     cellReferences_.erase(presentSlot);
     streamSlots_.erase(presentSlot);
@@ -816,7 +819,8 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
                          "ProjectTopology");
   }
   case OpcodeKind::ApplyPath: {
-    // Inputs: the subjects, the path handle, the step ceiling. This is a
+    // Inputs: the subjects, the path handle and the step ceiling (the VM's
+    // own when it is left out). This is a
     // stream opcode and not a Vortex loop for the reason walkPath is C++: it
     // is the body of a query step run once per candidate cell, and it needs the
     // arena's linked read, its work budget and its proxy minting.
@@ -831,10 +835,13 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
       return std::nullopt;
     };
     const auto handle  = handleCellOf(OpcodeKind::ApplyPath, inputs);
-    const auto ceiling = integerAt(2);
+    const auto ceiling = inputs.size() > 2
+                             ? integerAt(2)
+                             : std::optional{static_cast<std::int64_t>(
+                                   shapeLimits_.maxPathSteps)};
     if (!handle)
       return invalidStreamOperation(
-          "VQL a handle operand that is not a path handle: it names no cell of "
+          "a handle operand that is not a path handle: it names no cell of "
           "this arena (ApplyPath takes the path's own cell)");
     if (!ceiling || *ceiling < 0)
       return invalidStreamOperation(
@@ -842,7 +849,7 @@ VortexVM::executeStreamOpcode(const OpcodeKind kind, const CellRef opcode,
     const auto dims = zigzag::vortex::findPathDimensions(core_);
     if (!dims)
       return invalidStreamOperation(
-          "VQL a path handle was applied but no path was ever made here");
+          "a path handle was applied but no path was ever made here");
 
     std::vector<CellRef> subjects;
     const CellRef in = inputs.front();

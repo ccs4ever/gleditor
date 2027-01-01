@@ -10,6 +10,7 @@
 #include <variant>
 
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/vortex/shape_cells.hpp"
 #include "common/xanadu/vortex/vortex_comparison.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/query_scalar.hpp"
@@ -28,7 +29,7 @@ std::unexpected<PathRefusal> refuse(const PathRefusalKind kind,
 
 std::unexpected<PathRefusal> beyondTier(const std::string_view what) {
   return refuse(PathRefusalKind::BeyondFunctorTier,
-                std::format("VQL a rootless path value holds only signed "
+                std::format("a rootless path value holds only signed "
                             "dimension steps and literal clamps: {} is beyond "
                             "that",
                             what));
@@ -36,20 +37,20 @@ std::unexpected<PathRefusal> beyondTier(const std::string_view what) {
 
 std::unexpected<PathRefusal> freeVariable(const std::string_view name) {
   return refuse(PathRefusalKind::FreeVariable,
-                std::format("VQL a rootless path value cannot name {}: a path "
+                std::format("a rootless path value cannot name {}: a path "
                             "with a free variable is a closure, which is not "
                             "a path value",
                             name));
 }
 
-/// Index of an element within a clamp over @p count items, as the compiled
-/// clamp (compile_clamp.cpp) normalises it: negatives count from the end and
-/// an index off either end is clamped into the stream, so `[5]` over three
-/// cells is the last one.
+/// Index of an element within a clamp over @p count items. A clamp counts from
+/// 0, like every Vortex position; negatives count from the end (-1 is the
+/// last) and an index off either end is clamped into the stream, so `[4]` over
+/// three cells is the last one. A frontend with another base converts its own
+/// bounds when it writes or reads the cells (VQL counts from 1).
 std::size_t clampIndex(const std::int64_t index, const std::size_t count) {
   const auto last = static_cast<std::int64_t>(count) - 1;
-  const auto raw =
-      index < 0 ? static_cast<std::int64_t>(count) + index : index - 1;
+  const auto raw = index < 0 ? static_cast<std::int64_t>(count) + index : index;
   return static_cast<std::size_t>(std::clamp<std::int64_t>(raw, 0, last));
 }
 
@@ -106,13 +107,13 @@ mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
          const std::size_t maxSteps) {
   auto &arena = core.arena();
   if (steps.empty())
-    return refuse(PathRefusalKind::NoSteps, "VQL a rootless path has no steps");
+    return refuse(PathRefusalKind::NoSteps, "a rootless path has no steps");
   // Every refusal comes before the first cell, so a refused path leaves the
   // arena as it was.
   if (steps.size() > maxSteps)
     return refuse(PathRefusalKind::TooManySteps,
-                  std::format("VQL a rootless path of {} steps exceeds the "
-                              "maximum of {} (vql.path.max_steps)",
+                  std::format("a rootless path of {} steps exceeds the "
+                              "maximum of {} (vortex.path.max_steps)",
                               steps.size(), maxSteps));
   for (const PathStepSpec &step : steps) {
     if (step.dimension.starts_with('$')) return freeVariable(step.dimension);
@@ -122,6 +123,7 @@ mintPath(zigzag::vortex::VortexCore &core, const PathDimensions &dims,
 
   const CellRef path = arena.makeCell();
   zigzag::expectWritten(arena.link(path, dims.marker, DimVector::POS, path));
+  markHandleWhole(core, path);
   if (const auto box = arena.mintWitness(path))
     zigzag::expectWritten(arena.link(path, dims.epoch, false, *box));
   CellRef previous = path;
@@ -172,13 +174,13 @@ std::optional<std::string> stalePathReason(const zigzag::ArenaManifold &arena,
   case zigzag::ArenaManifold::Freshness::Fresh:
     break;
   case zigzag::ArenaManifold::Freshness::Released:
-    return "VQL a path handle was released and its number reused: it no "
+    return "a path handle was released and its number reused: it no "
            "longer names the cell it was made with";
   case zigzag::ArenaManifold::Freshness::NoCell:
   case zigzag::ArenaManifold::Freshness::Unrecorded:
   case zigzag::ArenaManifold::Freshness::NotANumber:
-    return "VQL a path handle's epoch witness is missing or not a number: it "
-           "was not made by a query of this session";
+    return "a path handle's epoch witness is missing or not a number: it "
+           "was not made in this session";
   }
   return std::nullopt;
 }
@@ -187,24 +189,22 @@ std::expected<std::vector<PathStepSpec>, PathRefusal>
 readPath(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
          const CellRef path, const std::size_t maxSteps) {
   if (!isPathCell(arena, dims, path))
-    return refuse(
-        PathRefusalKind::NotAPath,
-        "VQL the cell is not a path handle: it is not a rootless path "
-        "value (it carries no path marker)");
+    return refuse(PathRefusalKind::NotAPath,
+                  "the cell is not a path handle: it is not a rootless path "
+                  "value (it carries no path marker)");
   if (auto stale = stalePathReason(arena, dims, path))
     return refuse(PathRefusalKind::Stale, std::move(*stale));
 
   const auto damaged = [](const std::string_view what) {
-    return refuse(
-        PathRefusalKind::NotAPath,
-        std::format("VQL a rootless path value is damaged: {}", what));
+    return refuse(PathRefusalKind::NotAPath,
+                  std::format("a rootless path value is damaged: {}", what));
   };
   std::vector<PathStepSpec> steps;
   for (const CellRef step : zigzag::rankAfter(arena, path, dims.step)) {
     if (steps.size() == maxSteps)
       return refuse(PathRefusalKind::TooManySteps,
-                    std::format("VQL a rootless path of more than {} steps "
-                                "exceeds the maximum (vql.path.max_steps)",
+                    std::format("a rootless path of more than {} steps "
+                                "exceeds the maximum (vortex.path.max_steps)",
                                 maxSteps));
     const auto sign =
         arena.linked(step, dims.dir, DimVector::POS)
@@ -237,7 +237,7 @@ readPath(const zigzag::ArenaManifold &arena, const PathDimensions &dims,
     steps.push_back(std::move(spec));
   }
   if (steps.empty())
-    return refuse(PathRefusalKind::NoSteps, "VQL a rootless path has no steps");
+    return refuse(PathRefusalKind::NoSteps, "a rootless path has no steps");
   return steps;
 }
 
@@ -249,7 +249,7 @@ std::expected<PathWalk, PathRefusal> walkPath(zigzag::vortex::VortexCore &core,
   auto &arena = core.arena();
   if (!arena.contains(subject))
     return refuse(PathRefusalKind::NotAPath,
-                  "VQL a path walk was given a subject that is not a cell");
+                  "a path walk was given a subject that is not a cell");
   const auto steps = readPath(arena, dims, path, budget.maxSteps);
   if (!steps) return std::unexpected{steps.error()};
 
@@ -267,7 +267,7 @@ std::expected<PathWalk, PathRefusal> walkPath(zigzag::vortex::VortexCore &core,
   const auto charge = [&]() -> std::optional<PathRefusal> {
     if (walk.visits >= maxVisits)
       return PathRefusal{PathRefusalKind::VisitBudget,
-                         std::format("VQL a rootless path walk read more than "
+                         std::format("a rootless path walk read more than "
                                      "{} cells and was stopped",
                                      maxVisits)};
     ++walk.visits;
@@ -282,12 +282,12 @@ std::expected<PathWalk, PathRefusal> walkPath(zigzag::vortex::VortexCore &core,
   for (const PathStepSpec &step : *steps) {
     if (budget.chargeStep && !(*budget.chargeStep)())
       return refuse(PathRefusalKind::FuelExhausted,
-                    "VQL a path walk ran out of cycles");
-    // readPath set the cell from each step's d.vql.dim edge; a spec nothing
+                    "a path walk ran out of cycles");
+    // readPath set the cell from each step's d.vortex.dim edge; a spec nothing
     // read from cells has none and cannot be walked.
     if (!step.cell)
       return refuse(PathRefusalKind::NotAPath,
-                    "VQL a path step has no dimension cell (d.vql.dim)");
+                    "a path step has no dimension cell (d.vortex.dim)");
     const auto dim = step.cell;
     // Both walks of a bidirectional step, positive first, as the compiled step
     // yields them.
@@ -326,7 +326,7 @@ pathTargetMatches(zigzag::vortex::VortexCore &core,
   if (reached.empty() || !neighbour) return false;
   if (reached.size() > 1)
     return refuse(PathRefusalKind::SeveralResults,
-                  std::format("VQL a path target reached {} cells; a shape "
+                  std::format("a path target reached {} cells; a shape "
                               "match needs exactly one",
                               reached.size()));
   const auto read = [&](const CellRef cell) {
@@ -342,7 +342,7 @@ pathTargetMatches(zigzag::vortex::VortexCore &core,
   if (missing(left) || missing(right)) return false;
   if (!left || !right)
     return refuse(PathRefusalKind::Unreadable,
-                  "VQL a path target's value cannot be compared: a foreign, "
+                  "a path target's value cannot be compared: a foreign, "
                   "structural or unreadable cell");
   return zigzag::vortex::equalByValue(zigzag::vortex::cellValueOf(*left),
                                       zigzag::vortex::cellValueOf(*right));

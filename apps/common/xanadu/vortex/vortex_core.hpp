@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <expected>
 #include <functional>
 #include <optional>
 #include <span>
@@ -23,11 +24,14 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "common/xanadu/vortex/fault_kind.hpp"
+#include "common/xanadu/vortex/lazy_value.hpp"
+#include "common/xanadu/vortex/origin.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/budget_exhausted.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
@@ -128,7 +132,7 @@ struct SystemDimensions {
         fragmentProduced(fragmentProducedDim),
         runtimeObjectClaim(runtimeObjectClaimDim) {
     const auto require = [](const DimRef dim, const char *name) {
-      if (dim == noCell)
+      if (!present(dim))
         throw std::invalid_argument(std::string("SystemDimensions requires ") +
                                     name);
     };
@@ -155,7 +159,7 @@ struct SystemDimensions {
     require(varName, "d.var-name");
     require(fragmentResult, "d.fragment-result");
     require(fragmentProduced, "d.fragment-produced");
-    if (runtimeObjectClaim && *runtimeObjectClaim == noCell)
+    if (runtimeObjectClaim && !present(*runtimeObjectClaim))
       throw std::invalid_argument(
           "SystemDimensions runtimeObjectClaim must be present or absent");
   }
@@ -271,8 +275,24 @@ faultOf(const std::exception &cause) noexcept {
     return FaultCause{FaultKind::Budget, budget->dimension()};
   if (dynamic_cast<const ReentrancyRefused *>(&cause) != nullptr)
     return FaultCause{FaultKind::Reentrancy};
+  if (dynamic_cast<const LazyBodyFailed *>(&cause) != nullptr)
+    return FaultCause{FaultKind::LazyFailed};
   return std::nullopt;
 }
+
+enum class ScopedRefusal : std::uint8_t {
+  InvalidOperands,
+  InvalidSchema,
+  InvalidGraph,
+  InvalidScopedCompletion,
+  CutBelowFloor,
+  ResourceLimit,
+  TypeMismatch,
+  PublicationFailed,
+  CallbackFault,
+  Cancelled,
+  CursorOwnership
+};
 
 struct ExecutionResult {
   bool success{true};
@@ -287,6 +307,10 @@ struct ExecutionResult {
   /// run() stopped because its stop token was requested. Cancellation is not a
   /// fault kind: the module ABI turns this into its Cancelled outcome.
   bool stopped{false};
+  /// run() stopped at a HostRequest whose host answers later: the run goes on
+  /// after VortexVM::answerRequest. To a caller that cannot wait it is the
+  /// failure the message says.
+  bool waiting{false};
   /// VM steps run() charged before it returned, surcharges included. Zero for
   /// a result that did not come from run().
   std::uint64_t steps{0};
@@ -294,6 +318,8 @@ struct ExecutionResult {
   /// step: the cursor's cell, which is not a registered opcode. The fault is
   /// Refused; the module ABI reports it as OpcodeForbidden.
   std::optional<CellRef> unregisteredOpcode;
+  /// Set when a scoped evaluation (OpcodeKind::ScopedEvaluate) refused.
+  std::optional<ScopedRefusal> scopedRefusal;
 
   /// The kind of refusal, whether it was stored in @c fault or implied by a
   /// contract violation.
@@ -467,11 +493,34 @@ public:
   /// and open terms included. Built here so no caller can leave one out.
   [[nodiscard]] zigzag::Vlog vlog() {
     const auto &d = dims();
-    return zigzag::Vlog{arena_, d.clone, d.grab, d.step,
-                        d.vars, d.name,  d.open, d.varName};
+    zigzag::Vlog made{
+        arena_, d.clone,   d.grab,
+        d.step, d.vars,    d.name,
+        d.open, d.varName, findOrMintDimension(zigzag::kNilDimension)};
+    if (const auto thunk = thunkDimension())
+      made.lazy = zigzag::Vlog::Lazy{.dim = *thunk, .done = lazyDone};
+    return made;
   }
   [[nodiscard]] ArenaManifold &arena() noexcept { return arena_; }
   [[nodiscard]] const ArenaManifold &arena() const noexcept { return arena_; }
+
+  /// The dimension a lazy value names its code or its memo on (d.thunk,
+  /// lazy_value.hpp), when this arena has one. It is looked for once and
+  /// remembered, since every Force and every lazy-aware reader asks; one that
+  /// a release took away is not answered for.
+  [[nodiscard]] std::optional<DimRef> thunkDimension() const;
+  /// The same, minting it when there is none.
+  DimRef mintThunkDimension();
+
+  // -- Copies of another language's values (origin.hpp) ----------------------
+  /// The cell @p copy was made from, when it is a copy that names one and that
+  /// cell still holds what was copied: a cell given another value since, as
+  /// the one a generator answers in is, is no longer what the copy stands for.
+  [[nodiscard]] std::optional<CellRef> originOf(CellRef copy) const;
+  /// The dimension that names it, when this arena has one.
+  [[nodiscard]] std::optional<DimRef> originDimension() const;
+  /// Has @p copy name @p original, or the cell that one was made from.
+  void setOrigin(CellRef copy, CellRef original);
 
   // -- The Single-Primitive Core ----------------------------------------------
   /// Read the neighbour along a dimension, or nullopt when there is none.
@@ -536,12 +585,20 @@ public:
                                     std::optional<std::int64_t> length,
                                     const CellValue &replacement,
                                     WriteFault *fault = nullptr);
-  /// Install the kind predicate the funnel consults on the resolved
-  /// clone master — P15's `opcodeMap_.contains(masterOf(cell))`. The
-  /// VortexVM over this core installs it at construction; a second VM
-  /// sharing the core re-installs its own map's view.
-  VortexCore *setWriteGuard(std::function<bool(CellRef master)> guard) {
-    writeGuard_ = std::move(guard);
+  /// Install or replace one owner's kind predicate. A write is refused if
+  /// any owner's predicate claims the resolved clone master.
+  VortexCore *setWriteGuard(const void *owner,
+                            std::function<bool(CellRef master)> guard) {
+    if (guard) {
+      writeGuards_.insert_or_assign(owner, std::move(guard));
+    } else {
+      writeGuards_.erase(owner);
+    }
+    return this;
+  }
+  /// Remove only the predicate registered under @p owner.
+  VortexCore *clearWriteGuard(const void *owner) {
+    writeGuards_.erase(owner);
     return this;
   }
 
@@ -611,6 +668,19 @@ public:
   [[nodiscard]] std::optional<bool> isTruthy(CellRef cell) const;
   [[nodiscard]] static bool evaluateTruthiness(const CellValue &val);
 
+  /// Track 4C's `Opt` empty arm: a single lazily-minted cell whose ref is
+  /// the `none` payload every `#`-host op returning "no value" and every
+  /// `none` literal share. `?`/`??`/`is_some` compare the rendered int64
+  /// against this ref, so the identity must be stable for the context —
+  /// it is per-arena, matching the in-process compile/run lifetime.
+  [[nodiscard]] CellRef noneCell();
+
+  /// The canonical empty-list cell (plan Track 3A): the one `[]` literal,
+  /// `createList({})` and empty rank tails all name. Rank consumers check
+  /// the identity before shape normalization so it reads as length 0 —
+  /// never as a lone unlinked head masquerading as one element.
+  [[nodiscard]] CellRef emptyListCell();
+
   [[nodiscard]] std::function<CellRef()> cloneGenerator(CellRef source);
 
   // -- Dual-Wing Calling Convention -------------------------------------------
@@ -621,6 +691,11 @@ public:
   wingSlots(CellRef opcode, DimVector side) const noexcept;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
+  [[nodiscard]] std::vector<CellRef>
+  rawWingSlotsOf(CellRef opcode, bool rightWing = false) const;
+  /// Enumerate structural slots without coercing integers or following handles.
+  [[nodiscard]] std::expected<std::vector<CellRef>, ScopedRefusal>
+  rawWingSlotsOf(CellRef opcode, DimVector side, std::size_t maxSlots) const;
   void bindInput(CellRef opcode, CellRef operand);
   void bindOutput(CellRef opcode, CellRef target);
 
@@ -665,6 +740,17 @@ public:
   bool retireMemo(std::string_view opName);
 
 private:
+  /// A dimension asked for so often that where it was found is remembered,
+  /// with the epoch its cell was born in: one a release took away, or a
+  /// collection moved, is not answered for.
+  struct KnownDimension {
+    std::string_view name;
+    std::optional<DimRef> cell{std::nullopt};
+    std::optional<ArenaManifold::ReleaseEpoch> epoch{std::nullopt};
+  };
+  /// @p known when this arena has it, looked for again once it has moved.
+  [[nodiscard]] std::optional<DimRef> whereIs(KnownDimension &known) const;
+  void remember(KnownDimension &known, DimRef dim) const;
   /// cloneMaster(), total: a cell the arena cannot reach is its own master.
   [[nodiscard]] CellRef masterOf(CellRef cell) const noexcept;
   /// The base manifold's dimension named @p name, when there is a base.
@@ -684,13 +770,44 @@ private:
                                            CellRef &rankTail, DimRef dimsDim);
 
   ArenaManifold &arena_;
-  CellRef home_{noCell};
+
+  /// Where findDimension() last found each name. The VM looks its own names up
+  /// on every call of a routine, and the d.dims rank is long; an entry is
+  /// trusted only while its cell is the one recorded, still has the name and
+  /// still stands on the rank.
+  struct FoundDimension {
+    DimRef cell;
+    ArenaManifold::ReleaseEpoch epoch;
+  };
+  struct NameHash {
+    using is_transparent = void;
+    std::size_t operator()(const std::string_view name) const noexcept {
+      return std::hash<std::string_view>{}(name);
+    }
+  };
+  mutable std::unordered_map<std::string, FoundDimension, NameHash,
+                             std::equal_to<>>
+      foundDimensions_;
+  CellRef home_;
   std::optional<SystemDimensions> dims_;
+  /// A lazily minted sentinel and the release epoch it was minted in: a
+  /// release that truncates it lets its number be minted again for an
+  /// unrelated cell, and the epoch is how the next use notices.
+  struct Sentinel {
+    CellRef cell;
+    ArenaManifold::ReleaseEpoch epoch{0};
+  };
+  [[nodiscard]] CellRef sentinel(std::optional<Sentinel> &slot,
+                                 std::string_view content);
+  std::optional<Sentinel> noneCell_;
+  std::optional<Sentinel> emptyListCell_;
   std::array<CellRef, kSystemRoles.size()> roles_{};
+  mutable KnownDimension thunk_{.name = thunkDimensionName};
+  mutable KnownDimension origin_{.name = originDimensionName};
   /// P15's installed predicate (spec §6.5/M10): consulted on the
   /// resolved clone master inside writeValue — empty while no VortexVM
   /// over this core has installed one.
-  std::function<bool(CellRef)> writeGuard_;
+  std::unordered_map<const void *, std::function<bool(CellRef)>> writeGuards_;
 };
 
 } // namespace zigzag::vortex

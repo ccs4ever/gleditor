@@ -17,6 +17,7 @@
 #define COMMON_XANADU_VAGENT_DECLS_HPP
 
 #include <expected>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,6 +26,7 @@
 #include "common/xanadu/vagent/checker.hpp"
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
+#include "common/xanadu/vagent/fragment.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -38,7 +40,6 @@ using zigzag::CellRef;
 using zigzag::DimRef;
 using zigzag::DimVector;
 using zigzag::Negward;
-using zigzag::noCell;
 using zigzag::Posward;
 using zigzag::vortex::CellValue;
 using zigzag::vortex::OpcodeKind;
@@ -65,37 +66,62 @@ enum class DeclDisposition : std::uint8_t { Lower, Stub, Refuse };
 inline constexpr std::string_view kUnnamedModulePath = "vagent:main";
 
 // The roots genesis (c) binds on, plus the emission inventory tests
-// inspect. `agentCell` stays noCell when the program declares no agent.
+// inspect. `agentCell` stays unset (zero) when the program declares no agent.
 // Lowering writes no cell on home: the declaration table and the agent
 // are module cells, and the runner registers an image of them
 // (module.hpp).
 struct LoweredImage {
-  CellRef programRoot{noCell};
+  CellRef programRoot{};
   /// The module path: the source unit's `module` header, or
   /// kUnnamedModulePath.
   std::string path;
   /// The declaration table: the payload root of the module's
   /// `vagent.declarations` block, whose `+d.decl` rank holds every
   /// declaration symbol and whose `+d.holder` names the agent.
-  CellRef declarations{noCell};
-  CellRef agentCell{noCell};
+  CellRef declarations{};
+  /// The module cell a member's binds.ownModule reads: the declaration
+  /// table, which the runner registers as the module's image.
+  CellRef ownModule{};
+  // `agentCell` is the *primary* agent — the first `agent` decl, which
+  // genesis binds as the actor's self and every external consumer
+  // (executor, ImageSpawner, the test suite) reads. `agents` is the
+  // full declared-agent set in declaration order, chained on
+  // `+d.agents` from the primary. A single-agent program has
+  // agents == {agentCell}.
+  CellRef agentCell{};
+  std::vector<CellRef> agents;
   /// The Initializer's status op (module.hpp).
-  CellRef initializer{noCell};
+  CellRef initializer{};
   /// The finalizeProgramImage-shaped record of `ops`, filed on the
   /// declaration table as `imageRecord`.
-  CellRef imageRecord{noCell};
+  CellRef imageRecord{};
   /// The paths the source unit imports.
   std::vector<std::string> imports;
+  /// The LinkedCalls its bodies make to module imports (OAF-23), which
+  /// agentModule binds to its dependencies.
+  std::vector<ImportLinkSite> linkSites;
   /// Every instruction the module's code holds, for its op enumeration.
   std::vector<CellRef> ops;
   /// The agent's `def` heads by name: the module's Fragment exports.
   std::vector<std::pair<std::string, CellRef>> methods;
+  /// The signature each `def` publishes, by name.
+  std::map<std::string, zigzag::vortex::abi::Signature, std::less<>> signatures;
   std::vector<CellRef> symbols;
   std::vector<CellRef> clauses;
   std::vector<CellRef> heads;
   // Qualified names of decls that took the Stub disposition — the
   // disposition table's audit trail.
   std::vector<std::string> stubbed;
+  /// Something the source says that the image does not do.
+  struct Gap {
+    /// The kind of declaration it is in.
+    DeclKind in;
+    Diagnostic why;
+  };
+  /// Why each body, step or starting value above was replaced by one that does
+  /// nothing. A host refuses to run an image for these, since nothing shows
+  /// them at run time.
+  std::vector<Gap> unlowered;
 };
 
 // Walk `program.declarations` into `core`'s arena and assemble the
@@ -109,6 +135,11 @@ struct LoweredImage {
 // and the body falls back to the placeholder graph. Fragment records
 // own their cloned bodies, so lowering *moves* them out of `expansion`
 // — pass it only when the tables have no later reader.
+// The checker's resolver for module imports over @p vm's core (OAF-23): an
+// export is a Routine or Generator of the module current at its path, of a
+// fixed arity. @p vm must outlive the resolver.
+[[nodiscard]] ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm);
+
 [[nodiscard]] std::expected<LoweredImage, std::vector<Diagnostic>>
 lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,
              zigzag::vortex::VortexVM &vm, ScalarCompilerLimits limits = {},

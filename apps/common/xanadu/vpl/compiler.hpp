@@ -21,10 +21,15 @@
 #include <vector>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
+#include <set>
+
 #include "common/xanadu/vpl/ast.hpp"
+#include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vpl/view.hpp"
 
 namespace xanadu::vpl {
@@ -122,7 +127,37 @@ struct CompilationResult {
   std::optional<zigzag::vortex::abi::ModuleBuilder> module{};
 };
 
+/// The Generator a module exports beside its view, so that a call can read
+/// it: where it is entered, the Halt it yields at and the cell it yields.
+struct ViewCells {
+  zigzag::CellRef entry;
+  /// The entry that yields the cells as one list.
+  zigzag::CellRef listEntry;
+  zigzag::CellRef halt;
+  zigzag::CellRef out;
+  /// The ops the entries lead with, which the program's own run never reaches.
+  std::vector<zigzag::CellRef> ops;
+};
+
 class LowerContext;
+namespace lower {
+class FunctionBody;
+}
+
+/// How many axes the answer of a function in braces has, by the version of it
+/// that a call enters (compileVersions); nothing for one that does not compile.
+using WrittenAnswers = std::vector<std::optional<std::size_t>>;
+
+/// What one import answers straight to another.
+struct HandedOver {
+  zigzag::CellRef stream;
+  bool several{false};
+};
+
+/// Which imported names stand for values: those whose export, in the modules
+/// on @p vm's core, takes no argument, as another program's view does.
+[[nodiscard]] Parser::IsValue
+importedValues(const zigzag::vortex::VortexVM &vm);
 
 class VPLCompiler {
 public:
@@ -180,6 +215,10 @@ private:
 
   // AST compilation subroutines
   std::optional<zigzag::CellRef> compileNode(const AstNode &node);
+  /// compileNode, except that a list another module gave lazily (ext.lazy)
+  /// comes back unread, as a cell of lazyLists_: for a use that reads only
+  /// part of it, or none.
+  std::optional<zigzag::CellRef> compileReached(const AstNode &node);
   std::optional<zigzag::CellRef> compileProgram(const Program &prog);
   zigzag::CellRef compileScalar(const ScalarExpr &expr);
   std::optional<zigzag::CellRef> compileVector(const VectorExpr &expr);
@@ -204,7 +243,73 @@ private:
   /// `vpl.view` record, and every op.
   zigzag::vortex::abi::ModuleBuilder
   recordModule(const CompilationOptions::ModuleBuild &build,
-               const ViewPayloadDimensions &fields);
+               const ViewPayloadDimensions &fields,
+               const std::optional<ViewCells> &cells,
+               std::span<const ProgramArgument> arguments);
+  void recordView(zigzag::vortex::abi::ModuleBuilder &builder,
+                  const CompilationOptions::ModuleBuild &build,
+                  const ViewPayloadDimensions &fields);
+  /// One attempt at compile(), which leaves out the versions of a function
+  /// that are in skippedVersions_.
+  CompilationResult compileOnce(const Program &program,
+                                const CompilationOptions &options);
+  /// The program as a function of its arguments, one version for each shape
+  /// of them.
+  ViewCells compileFunction(const Program &program);
+  /// The function @p name, which the program writes in braces, for a call with
+  /// @p arguments or, without them, with as many as it reads.
+  zigzag::CellRef compileWritten(const std::string &name,
+                                 std::optional<std::size_t> arguments);
+  /// Compiles @p body once for each version of the function @p name: each of
+  /// its @p names a list where the version says so, which only those in
+  /// @p shaped may be. Every version starts from what the names of the program
+  /// hold now, and leaves them so.
+  WrittenAnswers
+  compileVersions(const std::string &name, lower::FunctionBody &body,
+                  const std::vector<std::string> &names,
+                  const std::vector<std::size_t> &shaped,
+                  gleditor::cpp26::function_ref<zigzag::CellRef()> result);
+  /// The version compileVersions is compiling, by the names and numbers of the
+  /// functions around it, and those that do not compile, with why the last did
+  /// not.
+  std::string version_;
+  std::set<std::string> skippedVersions_;
+  std::string refusal_;
+  /// The functions the program writes in braces, and whether one's body is
+  /// being compiled.
+  const WrittenFunctions *written_{nullptr};
+  bool inWritten_{false};
+  /// The values that are such a function, and what each answers.
+  std::unordered_map<zigzag::CellRef, WrittenAnswers> writtenValues_;
+  /// The cell of argument @p index of a call of the named verb @p verb with
+  /// @p count of them: a fresh unbound variable for the `_` a call of a
+  /// predicate leaves open, and a function for the name of an import where the
+  /// verb's signature takes one, or for a verb written alone.
+  zigzag::CellRef compileImportedArgument(const std::string &verb,
+                                          std::size_t index, std::size_t count,
+                                          const AstNode &argument);
+  /// The closure of the imported verb @p name, for a parameter of the function
+  /// type @p type.
+  zigzag::CellRef
+  compileNamedFunction(const std::string &name,
+                       const zigzag::vortex::abi::SignatureType &type);
+  /// The verb @p verb of the language as a function, for a parameter of the
+  /// type @p type, or one that takes two arguments.
+  zigzag::CellRef
+  compileVerbFunction(TokenKind verb,
+                      const zigzag::vortex::abi::SignatureType *type);
+  /// The function @p form, whose code this program now holds.
+  zigzag::CellRef functionOf(const zigzag::vortex::abi::FunctionForm &form);
+  /// The result of @p node when it is a call of a named verb, `f x`, `x f y`
+  /// or `f[a; b]`, or the function that `⍺⍺` or `⍵⍵` alone names; nothing for
+  /// any other node.
+  /// With @p handOver the call is an argument of another, which takes the cell
+  /// it answers as it is.
+  std::optional<zigzag::CellRef> compileImportedCall(const AstNode &node,
+                                                     std::int64_t limit,
+                                                     bool handOver = false);
+  std::optional<zigzag::CellRef> compileFirst(const AstNode &node,
+                                              std::int64_t limit);
 
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
@@ -212,6 +317,22 @@ private:
   std::optional<zigzag::CellRef> entryOp_;
   std::optional<zigzag::CellRef> currentOp_;
   std::vector<zigzag::CellRef> allOps_;
+  /// The names `import` bound as verbs, each with the export it calls
+  /// (OAF-23 step 2), and the LinkedCall holders a module build records.
+  std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget>
+      importedVerbs_;
+  /// How each import was asked for, to bind it again as a function.
+  std::unordered_map<std::string, zigzag::vortex::abi::CalleeRequest>
+      importRequests_;
+  bool buildingModule_{false};
+  bool mayHoldTerms_{false};
+  struct PendingLinkSite {
+    zigzag::CellRef holder;
+    zigzag::vortex::abi::ModuleId id;
+    zigzag::vortex::abi::ExportKey key;
+  };
+  std::vector<PendingLinkSite> pendingLinkSites_;
+  void resolveImports(const Program &program);
   std::vector<zigzag::CellRef> lastResultCells_;
   std::vector<zigzag::DirectedDim> lastResultAxes_;
   AxisReversed lastResultReversed_;
@@ -237,9 +358,15 @@ private:
   /// Static array facts, keyed like rankAxes_ by the cell a value lives in.
   /// Valence is rankAxes_.at(cell).size(); these two cover what axes cannot.
   std::unordered_set<zigzag::CellRef> enclosedCells_;
+  /// The answers that only go on to another call.
+  std::unordered_map<zigzag::CellRef, HandedOver> handedOver_;
   std::unordered_map<zigzag::CellRef, std::vector<zigzag::DirectedDim>>
       dimensionValues_;
   std::unordered_set<std::string> varEnclosed_;
+  /// Cells that hold a lazy answer: a reference to a list with a lazy spine,
+  /// or a value that is no list, each with the verb that answered it. Reading
+  /// one gives a rank on d.1.
+  std::unordered_map<zigzag::CellRef, std::string> lazyLists_;
   std::unordered_map<std::string, std::vector<zigzag::DirectedDim>>
       varDimensionValues_;
   bool printRequested_{false};

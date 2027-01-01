@@ -788,7 +788,7 @@ TEST(HeldClosureVqlTest, AStepByStepFoldIsHeldInLinearCells) {
 
 TEST(HeldClosureVqlTest, ACapturedShapeSurvivesReclaim) {
   Session s;
-  // The first shape of a session names the d.vql.* dimensions, which writes
+  // The first shape of a session names the shape dimensions, which writes
   // the d.dims tail and pins what is below it for one collection.
   ASSERT_TRUE(s.engine.tryExecute("let $w := { +d.warm } return $w"));
   settleTheDimension(s);

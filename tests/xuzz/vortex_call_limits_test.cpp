@@ -155,21 +155,6 @@ TEST(VortexCallLimitsTest, ARoutineOfMoreThanAHundredStepsRunsUnderTheDefault) {
   EXPECT_EQ(failed->fault.kind, FaultKind::Budget);
 }
 
-TEST(VortexCallLimitsTest, AGoalLoopStopsAtItsIterationBound) {
-  RuntimeLimits limits;
-  limits.goalMaxIterations = 7;
-  test_support::AbiFixture f{limits};
-  EXPECT_EQ(RuntimeLimits{}.goalMaxIterations,
-            test_support::AbiFixture{}.stdlib.goalIterationBound());
-  // A condition and body that halt at once: the condition always holds.
-  const auto halt = f.vm.mintOpcode(OpcodeKind::Halt);
-  const CellValue ref{CellReference{.cell = halt}};
-  const auto answer = f.call("std:goal", "while",
-                             {ref, std::int64_t{0}, ref, std::int64_t{0}, ref});
-  ASSERT_EQ(answer.size(), 1U);
-  EXPECT_EQ(answer.front(), CellValue{std::int64_t{7}});
-}
-
 std::optional<std::int64_t> settingDefault(const std::string_view name) {
   for (const auto &spec :
        xanadu::defaultSettingSpecs(xanadu::SystemDocKind::Settings))
@@ -188,21 +173,22 @@ TEST(VortexCallLimitsTest,
   const auto expect = [](const std::string_view key, const auto value) {
     EXPECT_EQ(settingDefault(key), static_cast<std::int64_t>(value)) << key;
   };
-  expect("vortex.module.max_closure_cells", limits.moduleMaxClosureCells);
-  expect("vortex.module.max_manifest_bytes", limits.moduleMaxManifestBytes);
-  expect("vortex.module.max_descriptor_records",
+  expect(keys::kVortexModuleMaxClosureCells, limits.moduleMaxClosureCells);
+  expect(keys::kVortexModuleMaxCompilerClosureCells,
+         limits.moduleMaxCompilerClosureCells);
+  expect(keys::kVortexModuleMaxManifestBytes, limits.moduleMaxManifestBytes);
+  expect(keys::kVortexModuleMaxDescriptorRecords,
          limits.moduleMaxDescriptorRecords);
-  expect("vortex.module.max_dependencies", limits.moduleMaxDependencies);
-  expect("vortex.abi.max_handles", limits.abiMaxHandles);
-  expect("vortex.abi.max_scope_depth", limits.abiMaxScopeDepth);
-  expect("vortex.abi.reclaim_cells", limits.abiReclaimCells);
-  expect("vortex.call.max_fuel", limits.callMaxFuel);
-  expect("vortex.call.max_cells", limits.callMaxCells);
-  expect("vortex.call.max_scratch_bytes", limits.callMaxScratchBytes);
-  expect("vortex.call.max_depth", limits.callMaxDepth);
-  expect("vortex.call.max_cycles", limits.callMaxCycles);
-  expect("vortex.goal.max_iterations", limits.goalMaxIterations);
-  expect("vortex.mesh.max_artifact_nodes", limits.meshMaxArtifactNodes);
+  expect(keys::kVortexModuleMaxDependencies, limits.moduleMaxDependencies);
+  expect(keys::kVortexAbiMaxHandles, limits.abiMaxHandles);
+  expect(keys::kVortexAbiMaxScopeDepth, limits.abiMaxScopeDepth);
+  expect(keys::kVortexAbiReclaimCells, limits.abiReclaimCells);
+  expect(keys::kVortexCallMaxFuel, limits.callMaxFuel);
+  expect(keys::kVortexCallMaxCells, limits.callMaxCells);
+  expect(keys::kVortexCallMaxScratchBytes, limits.callMaxScratchBytes);
+  expect(keys::kVortexCallMaxDepth, limits.callMaxDepth);
+  expect(keys::kVortexCallMaxCycles, limits.callMaxCycles);
+  expect(keys::kVortexMeshMaxArtifactNodes, limits.meshMaxArtifactNodes);
 }
 
 // Each default is the existing limit it inherits (§7.8), so moving a literal
@@ -236,18 +222,15 @@ TEST(VortexCallLimitsTest, AHostReadsTheLimitsFromItsStoreAndAppliesThem) {
     head = xanadu::ensureSetting(store, head, spec);
   };
   setting("vortex.call.max_cycles", 7);
-  setting("vortex.goal.max_iterations", 3);
   setting("vortex.abi.max_handles", 0); // not positive: ignored
   store.repointCurrentVersion(head);
 
   const auto config = VortexHostConfig::fromStore(store);
   EXPECT_EQ(config.limits.abi.callMaxCycles, 7U);
-  EXPECT_EQ(config.limits.abi.goalMaxIterations, 3U);
   EXPECT_EQ(config.limits.abi.abiMaxHandles, RuntimeLimits{}.abiMaxHandles);
 
   VortexHost host;
   host.loadConfigFromStore(store);
-  EXPECT_EQ(host.stdlib().goalIterationBound(), 3U);
 }
 
 TEST(VortexCallLimitsTest, TheMeshArtifactSettingBoundsTheEvaluator) {

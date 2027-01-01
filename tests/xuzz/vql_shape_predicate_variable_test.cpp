@@ -323,26 +323,33 @@ TEST_F(VQLShapePredicateVariableTest,
   EXPECT_LE(arena.cellCount() - shapeBefore, scalarGrowth);
 }
 
-// Review round: a shape handle is marked, so no path reads it as a value.
+// Review round: a shape handle is marked, so no path reads it as a value. One
+// this compiler has no record of is tested whole, by its cells; composing it
+// into another shape needs the rules, which are refused by name.
 TEST_F(VQLShapePredicateVariableTest,
-       ClearedOrForeignHandleRefusesInBareForms) {
+       AShapeMadeElsewhereIsTestedByItsCellsAndNotComposed) {
   const auto handle = run("let $s := { +d.tag } return $s");
   ASSERT_EQ(handle.size(), 1u);
+  const auto holders = run("##/d.items[$s]");
+  EXPECT_EQ(holders, (std::vector<CellRef>{a, b}));
   engine.clearVariables();
   engine.setVariable("s", handle);
   for (const std::string query :
-       {"##/d.items[$s]", "##/d.items[not $s]", "any(##/d.items, $s)",
-        "for $x in ##/d.items where ?$s return $x",
-        "for $x in ##/d.items where not $s return $x",
-        "def f($m) := ##/d.items[$m]; f($s)", "##/d.items[{ $s }]"}) {
+       {"##/d.items[$s]", "for $x in ##/d.items where ?$s return $x",
+        "def f($m) := ##/d.items[$m]; f($s)"}) {
     SCOPED_TRACE(query);
-    EXPECT_THAT(refusalOf(query), testing::HasSubstr("not statically known"));
+    EXPECT_EQ(run(query), holders);
   }
+  for (const std::string query :
+       {"##/d.items[not $s]", "for $x in ##/d.items where not $s return $x"}) {
+    SCOPED_TRACE(query);
+    EXPECT_EQ(run(query), std::vector<CellRef>{c});
+  }
+  EXPECT_THAT(refusalOf("##/d.items[{ $s }]"),
+              testing::HasSubstr("not statically known"));
   VQLEngine other{core};
   other.setVariable("q", handle);
-  EXPECT_THAT([&] { (void)other.execute("##/d.items[$q]"); },
-              testing::ThrowsMessage<std::runtime_error>(
-                  testing::HasSubstr("not statically known")));
+  EXPECT_EQ(other.execute("##/d.items[$q]"), holders);
 }
 
 TEST_F(VQLShapePredicateVariableTest, PlainCellInAVariableIsStillAValue) {
@@ -504,7 +511,9 @@ TEST_F(VQLShapePredicateVariableTest, HeldHandleWhoseCellWasReleasedRefuses) {
        {"##/d.items[$held]", "def g($m) := ##/d.items[$m]; g($held)",
         "any(##/d.items, $held)"}) {
     SCOPED_TRACE(query);
-    EXPECT_THAT(refusalOf(query), testing::HasSubstr("not statically known"));
+    EXPECT_THAT(refusalOf(query),
+                testing::AnyOf(testing::HasSubstr("not statically known"),
+                               testing::HasSubstr("no epoch witness")));
   }
 }
 

@@ -180,11 +180,11 @@ public:
       std::vector<LinkEntry> entries;
       for (const auto &dl : core_->arena().dimensionsOf(from)) {
         core_->arena().consumeWork();
-        if (dl.pos != noCell) {
-          entries.push_back({from, dl.dim, DimVector::POS, dl.pos});
+        if (const auto pos = present(dl.pos)) {
+          entries.push_back({from, dl.dim, DimVector::POS, *pos});
         }
-        if (dl.neg != noCell) {
-          entries.push_back({from, dl.dim, DimVector::NEG, dl.neg});
+        if (const auto neg = present(dl.neg)) {
+          entries.push_back({from, dl.dim, DimVector::NEG, *neg});
         }
       }
       return entries;
@@ -480,9 +480,10 @@ public:
       if (!core_->arena().contains(from)) return entries;
       for (const auto &dl : core_->arena().dimensionsOf(from)) {
         core_->arena().consumeWork();
-        if (dl.pos == noCell) continue;
+        const auto pos = present(dl.pos);
+        if (!pos) continue;
         if (wantedDim && *wantedDim != dl.dim) continue;
-        entries.push_back({from, dl.dim, dl.pos});
+        entries.push_back({from, dl.dim, *pos});
       }
       return entries;
     };

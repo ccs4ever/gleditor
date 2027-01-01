@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/xanadu/frontend_runner.hpp"
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/multi_store.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
@@ -44,7 +45,9 @@ namespace {
 using namespace xanadu::vpl;
 using namespace zigzag;
 
-std::string formatCell(const ArenaManifold &arena, CellRef c) {
+std::string formatCell(zigzag::vortex::VortexCore &core, CellRef c) {
+  const auto &arena = core.arena();
+  if (auto term = heldTermText(core, c)) return *std::move(term);
   if (auto iVal = arena.asInt64(c)) return std::to_string(*iVal);
   if (auto dVal = arena.asDouble(c)) {
     std::ostringstream ss;
@@ -59,18 +62,20 @@ std::string formatCell(const ArenaManifold &arena, CellRef c) {
   return "c#" + std::to_string(c);
 }
 
-std::string formatView(const VplView &view, const ArenaManifold &arena);
+std::string formatView(const VplView &view, zigzag::vortex::VortexCore &core);
 
-std::string persistedViewText(const VplView &view, const ArenaManifold &arena) {
+std::string persistedViewText(const VplView &view,
+                              zigzag::vortex::VortexCore &core) {
   if (view.isScalar()) {
     if (view.isString()) return view.scalarString();
     if (view.isFloat()) return xanadu::scalarValue(view.scalarFloat()).text;
     return xanadu::scalarValue(view.scalarInt()).text;
   }
-  return formatView(view, arena);
+  return formatView(view, core);
 }
 
-std::string formatView(const VplView &view, const ArenaManifold &arena) {
+std::string formatView(const VplView &view, zigzag::vortex::VortexCore &core) {
+  const auto &arena = core.arena();
   if (view.isScalar()) {
     if (view.isString()) return view.scalarString();
     if (view.isFloat()) {
@@ -82,7 +87,7 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
   }
 
   if (view.isEnclosed() && view.enclosedView()) {
-    return "< " + formatView(*view.enclosedView(), arena) + " >";
+    return "< " + formatView(*view.enclosedView(), core) + " >";
   }
 
   auto sh    = view.shape(arena);
@@ -93,7 +98,7 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
     std::ostringstream oss;
     for (std::size_t i = 0; i < cells.size(); ++i) {
       if (i > 0) oss << " ";
-      oss << formatCell(arena, cells[i]);
+      oss << formatCell(core, cells[i]);
     }
     return oss.str();
   }
@@ -108,7 +113,7 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
       for (std::size_t c = 0; c < cols; ++c) {
         if (c > 0) oss << " ";
         if (idx < cells.size()) {
-          oss << formatCell(arena, cells[idx++]);
+          oss << formatCell(core, cells[idx++]);
         }
       }
     }
@@ -118,14 +123,15 @@ std::string formatView(const VplView &view, const ArenaManifold &arena) {
   std::ostringstream oss;
   for (std::size_t i = 0; i < cells.size(); ++i) {
     if (i > 0) oss << " ";
-    oss << formatCell(arena, cells[i]);
+    oss << formatCell(core, cells[i]);
   }
   return oss.str();
 }
 
 std::vector<xanadu::ResultRow> resultRows(const VplView &view,
-                                          const ArenaManifold &arena,
+                                          zigzag::vortex::VortexCore &core,
                                           const Executor &executor) {
+  const auto &arena   = core.arena();
   const auto sourceOf = [&](const std::span<const CellRef> dependencies) {
     // Only a stored cell is a source: one the program minted has no origin.
     std::vector<vortex::CellReference> sources;
@@ -136,7 +142,7 @@ std::vector<xanadu::ResultRow> resultRows(const VplView &view,
   };
   std::vector<xanadu::ResultRow> rows;
   if (view.isScalar()) {
-    rows.push_back({.text    = persistedViewText(view, arena),
+    rows.push_back({.text    = persistedViewText(view, core),
                     .sources = sourceOf(view.dependencies())});
     return rows;
   }
@@ -149,7 +155,8 @@ std::vector<xanadu::ResultRow> resultRows(const VplView &view,
                                   .spans = std::move(quoted->spans)};
     }
     // An absent cell is the lack of a value, so it is no row.
-    auto text = xanadu::vpl::persistedCellText(arena, cell);
+    auto text = heldTermText(core, cell);
+    if (!text) text = xanadu::vpl::persistedCellText(arena, cell);
     if (!text) continue;
     rows.push_back({.text    = std::move(*text),
                     .sources = sourceOf(executor.dependenciesOf(cell)),
@@ -231,7 +238,8 @@ std::vector<std::string> reorderArgs(int argc, char *argv[]) {
       pastDoubleDash = true;
       continue;
     }
-    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg);
+    bool isValueOpt = std::ranges::contains(xanadu::kLimitValueOptions, arg) ||
+                      std::ranges::contains(xanadu::kModuleValueOptions, arg);
     for (const auto &opt : valueOptions) {
       if (arg == opt) {
         isValueOpt = true;
@@ -342,6 +350,7 @@ int main(int argc, char *argv[]) {
       .default_value(false)
       .implicit_value(true);
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     auto args = reorderArgs(argc, argv);
@@ -388,12 +397,17 @@ int main(int argc, char *argv[]) {
   bool dumpAsm  = program.get<bool>("--dump-asm");
   bool optimize = program.get<bool>("--optimize");
 
-  ArenaManifold arena;
-  vortex::VortexCore core(arena);
-  vortex::VortexVM vm(core);
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vpl: " << modules.error() << "\n";
+    return 1;
+  }
+  auto &core  = modules->core();
+  auto &vm    = modules->vm();
+  auto &arena = core.arena();
   Executor executor(core, vm);
   VPLCompiler compiler(core, vm);
-  limits.get().apply(vm);
   xanadu::MultiStoreCoordinator coordinator(core);
 
   // Optional store loading
@@ -492,6 +506,17 @@ int main(int argc, char *argv[]) {
       return 1;
     }
 
+    if (const auto provided =
+            modules->provide(xanadu::ModuleLanguage::Vpl, vplText);
+        !provided) {
+      std::cerr << "Compilation failed: " << provided.error() << "\n";
+      return 1;
+    }
+    // Read again now that its imports are here: a name whose export takes no
+    // argument is a value, not a verb.
+    if (!ast->imports().empty())
+      ast = Parser(vplText, importedValues(vm)).parseProgram();
+
     if (dumpAst) {
       std::cout << VPLCompiler::renderAST(*ast) << "\n";
     }
@@ -511,7 +536,7 @@ int main(int argc, char *argv[]) {
       if (dumpAsm) std::cout << execution->disassembly << "\n";
       batchResult = execution->view;
       std::cout << (format == "grid" ? renderGrid(*batchResult, arena, core)
-                                     : formatView(*batchResult, arena))
+                                     : formatView(*batchResult, core))
                 << "\n";
     }
 
@@ -529,7 +554,7 @@ int main(int argc, char *argv[]) {
         streamStore = std::make_unique<xanadu::TemporaryStreamStore>();
       const auto destination =
           streamOutput ? streamStore->path() : std::filesystem::path(outStore);
-      xanadu::writeResultSlice(store, resultRows(*batchResult, arena, executor),
+      xanadu::writeResultSlice(store, resultRows(*batchResult, core, executor),
                                arena);
       store.save(destination.string());
       if (streamOutput) {
@@ -591,7 +616,7 @@ int main(int argc, char *argv[]) {
       lastView = VplView(*first, {DirectedDim{*axis, DimVector::POS}});
       executor.setVariable("data", lastView);
       hasView = true;
-      std::cout << "data: " << formatView(lastView, arena) << "\n";
+      std::cout << "data: " << formatView(lastView, core) << "\n";
       return true;
     }
     const auto home = currentStore->manifold->home();
@@ -618,7 +643,7 @@ int main(int argc, char *argv[]) {
     lastView = VplView(origin, {DirectedDim{axis, DimVector::POS}});
     executor.setVariable("data", lastView);
     hasView = true;
-    std::cout << "data: " << formatView(lastView, arena) << "\n";
+    std::cout << "data: " << formatView(lastView, core) << "\n";
     return true;
   };
 
@@ -652,7 +677,7 @@ int main(int argc, char *argv[]) {
       continue;
     }
     if (xanadu::isLimitsCommand(trimmed)) {
-      if (limits.refresh()) limits.get().apply(vm);
+      if (limits.refresh()) modules->apply(limits.get());
       std::cout << limits.table();
       continue;
     }
@@ -698,7 +723,7 @@ int main(int argc, char *argv[]) {
           if (std::filesystem::exists(path)) {
             throw std::invalid_argument("result path already exists: " + path);
           }
-          const auto rows = resultRows(lastView, arena, executor);
+          const auto rows = resultRows(lastView, core, executor);
           xanadu::Store output(permascroll);
           xanadu::writeResultSlice(output, rows, arena);
           output.save(path);
@@ -798,7 +823,13 @@ int main(int argc, char *argv[]) {
       if (!pAst) continue;
 
       hasView = false;
-      if (limits.refresh()) limits.get().apply(vm);
+      if (limits.refresh()) modules->apply(limits.get());
+      if (const auto provided =
+              modules->provide(xanadu::ModuleLanguage::Vpl, trimmed);
+          !provided) {
+        std::cerr << "Compilation error: " << provided.error() << "\n";
+        continue;
+      }
       const auto execution =
           executor.execute(*pAst, kDefaultCycleBudget, optimize);
       if (!execution) {
@@ -812,7 +843,7 @@ int main(int argc, char *argv[]) {
       }
       lastView = execution->view;
       hasView  = true;
-      std::cout << formatView(lastView, arena) << "\n";
+      std::cout << formatView(lastView, core) << "\n";
     } catch (const std::exception &err) {
       hasView = false;
       std::cerr << "Error: " << err.what() << "\n";

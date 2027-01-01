@@ -65,7 +65,7 @@ struct VQLShapeDefaultTest : testing::Test {
   void SetUp() override {
     ASSERT_TRUE(arena.link(held, x, DimVector::POS, old));
     ASSERT_TRUE(arena.link(held, y, DimVector::NEG, back));
-    // The first shape of a session names the d.vql.* dimensions.
+    // The first shape of a session names the shape dimensions.
     (void)stat.execute("let $warm := { +d.warm } return $warm");
   }
 
@@ -214,7 +214,7 @@ TEST_F(VQLShapeDefaultTest,
 
   // `{+d.x ?: 5, !d.x}` and `{-d.x ?: 5, !d.x}`: a later negation takes a
   // default of either sign back, and nothing refuses.
-  for (const std::string &shape :
+  for (const std::string shape :
        {"{*, +d.x ?: 5, !d.x}", "{*, -d.x ?: 5, !d.x}"}) {
     SCOPED_TRACE(shape);
     const CellRef subject = makeBare("subject");
@@ -234,8 +234,8 @@ TEST_F(VQLShapeDefaultTest,
 
 TEST_F(VQLShapeDefaultTest, ASetAndADefaultOnOneSignedEdgeFoldToTheSet) {
   const CellRef one = makeBare("one"), two = makeHeld("two");
-  for (const std::string &shape : {"{*, +d.x: \"set\", +d.x ?: \"dflt\"}",
-                                   "{*, +d.x ?: \"dflt\", +d.x: \"set\"}"}) {
+  for (const std::string shape : {"{*, +d.x: \"set\", +d.x ?: \"dflt\"}",
+                                  "{*, +d.x ?: \"dflt\", +d.x: \"set\"}"}) {
     SCOPED_TRACE(shape);
     stat.setVariable("subj", std::vector<CellRef>{one, two});
     ASSERT_TRUE(

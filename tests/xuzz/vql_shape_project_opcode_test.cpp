@@ -78,7 +78,7 @@ struct VQLShapeProjectOpcodeTest : testing::Test {
   zigzag::DimRef mark = stat.resolveDimension("d.mark");
 
   void SetUp() override {
-    // The first shape of a session names the d.vql.* dimensions and keeps that
+    // The first shape of a session names the shape dimensions and keeps that
     // query's program, which no test of "nothing left behind" may mistake for
     // an effect.
     (void)stat.execute("let $warm := { +d.warm } return $warm");
@@ -504,10 +504,12 @@ TEST_F(VQLShapeProjectRunTimeTest, OperandsTheOpcodeDoesNotTakeAreRefused) {
   const auto op     = vm.mintOpcode(OpcodeKind::ShapeProject);
   core.bindInput(op, set.cells[0]);
   core.bindInput(op, handle);
+  core.bindInput(op, arena.makeScalarCell(std::int64_t{1}));
   core.bindOutput(op, arena.makeCell());
   const auto short_ = stepOp(op);
   EXPECT_FALSE(short_.result.success);
-  EXPECT_THAT(short_.result.errorMessage, HasSubstr("expects subjects"));
+  EXPECT_THAT(short_.result.errorMessage,
+              HasSubstr("rejects 3 input operand(s)"));
   EXPECT_EQ(short_.after, short_.before);
 }
 

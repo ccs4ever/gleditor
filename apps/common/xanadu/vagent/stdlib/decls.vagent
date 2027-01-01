@@ -1,0 +1,251 @@
+module std:compiler:decls
+
+import std:meta
+import std:zigzag as zz
+import std:compiler:ast
+import std:goal (tab, upto)
+
+// The staged-pipeline contract, re-declared module-locally — see
+// lexer.vagent for why the percept name is the cross-module channel.
+event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
+event StageCompleted { stage: Str, product: Cell }
+
+agent DeclLowerer {
+  var error_msg: Str := ""
+  var lowered_count: Int := 0
+  var agent_count: Int := 0
+  var event_count: Int := 0
+  var plan_count: Int := 0
+  var belief_count: Int := 0
+  var field_count: Int := 0
+  var handler_count: Int := 0
+  var behavior_count: Int := 0
+  var lower_product_text: Str := ""
+
+  // -------------------------------------------------------------------------
+  // Disposition Matrix (All 20 VAgent Declaration Forms)
+  // -------------------------------------------------------------------------
+
+  // Disposition matrix over the 19 canonical decl.* kinds
+  // (kR1AstKinds, r1_ast.hpp:89–107). The old spellings "decl.method" and
+  // "decl.behavior_use" were invented — the oracle names are decl.fn and
+  // decl.behavioruse.
+  def decl_disposition(kind: Str): Str {
+    match kind with {
+      "decl.agent" => "lower"
+      "decl.event" => "lower"
+      "decl.goal" => "lower"
+      "decl.predicate" => "lower"
+      "decl.plan" => "lower"
+      "decl.fn" => "lower"
+      "decl.answer" => "lower"
+      "decl.handler" => "lower"
+      "decl.field" => "lower"
+      "decl.record" => "lower"
+      "decl.belief" => "lower"
+      "decl.question" => "lower"
+      "decl.skill" => "lower"
+      "decl.capacity" => "lower"
+      "decl.behavior" => "lower"
+      "decl.lifecycle" => "stub"
+      "decl.uses" => "lower"
+      "decl.install" => "lower"
+      "decl.behavioruse" => "lower"
+      _ => "refuse"
+    }
+  }
+
+  def should_lower(kind: Str) { decl_disposition(kind) == "lower" }
+
+  def should_stub(kind: Str) { decl_disposition(kind) == "stub" }
+
+  // -------------------------------------------------------------------------
+  // Semantic Classification
+  // -------------------------------------------------------------------------
+
+  def is_callable_decl(kind: Str) {
+    kind == ("decl.plan" | "decl.fn" | "decl.handler")
+  }
+
+  def is_structural_decl(kind: Str) {
+    kind == ("decl.agent" | "decl.field" | "decl.record" | "decl.belief")
+  }
+
+  def is_event_decl(kind: Str) {
+    kind == ("decl.event" | "decl.question" | "decl.answer")
+  }
+
+  def is_modular_decl(kind: Str) {
+    kind == ("decl.behavior" | "decl.skill" | "decl.uses" |
+             "decl.install" | "decl.behavioruse")
+  }
+
+  def is_state_decl(kind: Str) {
+    kind == ("decl.field" | "decl.belief" | "decl.record")
+  }
+
+  // -------------------------------------------------------------------------
+  // Lowering Pipeline Accounting
+  // -------------------------------------------------------------------------
+
+  def record_lowered_decl(kind: Str, name: Str): Int {
+    if should_lower(kind) then {
+      lowered_count := lowered_count + 1
+      if kind == "decl.agent" then agent_count := agent_count + 1
+      else if kind == "decl.event" then event_count := event_count + 1
+      else if kind == "decl.plan" then plan_count := plan_count + 1
+      else if kind == "decl.belief" then belief_count := belief_count + 1
+      else if kind == "decl.field" then field_count := field_count + 1
+      else if kind == "decl.handler" then handler_count := handler_count + 1
+      else if kind == "decl.behavior" then behavior_count := behavior_count + 1
+      lowered_count
+    } else 0
+  }
+
+  def calculate_synapse_weight(declared_weight: Int): Int {
+    if declared_weight <= 0 then 10 // default weight
+    else declared_weight
+  }
+
+  def reset(): Int {
+    error_msg := ""
+    lowered_count := 0
+    agent_count := 0
+    event_count := 0
+    plan_count := 0
+    belief_count := 0
+    field_count := 0
+    handler_count := 0
+    behavior_count := 0
+    0
+  }
+
+  // -------------------------------------------------------------------------
+  // Disposition on the checked stream — `sym` records carry surface
+  // keywords; decl_canonical maps them to the canonical decl.* kinds
+  // decl_disposition adjudicates. Lowerable decls rewrite to
+  // `decl\t<canonical>\t<name>`, lifecycle stubs to `stub\t…`, unknown
+  // kinds to `refuse\t…`; `module`/`import` syms (program structure,
+  // not decls) and every non-sym record pass through. Field slicing is
+  // inlined as lets — a turn affords only ~55 member calls TOTAL — so
+  // per-line cost is ~3 calls (line_next, the classifiers, recursion).
+  // -------------------------------------------------------------------------
+
+  def line_next(pos: Int, linelen: Int, len: Int): Int {
+    let np := pos + linelen + 1
+    if np > len then len else np
+  }
+
+  // Surface keyword → canonical decl.* kind. "" for module/import —
+  // program structure the lower stage doesn't adjudicate.
+  def decl_canonical(kw: Str): Str {
+    match kw with {
+      "agent" => "decl.agent"
+      "event" => "decl.event"
+      "record" => "decl.record"
+      "goal" => "decl.goal"
+      "plan" => "decl.plan"
+      "believe" => "decl.belief"
+      "def" => "decl.fn"
+      "effect" => "decl.fn"
+      "answer" => "decl.answer"
+      "on" => "decl.handler"
+      "uses" => "decl.uses"
+      "install" => "decl.install"
+      "behavior" => "decl.behavior"
+      "skill" => "decl.skill"
+      "capacity" => "decl.capacity"
+      "predicate" => "decl.predicate"
+      "question" => "decl.question"
+      "var" => "decl.field"
+      _ => ""
+    }
+  }
+
+  def lower_decl(src: Str, pos: Int, len: Int, acc: Str, canon: Str,
+                 name: Str, depth: Str): Str {
+    let disp := decl_disposition(canon)
+    if disp == "lower" then {
+      lower_stream(src, pos, len,
+                   acc ++ "decl\t" ++ canon ++ "\t" ++ name ++ "\t" ++
+                       depth ++ "\n")
+    } else {
+      if disp == "stub" then {
+        lower_stream(src, pos, len,
+                     acc ++ "stub\t" ++ canon ++ "\t" ++ name ++ "\t" ++
+                         depth ++ "\n")
+      } else {
+        lower_stream(src, pos, len,
+                     acc ++ "refuse\t" ++ canon ++ "\t" ++ name ++ "\t" ++
+                         depth ++ "\n")
+      }
+    }
+  }
+
+  // `sym\t<name>\t<kw>\t<depth>` → disposition record; anything else
+  // passes. kw slices to its tab so the depth field survives intact.
+  def lower_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let name := r1 ? (tab(upto("\t")) | "")
+    let r2 := str_slice(r1, str_len(name) + 1, str_len(r1))
+    let kw := r2 ? (tab(upto("\t")) | "")
+    let depth := if str_len(kw) + 1 < str_len(r2) then {
+      str_slice(r2, str_len(kw) + 1, str_len(r2))
+    } else {
+      ""
+    }
+    let canon := decl_canonical(kw)
+    // `behavior` is context-split in the real grammar: top-level it is
+    // DeclKind::Behavior, but inside an agent it is the behavior-use
+    // member (parser.cpp:879-887 -> DeclKind::BehaviorUse). The flat
+    // stream can't see the parent kind, but the depth field can: a
+    // member-position behavior sits at depth >= 1. decl.behavioruse is
+    // otherwise unreachable — no surface keyword mapped to it.
+    let adj := if (canon == "decl.behavior") & (depth != "0") then "decl.behavioruse" else canon
+    if str_len(adj) > 0 then {
+      lower_decl(src, pos, len, acc, adj, name, depth)
+    } else {
+      lower_stream(src, pos, len, acc ++ line ++ "\n")
+    }
+  }
+
+  def lower_line(src: Str, pos: Int, len: Int, acc: Str, line: Str): Str {
+    let f1 := line ? (tab(upto("\t")) | "")
+    if f1 == "sym" then {
+      lower_sym(src, pos, len, acc, line)
+    } else {
+      lower_stream(src, pos, len, acc ++ line ++ "\n")
+    }
+  }
+
+  def lower_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
+    if pos >= len then {
+      acc
+    } else {
+      let rest := str_slice(src, pos, len)
+      let line := rest ? (tab(upto("\n")) | "")
+      let next := line_next(pos, str_len(line), len)
+      lower_line(src, next, len, acc, line)
+    }
+  }
+
+  // Stage-entry: the lower stage's real body — sym records become
+  // disposition records. lower_product_text keeps the serialization
+  // on the agent record for audit.
+  def run_stage(c: Cell): Cell {
+    let anchor := agent_cell()
+    let t := zz.text_of(c)
+    let acc := lower_stream(t, 0, str_len(t), "")
+    let cell := zz.make_cell(acc ++ "")
+    cell
+  }
+
+  on StageRequest as a where a.agent == "DeclLowerer" {
+    let st := a.stage
+    let src := a.input
+    let product := run_stage(src)
+    lower_product_text := zz.text_of(product)
+    emit StageCompleted{stage: st, product: product}
+  }
+}

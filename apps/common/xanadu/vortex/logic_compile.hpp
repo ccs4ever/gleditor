@@ -42,12 +42,19 @@
 #include <variant>
 #include <vector>
 
+#include "common/xanadu/vortex/module_signature.hpp"
 #include "common/xanadu/vortex/predicate_key.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 
+namespace zigzag::vortex::abi {
+struct ResolvedLink;
+}
+
 namespace zigzag::vortex::logic {
+
+class ClauseIndexCache;
 
 /// The text VortexStdLib::solve has always thrown; stubs extend it with the
 /// card that owes the form, never replace it.
@@ -180,6 +187,12 @@ public:
     return it == providers_.end() ? nullptr : it->second.get();
   }
   [[nodiscard]] std::size_t size() const noexcept { return providers_.size(); }
+  [[nodiscard]] std::vector<PredicateKey> keys() const {
+    std::vector<PredicateKey> out;
+    out.reserve(providers_.size());
+    for (const auto &entry : providers_) out.push_back(entry.first);
+    return out;
+  }
 
 private:
   std::map<PredicateKey, std::unique_ptr<RelationProvider>> providers_;
@@ -191,6 +204,42 @@ private:
 /// VortexStdLib::logicContext (logic_solve.cpp). Ops are minted only through
 /// `vm`, the stdlib's own VM: a temporary VM would disable the core's write
 /// guard (spike R11).
+/// A Routine or Generator export of another module called as a predicate
+/// (OAF-23): a goal of its arity plus one passes the first arguments as its
+/// actuals and unifies the last with each item of its answer, one per retry.
+struct ForeignPredicate {
+  /// The frame or closure descriptor the call enters.
+  CellRef descriptor{};
+  bool closure{false};
+  /// Per actual: the frame port takes the value itself, not a stream of it.
+  std::vector<bool> cellPorts;
+  /// The answer is a stream whose items are retried, not one value.
+  bool streamAnswer{true};
+  /// Who the goal calls, for the op's label.
+  std::string label;
+  /// A module's dependency binding: the goal is a LinkedCall through it, so
+  /// the context resolves the callee in its instance, never the published
+  /// descriptor itself.
+  std::optional<CellRef> binding;
+  /// The callee runs from an instance's image, so only a binding reaches it.
+  bool image{false};
+  /// The callee can answer lazily, one item for each retry.
+  bool lazyAnswers{false};
+  /// Per actual: the callee takes an unevaluated value there. May be shorter.
+  std::vector<bool> lazyFormals;
+  /// Another logic module's predicate: the goal passes every argument as the
+  /// term it is and has no answer argument, since the callee unifies with
+  /// the goal's own variables. The goal succeeds once per solution.
+  bool predicate{false};
+  /// A signed call's frame (signed_call.hpp): each argument passes as the one
+  /// value it is, a list whole, and the frame makes of it what its signature
+  /// says.
+  bool whole{false};
+  /// The type of each parameter, where the call's signature says: an argument
+  /// for a function names the predicate to call (emitFunctionValue).
+  std::vector<abi::SignatureType> parameters{};
+};
+
 struct CompileContext {
   VortexCore &core;
   VortexVM &vm;
@@ -198,18 +247,45 @@ struct CompileContext {
   /// Null when no store is bound; the store providers then answer "no
   /// solutions" or walk home, as the old solver did.
   const xanadu::Store *store{nullptr};
-  /// Stdlib predicate cells first, in registration order, then the caller's
-  /// custom predicates: the candidatePreds order of the old solver. Custom
-  /// predicates enter only here and are matched to a goal by NAME, as
+  /// The program's predicate cells, matched to a goal by NAME, as
   /// `core.arena().textOf(pred) == functor`.
   std::vector<CellRef> candidatePredicates;
+  /// The library's predicate cells: std:prolog's, then std:logic's own, the
+  /// first with clauses of a goal's name and arity answering it. A
+  /// goal of the program finds one when the program has no clauses of its
+  /// name and arity; a goal of the library finds the library's first, so a
+  /// program that defines its own reverse/2 changes nothing inside it.
+  std::vector<CellRef> libraryPredicates;
   /// VM cycle budget for one solve. Real, not the 100000 vm.run default.
   std::size_t maxCycles{};
   RelationRegistry relations;
+  /// Adds every predicate @p module exports to libraryPredicates.
+  void addLibraryModule(CellRef module);
   /// Compiled predicate frames. Entry-first protocol: a predicate's frame
   /// descriptor is registered here BEFORE its body is compiled, so recursion
   /// and mutual recursion can refer to it. Owner: P1.
   std::unordered_map<PredicateKey, CellRef, PredicateKeyHash> frames;
+  /// The same for the library's predicates.
+  std::unordered_map<PredicateKey, CellRef, PredicateKeyHash> libraryFrames;
+  /// Some compiled goal holds a list in a register, so the query's cursor
+  /// must own the VM's streams before its first choice point.
+  bool usesStreams{false};
+  /// The goals of the query being compiled, and the names the program and the
+  /// query hold, gathered when a goal first calls another held in a term.
+  std::vector<CellRef> queryGoals;
+  std::optional<std::unordered_set<std::string>> mentions;
+  /// Imported callables called as predicates, by their goal's key.
+  std::unordered_map<PredicateKey, ForeignPredicate, PredicateKeyHash> foreign;
+  /// Whether a goal may meet a lazy value (ext.lazy): unification then forces
+  /// one it meets (UnifyLazy), and what reads a term evaluates it first. Set
+  /// when this core has a dimension for lazy values, so a program on a core
+  /// where nothing is lazy compiles exactly as it always did.
+  bool lazy{false};
+  /// The program's clauses of each predicate and their first-argument indexes
+  /// (logic_clause_index.hpp). A context makes its own on first use; a module
+  /// instance hands every context of it the same one, so a query does not walk
+  /// the clauses again.
+  mutable std::shared_ptr<ClauseIndexCache> clauseCache;
 };
 
 /// Forward-emission cursor. Empty until the first op is appended.
@@ -226,11 +302,18 @@ struct Label {
 /// The predicate frame being compiled, as seen by clause and goal emitters.
 struct FrameScope {
   PredicateKey predicate;
+  /// Its descriptor, which ReturnFrame names.
+  CellRef descriptor{};
+  /// The clauses are the library's: its goals find the library first.
+  bool library{false};
   /// The shared Fail op: a failing test branches here.
   CellRef failOp{};
   /// Frame-local slots. Argument port i is `locals[i]` (read it with
   /// argumentPort); variables, temporaries and the barrier follow.
   std::vector<CellRef> locals;
+  /// call/N's frame, whose goals are held in terms: a goal in a variable is
+  /// part of the goal called, so a cut in it cuts to this frame's barrier.
+  bool callsTerms{false};
   /// Cut barrier slot, written by `ChoiceDepth`. P1 sets it at every predicate
   /// frame entry AND in the query-level scope that lowerQuery builds, so it is
   /// engaged whenever a card sees a scope. P2 never reads it: use emitCut,
@@ -302,6 +385,17 @@ CellRef emitTerm(CompileContext &ctx, FrameScope &scope, Chain &chain,
 void emitUnifyOrFail(CompileContext &ctx, FrameScope &scope, Chain &chain,
                      CellRef a, CellRef b);
 
+/// The value of the cell in @p slot, evaluated: to its outermost layer, or,
+/// with @p deep, every part of it. @p slot itself where nothing is lazy.
+/// A lazy value whose goal fails fails here.
+CellRef emitForced(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                   CellRef slot, bool deep);
+
+/// @p value as another language takes it: the Boolean where it is `true` or
+/// `false`, which Vprolog writes as atoms, and anything else as it is.
+CellRef emitBooleanArgument(CompileContext &ctx, FrameScope &scope,
+                            Chain &chain, CellRef value);
+
 /// Appends `Not; Branch -> failOp` on the Bool in @p ok.
 void emitFailUnless(CompileContext &ctx, FrameScope &scope, Chain &chain,
                     CellRef ok);
@@ -317,6 +411,9 @@ Label newLabel(CompileContext &ctx);
 void placeLabel(CompileContext &ctx, Chain &chain, Label label);
 /// Appends `Choice target`.
 CellRef emitChoice(CompileContext &ctx, Chain &chain, Label target);
+/// Appends a `Collect` that ends at @p end: until then `Keep` adds copies of
+/// terms to @p out, a stream, and they outlive backtracking.
+CellRef emitCollect(CompileContext &ctx, Chain &chain, Label end, CellRef out);
 /// Appends an unconditional `Jump target`.
 CellRef emitJump(CompileContext &ctx, Chain &chain, Label target);
 /// Appends a `Branch` to @p target taken when the Bool in @p condition is true
@@ -359,6 +456,24 @@ NegationScope openNegationScope(CompileContext &ctx, FrameScope &scope,
 void closeNegationScope(FrameScope &scope, const NegationScope &negation);
 /// Appends `Cut barrier` for an explicit barrier slot (negation's final cut).
 CellRef emitCutTo(CompileContext &ctx, Chain &chain, CellRef barrier);
+/// The Fail op a frame's failing tests branch to, one for each frame.
+[[nodiscard]] CellRef makeFailOp(CompileContext &ctx);
+
+// -- Lazy values (ext.lazy, logic_lazy.cpp) -----------------------------------
+
+/// lazy/2 and lazy_value/1, unless the program has clauses of its own for
+/// them.
+[[nodiscard]] bool isLazyGoal(const PredicateKey &key);
+/// `lazy(X, Goal)` unifies X with a value that is not computed yet: the first
+/// time something reads it, Goal runs to its first solution, which must bind
+/// X. When it fails, whatever read the value fails. `lazy_value(X)` holds for
+/// such a value that nothing has read yet, and does not read it.
+void emitLazyGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const PredicateKey &key, CellRef goal);
+/// Whether what @p slot holds, dereferenced, is a lazy value not evaluated
+/// yet: a slot for BranchFalse to read.
+[[nodiscard]] CellRef emitIsUnevaluated(CompileContext &ctx, FrameScope &scope,
+                                        Chain &chain, CellRef slot);
 
 // -- Query lowering and driving (Owner: P1, logic_compile_core.cpp) -----------
 
@@ -432,6 +547,37 @@ bool compileAndRunQuery(
 void emitControlBuiltin(CompileContext &ctx, FrameScope &scope, Chain &chain,
                         const PredicateKey &key, CellRef goal);
 
+/// `\+`: emits @p test, which fails when its goal does not hold, and goes on
+/// only when it failed; its bindings are undone either way.
+void emitNegation(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                  const std::function<void()> &test);
+
+// -- Prolog's library (logic_compile_library.cpp) -----------------------------
+
+/// True for the goals the library stands on that no clause can say: ;/2,
+/// ->/2, call/1-8, once/1, ignore/1, forall/2, findall/3, the type tests, the
+/// standard order (==, \==, @<, @>, @=<, @>=, compare/3) and the library's
+/// own `$` goals.
+[[nodiscard]] bool isLibraryGoal(const PredicateKey &key);
+
+/// '$function'(Goal, Arity, Boolean, Function): Function is Goal as a function
+/// of Arity arguments, which answers a Boolean when Boolean is 1
+/// (emitFunctionValue), or Goal itself when it is a function already. Vprolog
+/// writes it into the clauses of a predicate that declares such an answer.
+inline constexpr std::string_view kMakeFunction = "$function";
+
+/// Emits @p goal (one for which isLibraryGoal is true).
+void emitLibraryGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const PredicateKey &key, CellRef goal);
+
+/// Calls the goal @p goal names with @p extras added to its arguments. One
+/// known now is emitted in place; one a variable holds goes through call/N's
+/// frame, which finds the predicate by name and arity when it runs. A cut in
+/// the goal is its own, unless it is @p partOfGoal of a goal being called.
+void emitCall(CompileContext &ctx, FrameScope &scope, Chain &chain,
+              CellRef goal, std::span<const CellRef> extras,
+              bool partOfGoal = false);
+
 // -- Relations (Owner: P3 machinery, logic_relations.cpp; providers: P3, P4) --
 
 /// Registers vortex_module/1, vortex_function/1-2 (+ stdlib_ aliases),
@@ -450,6 +596,48 @@ void registerArenaRelations(RelationRegistry &registry, VortexStdLib &stdlib);
 void emitRelationGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
                       const PredicateKey &key, CellRef goal);
 
+/// @p link as a foreign predicate, or nothing when its arity is not fixed
+/// or it answers on more than one port. Owner: OAF-23,
+/// logic_compile_builtins.cpp.
+[[nodiscard]] std::optional<ForeignPredicate>
+foreignPredicateOf(const VortexVM &vm, const abi::ResolvedLink &link,
+                   std::string label);
+
+/// The goal that calls @p link as @p name: a predicate's own arity, or one
+/// more than a callable's, for its answer.
+[[nodiscard]] PredicateKey foreignKey(std::string name,
+                                      const abi::ResolvedLink &link);
+
+/// Emits the call of @p goal's foreign predicate (ctx.foreign) and the
+/// retry over its answer: each item unified with the goal's last argument
+/// under a `Choice` that takes the next. An arithmetic expression passes its
+/// value and any other argument the term it is; a variable must be bound by
+/// then. Another logic module's predicate takes every argument as it is and
+/// binds the goal's own variables.
+/// The items of the stream @p answer one at a time: a register naming the
+/// first, and the next on each retry; no item fails.
+[[nodiscard]] CellRef emitEachItem(CompileContext &ctx, FrameScope &scope,
+                                   Chain &chain, CellRef answer);
+/// Unifies @p target with an answer from another language: a Boolean is the
+/// atom Vprolog writes it as. @p mayBeLazy: the answer may be a value not
+/// evaluated yet, which is unified as it is.
+void emitUnifyAnswer(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     CellRef target, CellRef item, bool mayBeLazy);
+/// A stream of @p value, or an empty one.
+[[nodiscard]] CellRef emitStreamOf(CompileContext &ctx, FrameScope &scope,
+                                   Chain &chain, std::optional<CellRef> value);
+/// The goal @p goal, a predicate's name or a goal that lacks its last
+/// arguments, as a function of type @p type another language can call: a
+/// register naming a closure that calls it as call/N does, with one argument
+/// more for the answer. Where a predicate of that name takes no such argument
+/// and the function answers a Boolean, it answers whether the goal holds.
+[[nodiscard]] CellRef emitFunctionValue(CompileContext &ctx, FrameScope &scope,
+                                        Chain &chain, CellRef goal,
+                                        const abi::SignatureType &type);
+
+void emitForeignGoal(CompileContext &ctx, FrameScope &scope, Chain &chain,
+                     const PredicateKey &key, CellRef goal);
+
 /// Connects ctx.relations to the VM's relation hook. The hook itself is O1's
 /// (`VortexVM::setRelationProvider`); this is the single place that adapts to
 /// its final signature. (P3, logic_relations.cpp)
@@ -457,22 +645,58 @@ void installRelationProvider(CompileContext &ctx);
 
 // -- User predicates (Owner: P1, logic_compile_core.cpp) ----------------------
 
-/// True when some candidate predicate cell has text equal to key.name
-/// (`core.arena().textOf(pred) == key.name`) and at least one clause. Matches
-/// by NAME only, as the old solver did: a clause of another arity is still
-/// compiled into the frame and fails at head unification.
-[[nodiscard]] bool hasUserClauses(const CompileContext &ctx,
-                                  const PredicateKey &key);
+/// Where a goal's clauses are.
+enum class PredicateOrigin : std::uint8_t { Program, Library };
+
+/// Whose clauses answer @p key: the program's, or the library's when the
+/// program has none of its name and arity (the other way round when
+/// @p fromLibrary). Nullopt when neither has a predicate of that name.
+[[nodiscard]] std::optional<PredicateOrigin>
+predicateOrigin(const CompileContext &ctx, const PredicateKey &key,
+                bool fromLibrary);
+
+/// The goals in the clauses of @p key in @p origin, clause by clause.
+[[nodiscard]] std::vector<CellRef> goalsOfClauses(const CompileContext &ctx,
+                                                  const PredicateKey &key,
+                                                  PredicateOrigin origin);
+
+/// The program's clauses of @p key in clause order, remembered in
+/// ctx.clauseCache.
+[[nodiscard]] const std::vector<CellRef> &
+programClauses(const CompileContext &ctx, const PredicateKey &key);
+
+/// Emits the body of @p key's frame as a first-argument index over
+/// @p clauses (programClauses), when there are enough of them and not too many
+/// need compiling (logic_clause_index.cpp). False, with nothing emitted, when
+/// the predicate keeps its retry chain.
+[[nodiscard]] bool emitIndexedClauses(CompileContext &ctx, FrameScope &scope,
+                                      Chain &chain, const PredicateKey &key,
+                                      const std::vector<CellRef> &clauses);
+
+/// Connects the first-argument indexes of ctx.clauseCache to the VM's relation
+/// hook. Called by installRelationProvider.
+void installClauseIndexes(CompileContext &ctx);
 
 /// Emits `InvokeFrame descriptor, args...` for @p goal, compiling the
 /// predicate's frame first if it is not in ctx.frames.
 void emitUserCall(CompileContext &ctx, FrameScope &scope, Chain &chain,
                   const PredicateKey &key, CellRef goal);
 
-/// The frame descriptor of @p key, compiled on first use (entry-first, so
-/// recursion closes). Nullopt when hasUserClauses is false.
-[[nodiscard]] std::optional<CellRef>
-compilePredicateFrame(CompileContext &ctx, const PredicateKey &key);
+/// The frame descriptor of @p key's clauses in @p origin, compiled on first
+/// use (entry-first, so recursion closes).
+[[nodiscard]] CellRef compilePredicateFrame(CompileContext &ctx,
+                                            const PredicateKey &key,
+                                            PredicateOrigin origin);
+
+/// The frame descriptor of @p key in ctx.frames, its body emitted by @p body
+/// on first use; for a predicate that is no clauses, as call/N is.
+[[nodiscard]] CellRef
+compileFrame(CompileContext &ctx, const PredicateKey &key,
+             const std::function<void(FrameScope &, Chain &)> &body);
+
+/// Appends the return of @p scope's frame.
+void emitFrameReturn(CompileContext &ctx, const FrameScope &scope,
+                     Chain &chain);
 
 /// What the dispatch does with a functor nobody owns (no candidate predicate
 /// matched by name, no builtin, no relation). The old solver failed silently

@@ -81,12 +81,12 @@ TEST(UiWidgetTest, LongDetailsYieldSpaceBeforeControlLabelsDisappear) {
 TEST(UiWidgetTest, ButtonFlowMeasuresRoundedWrappedRowsAtFullHeight) {
   const UiMetrics metrics{
       .screenWidth = 1600, .screenHeight = 1000, .marginShare = 0.0F};
-  const Theme theme;
+  Theme theme;
   const auto font = gleditor::text::FontManager::instance().getFont(
       metrics.fontDescription(FontRole::Label, theme));
-  const auto p      = font->metrics().lineHeight * theme.paddingEm;
-  const auto gap    = font->metrics().lineHeight * theme.gapEm;
-  float buttonWidth = 150.0F;
+  const auto lineHeight             = font->metrics().lineHeight;
+  const auto gap                    = lineHeight * theme.gapEm;
+  float buttonWidth                 = 150.0F;
   constexpr std::size_t buttonCount = 8;
   const std::array<std::string, buttonCount> labels{
       "Open",    "Follow",  "Annotate",   "Export",
@@ -100,40 +100,61 @@ TEST(UiWidgetTest, ButtonFlowMeasuresRoundedWrappedRowsAtFullHeight) {
                     gap * static_cast<float>(buttonCount - 1);
   }
 
+  // What follows needs a bounds width whose content is wide enough before
+  // rounding and too narrow after it. Whether one exists depends on the
+  // fractional part of the padding, which is the line height times
+  // paddingEm. A whole-pixel line height, which is what FreeType usually
+  // reports for a hinted font, can leave the default padding with no such
+  // width at all (19 px does): every inset then rounds outward. So when the
+  // default finds none, nearby paddings are tried, and the layout below uses
+  // the one found.
+  std::vector<float> paddingEms{theme.paddingEm};
+  for (int step = 0; step <= 50; ++step) {
+    paddingEms.push_back(0.5F + 0.01F * static_cast<float>(step));
+  }
+
   float left{};
   float width{};
   bool foundNarrowRoundedContent = false;
-  for (int leftStep = 0; leftStep < 20 && !foundNarrowRoundedContent;
-       ++leftStep) {
-    const auto candidateLeft = 40.0F + static_cast<float>(leftStep) * 0.05F;
-    for (int epsilonStep = 1; epsilonStep < 20; ++epsilonStep) {
-      const auto epsilon        = static_cast<float>(epsilonStep) * 0.05F;
-      const auto candidateWidth = requiredWidth + 4 * p + epsilon;
-      const Rect bounds{candidateLeft, 100.0F, candidateWidth, 300.0F};
-      auto outer = clampToSafeArea(metrics.rounded(bounds), bounds);
-      outer      = clampToSafeArea(metrics.rounded(outer), outer);
-      const auto panelContent = clampToSafeArea(
-          metrics.rounded({outer.left + p, outer.bottom + p,
-                           outer.width - 2 * p, outer.height - 2 * p}),
-          outer);
-      const auto flowOuter =
-          clampToSafeArea(metrics.rounded(panelContent), panelContent);
-      const auto flowContent = clampToSafeArea(
-          metrics.rounded({flowOuter.left + p, flowOuter.bottom + p,
-                           flowOuter.width - 2 * p, flowOuter.height - 2 * p}),
-          flowOuter);
-      const auto rawContentWidth = candidateWidth - 4 * p;
-      if (rawContentWidth >= requiredWidth &&
-          std::floor(rawContentWidth) < requiredWidth &&
-          flowContent.width < requiredWidth) {
-        left                      = candidateLeft;
-        width                     = candidateWidth;
-        foundNarrowRoundedContent = true;
-        break;
+  for (const auto paddingEm : paddingEms) {
+    const auto p = lineHeight * paddingEm;
+    for (int leftStep = 0; leftStep < 20 && !foundNarrowRoundedContent;
+         ++leftStep) {
+      const auto candidateLeft = 40.0F + static_cast<float>(leftStep) * 0.05F;
+      for (int epsilonStep = 1; epsilonStep < 20; ++epsilonStep) {
+        const auto epsilon        = static_cast<float>(epsilonStep) * 0.05F;
+        const auto candidateWidth = requiredWidth + 4 * p + epsilon;
+        const Rect bounds{candidateLeft, 100.0F, candidateWidth, 300.0F};
+        auto outer = clampToSafeArea(metrics.rounded(bounds), bounds);
+        outer      = clampToSafeArea(metrics.rounded(outer), outer);
+        const auto panelContent = clampToSafeArea(
+            metrics.rounded({outer.left + p, outer.bottom + p,
+                             outer.width - 2 * p, outer.height - 2 * p}),
+            outer);
+        const auto flowOuter =
+            clampToSafeArea(metrics.rounded(panelContent), panelContent);
+        const auto flowContent = clampToSafeArea(
+            metrics.rounded({flowOuter.left + p, flowOuter.bottom + p,
+                             flowOuter.width - 2 * p,
+                             flowOuter.height - 2 * p}),
+            flowOuter);
+        const auto rawContentWidth = candidateWidth - 4 * p;
+        if (rawContentWidth >= requiredWidth &&
+            std::floor(rawContentWidth) < requiredWidth &&
+            flowContent.width < requiredWidth) {
+          left                      = candidateLeft;
+          width                     = candidateWidth;
+          theme.paddingEm           = paddingEm;
+          foundNarrowRoundedContent = true;
+          break;
+        }
       }
     }
+    if (foundNarrowRoundedContent) break;
   }
-  ASSERT_TRUE(foundNarrowRoundedContent);
+  ASSERT_TRUE(foundNarrowRoundedContent)
+      << "no padding near the default rounds this line height (" << lineHeight
+      << " px) inward";
 
   Widget buttonFlow{.id = 2, .model = ButtonFlow{}};
   for (std::size_t i = 0; i < buttonCount; ++i) {

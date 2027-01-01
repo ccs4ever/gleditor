@@ -50,6 +50,7 @@ public:
 
   /// Parses a mount declaration.
   MountDeclaration parseMountDeclaration();
+  ImportDeclaration parseImportDeclaration();
 
   /// Parses an unmount declaration.
   UnmountDeclaration parseUnmountDeclaration();

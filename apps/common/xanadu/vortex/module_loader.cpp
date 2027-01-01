@@ -4,6 +4,7 @@
  *        (vortex-module-abi.md §6.5, §6.7, §6.9).
  */
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 
 #include <algorithm>
 #include <string>
@@ -38,7 +39,7 @@ std::string textOf(const ArenaManifold &source,
 // One source cell read by value, before anything is minted: minting can
 // reallocate an arena's runs, and an arena may be its own source.
 struct Snapshot {
-  CellRef source{noCell};
+  CellRef source;
   std::uint8_t kind{0};
   std::uint64_t bits{0};
   std::string text;
@@ -112,7 +113,7 @@ importFrom(VortexCore &destination, const Source &source,
                     cell.source, target));
     }
     for (const auto &link : cell.links) {
-      if (link.pos == noCell && link.neg == noCell) continue;
+      if (!present(link.pos) && !present(link.neg)) continue;
       if (!dimensionNames.contains(link.dim))
         return std::unexpected(refusal(
             malformed(RefusalReason::MalformedPackage,
@@ -169,16 +170,16 @@ importFrom(VortexCore &destination, const Source &source,
     bool variable      = false;
     for (const auto &link : cell.links) {
       const std::string &name = dimensionNames.at(link.dim);
-      if (name == "d.vars" && (link.pos != noCell || link.neg != noCell))
+      if (name == "d.vars" && (present(link.pos) || present(link.neg)))
         variable = true;
       if (name == "d.dims" || name == "d.stdlib" || name == "d.vars") continue;
       if (request.skipSymbolLinks && name == "d.symbols") continue;
       const CellRef dim = dimensionMap.at(link.dim);
-      for (const auto [neighbour, dir] :
+      for (const auto &[neighbour, dir] :
            {std::pair{link.pos, DimVector::POS},
             std::pair{link.neg, DimVector::NEG}}) {
         const auto to = out.cellMap.find(neighbour);
-        if (neighbour == noCell || to == out.cellMap.end()) continue;
+        if (to == out.cellMap.end()) continue;
         zigzag::expectWritten(arena.link(from, dim, dir, to->second));
       }
     }
@@ -206,8 +207,7 @@ importFrom(VortexCore &destination, const Source &source,
                           const DimVector dir) -> std::optional<CellRef> {
     for (const auto &link : cell.links)
       if (dimensionNames.at(link.dim) == dim) {
-        const CellRef neighbour = dir == DimVector::POS ? link.pos : link.neg;
-        if (neighbour != noCell) return neighbour;
+        return present(dir == DimVector::POS ? link.pos : link.neg);
       }
     return std::nullopt;
   };
@@ -234,6 +234,13 @@ importFrom(VortexCore &destination, const Source &source,
   for (const Snapshot &cell : cells)
     if (modules.contains(cell.source) && emitted.insert(cell.source).second)
       out.modules.push_back(out.cellMap.at(cell.source));
+  // A copied closure root is a new identity: its witness records the epoch
+  // of the cell it was copied from, so it is recorded afresh here. The
+  // digest spells a witness by role, so the copy keeps its module's id.
+  std::vector<CellRef> copied;
+  copied.reserve(out.cellMap.size());
+  for (const auto &[from, to] : out.cellMap) copied.push_back(to);
+  refreshClosureWitnesses(destination, copied);
   return out;
 }
 

@@ -188,10 +188,9 @@ public:
     token.node_.mapped() = value;
     try {
       auto result = entries_.insert(std::move(token.node_));
-      if (!result.inserted) {
-        token.node_ = std::move(result.node);
-        return false;
-      }
+      // The refused node is freed with the result: libc++ cannot move-assign
+      // a node handle whose allocator is a polymorphic_allocator.
+      if (!result.inserted) return false;
     } catch (...) {
       // Callers treat failure after successful preflight as an invariant break.
       return false;

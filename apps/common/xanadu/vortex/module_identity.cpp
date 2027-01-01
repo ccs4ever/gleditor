@@ -19,9 +19,12 @@
 #include "common/xanadu/ops.hpp"
 #include "common/xanadu/provenance.hpp"
 #include "common/xanadu/spool.hpp"
+#include "common/xanadu/vortex/closure_witness.hpp"
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
+#include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/query_scalar.hpp"
 
 namespace zigzag::vortex::abi {
 
@@ -314,6 +317,10 @@ private:
           manifestCells_.push_back(*aliasCell);
           alias = "=" + textOf(source_, reader_, *aliasCell);
         }
+        if (const auto signature = field(binding, ModuleDim::Signature)) {
+          manifestCells_.push_back(*signature);
+          alias += ":" + textOf(source_, reader_, *signature);
+        }
         rows.emplace_back(textOf(source_, reader_, binding), *arity,
                           std::move(alias));
       }
@@ -359,7 +366,7 @@ private:
   Result<std::vector<Edge>> edgesOf(const CellRef cell) const {
     std::vector<Edge> edges;
     for (const auto &link : source_.dimensionsOf(cell)) {
-      if (link.pos == noCell && link.neg == noCell) continue;
+      if (!present(link.pos) && !present(link.neg)) continue;
       const auto named = dimensionNames_.find(link.dim);
       if (named == dimensionNames_.end())
         return std::unexpected(
@@ -371,10 +378,10 @@ private:
       if (named->second == "d.stdlib" || named->second == "d.dims" ||
           named->second == "d.vars")
         continue;
-      if (link.pos != noCell)
-        edges.push_back({named->second, DimVector::POS, link.pos});
-      if (link.neg != noCell)
-        edges.push_back({named->second, DimVector::NEG, link.neg});
+      if (const auto pos = present(link.pos))
+        edges.push_back({named->second, DimVector::POS, *pos});
+      if (const auto neg = present(link.neg))
+        edges.push_back({named->second, DimVector::NEG, *neg});
     }
     std::ranges::sort(edges, [](const Edge &a, const Edge &b) {
       if (a.dimension != b.dimension) return a.dimension < b.dimension;
@@ -481,9 +488,37 @@ private:
     return Wire::integer(index_.at(cell));
   }
 
+  // A closure value root's freshness witness (closure_witness.hpp): the box
+  // its `+d.vortex.epoch` names, holding the epoch the root was minted in. That
+  // epoch belongs to the arena the module stands in, not to its code, and an
+  // import records it afresh (importCells), so the digest spells it by role:
+  // the same module in two arenas, or before and after an import into the
+  // arena it was built in, has one id.
+  [[nodiscard]] bool isClosureWitness(const CellRef cell) const {
+    for (const auto &link : source_.dimensionsOf(cell)) {
+      const auto witnessed = present(link.neg);
+      if (!witnessed) continue;
+      const auto named = dimensionNames_.find(link.dim);
+      if (named == dimensionNames_.end() || named->second != viewEpochDimension)
+        continue;
+      for (const auto &owner : source_.dimensionsOf(*witnessed)) {
+        const auto claimed = present(owner.pos);
+        if (!claimed) continue;
+        const auto claim = dimensionNames_.find(owner.dim);
+        if (claim != dimensionNames_.end() &&
+            claim->second == runtimeObjectClaimDimensionName &&
+            textOf(source_, reader_, *claimed) == closureValueClaimText)
+          return true;
+      }
+    }
+    return false;
+  }
+
   Result<Wire> valueOf(const CellRef cell) const {
     const auto slot = source_.slot(cell);
     const auto kind = static_cast<xanadu::ValueKind>(slot->valueKind);
+    if (kind == xanadu::ValueKind::Int64 && isClosureWitness(cell))
+      return Wire::list({Wire::string("witness")});
     switch (kind) {
     case xanadu::ValueKind::None: {
       const std::string text = textOf(source_, reader_, cell);
@@ -577,8 +612,8 @@ collectVouchList(const ArenaManifold &source, const CellRef root,
         source.holdsOwn(extra) && queued.insert(extra).second)
       frontier.push_back(extra);
   const auto discover = [&](const CellRef next) {
-    if (next != noCell && source.contains(next) &&
-        !source.isProvenanceCell(next) && queued.insert(next).second)
+    if (source.contains(next) && !source.isProvenanceCell(next) &&
+        queued.insert(next).second)
       frontier.push_back(next);
   };
   for (std::size_t i = 0; i < frontier.size(); ++i) {

@@ -85,6 +85,7 @@ inline constexpr std::array kSchedulerLimitRows{
 struct EngineLimits {
   zigzag::vortex::RuntimeLimits abi{};
   zigzag::vortex::FrameLimits frame{};
+  zigzag::vortex::LazyLimits lazy{};
   LogicLimits logic{};
   zigzag::vortex::ShapeLimits shape{};
   SchedulerLimits scheduler{};

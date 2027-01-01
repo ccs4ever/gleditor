@@ -59,7 +59,16 @@ struct WorkerContext {
   explicit WorkerContext(const Manifold *baseManifold     = nullptr,
                          const xanadu::SpanReader *reader = nullptr)
       : arena(baseManifold), core(*arena.setDefaultSpanReader(reader)),
-        vm(core), stdlib(core, vm) {}
+        vm(core), stdlib(core, vm) {
+    // Track 4C/4E: route `#`-labelled Nop host ops through this context's
+    // stdlib so compiled `std:*` calls and `m[k]`/`m[k] := v` execute in
+    // the step loop rather than sitting as inert markers. `stdlib` is a
+    // member, so the lambda stays valid for the context's lifetime.
+    vm.setHostOpHandler(
+        [this](CellRef opcode, const std::vector<CellValue> &inputs) {
+          return stdlib.serviceHostOp(opcode, inputs);
+        });
+  }
 
   WorkerContext(const WorkerContext &)            = delete;
   WorkerContext &operator=(const WorkerContext &) = delete;

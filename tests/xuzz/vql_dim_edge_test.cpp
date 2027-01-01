@@ -1,4 +1,4 @@
-// The d.vql.dim edge: a shape rule or path step names its dimension cell, so
+// The d.vortex.dim edge: a shape rule or path step names its dimension cell, so
 // a reader follows one link instead of finding the dimension by its text
 // (VortexCore::findDimension walks the d.dims rank). DISABLED_Measure is the
 // before/after measurement of design/projects/vql-shape-dispatch-design.md
@@ -146,7 +146,7 @@ TEST_F(VQLDimEdgeTest, AMissingEdgeIsRefusedByNameNotSearchedByText) {
   zigzag::expectWritten(arena.unlink(rules[1], shape().dim, DimVector::POS));
   const auto refused = holds(cell, handle);
   ASSERT_FALSE(refused.has_value());
-  EXPECT_THAT(refused.error(), HasSubstr("d.vql.dim"));
+  EXPECT_THAT(refused.error(), HasSubstr("d.vortex.dim"));
   EXPECT_THAT(refused.error(), HasSubstr("'d.b'"));
 }
 
@@ -162,7 +162,7 @@ TEST_F(VQLDimEdgeTest, AMissingEdgeInANestedShapeIsRefused) {
                          arena.makeCell("a")));
   const auto refused = holds(cell, handle);
   ASSERT_FALSE(refused.has_value());
-  EXPECT_THAT(refused.error(), HasSubstr("d.vql.dim"));
+  EXPECT_THAT(refused.error(), HasSubstr("d.vortex.dim"));
 }
 
 TEST_F(VQLDimEdgeTest, AnEdgeNamingAnotherDimensionIsRefusedNotTrusted) {
@@ -187,7 +187,7 @@ TEST_F(VQLDimEdgeTest, APathStepNamesItsDimensionAndAMissingEdgeIsRefused) {
   zigzag::expectWritten(arena.unlink(first, path().dim, DimVector::POS));
   const auto refused = readPath(arena, path(), made->front(), 8);
   ASSERT_FALSE(refused.has_value());
-  EXPECT_THAT(refused.error().message, HasSubstr("d.vql.dim"));
+  EXPECT_THAT(refused.error().message, HasSubstr("d.vortex.dim"));
   const auto walked =
       walkPath(core, path(), arena.makeCell("c"), made->front());
   EXPECT_FALSE(walked.has_value());

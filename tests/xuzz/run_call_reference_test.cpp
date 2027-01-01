@@ -134,6 +134,9 @@ struct Faults {
   std::vector<std::string> params;
   /// How many values the caller stages on the args rank.
   std::size_t args{0};
+  // The callee halts at its entry instead of returning, so a test sees the
+  // cursor as the callee does.
+  bool haltInCallee{false};
 };
 
 template <class G>
@@ -143,8 +146,9 @@ Built build(G &g, const Naming naming, const Faults faults = {}) {
   const auto entryDim = g.core.findOrMintDimension("d.entry");
   const auto &dims    = g.core.dims();
 
-  const auto ret = g.op(OpcodeKind::Return);
-  built.head     = g.arena.makeCell();
+  const auto ret =
+      g.op(faults.haltInCallee ? OpcodeKind::Halt : OpcodeKind::Return);
+  built.head = g.arena.makeCell();
   g.link(built.head, entryDim, ret);
   const auto descriptor = g.arena.makeCell();
   g.link(built.head, dims.values, descriptor);
@@ -300,17 +304,32 @@ TEST(RunCallReferenceTest, EveryParameterOnTheChainIsTheCallers) {
     ASSERT_TRUE(run(g).success);
     EXPECT_EQ(answer(g, built.failHalt), std::optional<std::int64_t>{kFailed});
   }
+  const auto boundNames = [](const Graph &g, const CellRef cursor) {
+    std::vector<std::string> names;
+    for (const auto var :
+         zigzag::rankAfter(g.arena, cursor, g.core.dims().vars))
+      names.push_back(std::string{g.arena.textOf(var)});
+    return names;
+  };
+  {
+    // Inside the callee both values ride the +d.vars channel under their
+    // labels.
+    Graph g;
+    build(g, Naming::Head,
+          {.params = {"n", "$owner"}, .args = 2, .haltInCallee = true});
+    CellRef cursor{};
+    ASSERT_TRUE(run(g, &cursor).success);
+    EXPECT_THAT(boundNames(g, cursor), testing::IsSupersetOf({"n", "$owner"}));
+  }
+  // The callee's Return restores the caller's scope, so the run answers and
+  // its bindings are gone again.
   Graph g;
   const auto built =
       build(g, Naming::Head, {.params = {"n", "$owner"}, .args = 2});
   CellRef cursor{};
   ASSERT_TRUE(run(g, &cursor).success);
   EXPECT_EQ(answer(g, built.callerHalt), std::optional<std::int64_t>{kAnswer});
-  // Both values rode the +d.vars channel under their labels.
-  std::vector<std::string> bound;
-  for (const auto var : zigzag::rankAfter(g.arena, cursor, g.core.dims().vars))
-    bound.push_back(g.arena.textOf(var));
-  EXPECT_THAT(bound, testing::IsSupersetOf({"n", "$owner"}));
+  EXPECT_THAT(boundNames(g, cursor), testing::IsEmpty());
 }
 
 TEST(RunCallReferenceTest, ARunTimeHeadIsAReferenceFromCellOfInt) {
@@ -357,9 +376,12 @@ TEST(RunCallReferenceTest, TheVmNoLongerReadsAnIntegerForTheseOperands) {
   std::ifstream in{source};
   ASSERT_TRUE(in) << source;
   const std::string text{std::istreambuf_iterator<char>{in}, {}};
-  const auto begin = text.find("case OpcodeKind::RunCall: {");
-  const auto end   = text.find("case OpcodeKind::New: {", begin);
+  // The pair's bodies: RunCall's, then RunResume's, up to the next case.
+  const auto begin  = text.find("case OpcodeKind::RunCall: {");
+  const auto resume = text.find("case OpcodeKind::RunResume: {", begin);
   ASSERT_NE(begin, std::string::npos);
+  ASSERT_NE(resume, std::string::npos);
+  const auto end = text.find("\n  case OpcodeKind::", resume);
   ASSERT_NE(end, std::string::npos);
   const auto body = text.substr(begin, end - begin);
   // The one number the pair reads is the dimension, named by the table.
@@ -379,9 +401,12 @@ TEST(RunCallReferenceTest, TheVmReadsNoFrontEndNamesForThePair) {
   std::ifstream in{source};
   ASSERT_TRUE(in) << source;
   const std::string text{std::istreambuf_iterator<char>{in}, {}};
-  const auto begin = text.find("case OpcodeKind::RunCall: {");
-  const auto end   = text.find("case OpcodeKind::New: {", begin);
+  // The pair's bodies: RunCall's, then RunResume's, up to the next case.
+  const auto begin  = text.find("case OpcodeKind::RunCall: {");
+  const auto resume = text.find("case OpcodeKind::RunResume: {", begin);
   ASSERT_NE(begin, std::string::npos);
+  ASSERT_NE(resume, std::string::npos);
+  const auto end = text.find("\n  case OpcodeKind::", resume);
   ASSERT_NE(end, std::string::npos);
   const auto body = text.substr(begin, end - begin);
   // No parameter name is special, and no label text is compared.

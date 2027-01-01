@@ -31,9 +31,12 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/store.hpp"
+#include "common/xanadu/vortex/function_value.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/shape_frames.hpp"
 #include "common/xanadu/vortex/shape_limits.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
@@ -52,8 +55,10 @@ namespace xanadu::vql {
 // The cell vocabularies and shape logic live in the lowest shared layer
 // (vortex/). VQL is one of their users; these declarations keep its sources
 // reading them unqualified, without a second copy of any table.
+using zigzag::vortex::carriesForeignViewMarker;
 using zigzag::vortex::carriesShapeMarker;
 using zigzag::vortex::carriesViewMarker;
+using zigzag::vortex::defaultContractMaxEmissions;
 using zigzag::vortex::defaultPathMaxSteps;
 using zigzag::vortex::defaultReclaimTriggerCells;
 using zigzag::vortex::defaultShapeMaxDepth;
@@ -61,7 +66,6 @@ using zigzag::vortex::defaultShapeMaxRules;
 using zigzag::vortex::dimensionEdgeDimension;
 using zigzag::vortex::ensurePathDimensions;
 using zigzag::vortex::ensureShapeDimensions;
-using zigzag::vortex::ensureViewDimensions;
 using zigzag::vortex::findPathDimensions;
 using zigzag::vortex::findShapeDimensions;
 using zigzag::vortex::findViewDimensions;
@@ -87,6 +91,7 @@ using zigzag::vortex::recordShapeWitness;
 using zigzag::vortex::refreshPathWitnesses;
 using zigzag::vortex::refreshShapeWitnesses;
 using zigzag::vortex::ShapeDimensions;
+using zigzag::vortex::ShapeFrames;
 using zigzag::vortex::shapeKindDefault;
 using zigzag::vortex::shapeKindDim;
 using zigzag::vortex::shapeKindNested;
@@ -103,18 +108,13 @@ using zigzag::vortex::sharedShapeBoxes;
 using zigzag::vortex::stalePathReason;
 using zigzag::vortex::staleShapeReason;
 using zigzag::vortex::viaTargets;
-using zigzag::vortex::viewBaseDimension;
 using zigzag::vortex::viewBidirDimension;
 using zigzag::vortex::ViewDimensions;
 using zigzag::vortex::viewDirDimension;
 using zigzag::vortex::ViewEnds;
 using zigzag::vortex::viewEpochDimension;
-using zigzag::vortex::viewKindAll;
 using zigzag::vortex::viewKindComputed;
-using zigzag::vortex::viewKindDefault;
 using zigzag::vortex::viewKindDimension;
-using zigzag::vortex::viewKindMask;
-using zigzag::vortex::viewKindNone;
 using zigzag::vortex::viewKindPivot;
 using zigzag::vortex::viewMarkerDimension;
 using zigzag::vortex::viewNegDimension;
@@ -182,7 +182,7 @@ struct CompilationOptions {
   /// The session's mounts, by dimension name; the compiler consults them for
   /// every dimension step and adds the query's own declarations in order.
   std::unordered_map<std::string, Mount> mounts;
-  std::size_t maxContractEmissions{65536};
+  std::size_t maxContractEmissions{defaultContractMaxEmissions};
   Limits limits{};
 };
 
@@ -455,11 +455,70 @@ private:
   zigzag::CellRef emitExistingTargetClone(zigzag::CellRef target);
   zigzag::CellRef emitRank(zigzag::CellRef anchor, zigzag::DimRef dimension,
                            zigzag::DimVector direction);
+  void emitRankInto(zigzag::CellRef result, zigzag::CellRef anchor,
+                    zigzag::DimRef dimension, zigzag::DimVector direction);
   std::vector<zigzag::CellRef>
   emitMap(std::span<const zigzag::CellRef> inputs,
           gleditor::cpp26::function_ref<
               std::vector<zigzag::CellRef>(zigzag::CellRef)>
               body);
+  /// One per-item stage of a fused path: a step's selector, a master
+  /// dereference, or a predicate, compiled for the one item it is handed.
+  /// A linked generator's call `backtracks`: its emit answers one of the
+  /// generator's answers each time it succeeds, and the next comes when the
+  /// nest fails back into it, so the nest runs inside a Collect.
+  /// Set while first() compiles a path argument: that path's walk need
+  /// answer only its first item. compilePathExpression takes it.
+  bool firstOnly_{false};
+  /// The limit compileSteps puts on its walk's last nest (0: none), set for
+  /// one call by compilePathExpression.
+  std::int64_t finalStepsLimit_{0};
+  struct FusedStage {
+    std::function<std::vector<zigzag::CellRef>(zigzag::CellRef)> emit;
+    bool backtracks{false};
+    /// What it answers may hold lazy values (ext.lazy): each later stage's
+    /// items are evaluated to their outermost layer before anything reads
+    /// them, and what is kept is evaluated in full.
+    bool lazy{false};
+    /// A step from an argument of a term to its neighbour or its term: that
+    /// link is the position's, the cell a lazy argument stands in, and not
+    /// its value's, so nothing is evaluated for it.
+    bool position{false};
+    /// Answers the item it was given or nothing, so what a later step starts
+    /// from is that item's own cell, not the value the stage looked at.
+    bool keepsItem{false};
+  };
+  /// Evaluates the lazy value @p item may be, whole when @p deep; one whose
+  /// body fails goes on to the next answer, as an empty step does.
+  zigzag::CellRef emitForce(zigzag::CellRef item, bool deep);
+  /// The stages run as one nest of loops over @p source: each item goes
+  /// through every stage before the next is read, and what comes out of the
+  /// last stage goes to @p sink. No stream between stages is materialized.
+  /// A backtracking stage is a loop of its own: a choice point whose
+  /// alternative is past it, then a Fail after its items for its next
+  /// answer, so @p sink must keep what it is handed with Keep.
+  void emitFused(std::span<const zigzag::CellRef> source,
+                 std::span<const FusedStage> stages,
+                 gleditor::cpp26::function_ref<void(zigzag::CellRef)> sink);
+  /// Whether any of @p stages backtracks.
+  [[nodiscard]] static bool fusedBacktracks(std::span<const FusedStage> stages);
+  /// emitFused inside a Collect whose result @p mode (0: the cells, 1: how
+  /// many) is answered, with Keep as the sink; @p limit (0: none) ends the
+  /// nest early.
+  zigzag::CellRef emitFusedCollect(std::span<const zigzag::CellRef> source,
+                                   std::span<const FusedStage> stages,
+                                   std::int64_t mode, std::int64_t limit);
+  /// emitFused whose sink appends to one stream, which it answers. With a
+  /// backtracking stage the stream is a Collect's, ending after @p limit
+  /// items when it is not 0.
+  std::vector<zigzag::CellRef>
+  emitFusedStream(std::span<const zigzag::CellRef> source,
+                  std::span<const FusedStage> stages, std::int64_t limit = 0);
+  /// count() at the end of a fused path: the items are counted as they come
+  /// out of the last stage, and none is kept.
+  std::vector<zigzag::CellRef>
+  emitFusedCount(std::span<const zigzag::CellRef> source,
+                 std::span<const FusedStage> stages);
   std::vector<zigzag::CellRef> compileSteps(std::span<const PathStep> steps,
                                             std::vector<zigzag::CellRef> stream,
                                             bool hasContext,
@@ -468,6 +527,8 @@ private:
                                                zigzag::CellRef current,
                                                bool hasContext);
   std::unordered_set<zigzag::CellRef> dynamicStreams_;
+  /// The streams that hold a lazy value no step has looked at.
+  std::unordered_set<zigzag::CellRef> lazyStreams_;
   /// Mounts in force while compiling: the session's, then the query's own.
   std::unordered_map<std::string, CompilationOptions::Mount> mounts_;
   /// The query's mount and unmount declarations as session events.
@@ -551,16 +612,32 @@ private:
   void compileMountDeclarations(const QueryExpression &query);
   /// Q5, compile_dynamic_view.cpp.
   void compileDynamicShapeProjection(const ShapeLiteral &shape);
-  /// V12, compile_dynamic_view.cpp and compile_view_steps.cpp. A dynamic view
-  /// is data (view_cells.hpp): a view cell holding its rules, and a handle per
-  /// source naming the source and the view in two Int64 boxes. A step on a
-  /// stream that may hold handles is a guarded fold over those cells in the
-  /// graph, so the view need not be known while compiling: nothing about it is
-  /// written to the store, and the source is never given a link.
+  /// V12, compile_dynamic_view.cpp and compile_view_steps.cpp. A view is data
+  /// (view_cells.hpp): a cell over the cell it is made of and over its rules,
+  /// which are a shape's cells. A step on a stream that may hold views asks
+  /// each cell whether it is one and steps those with the frames every
+  /// language's steps use (shape_frames.hpp), so the view need not be known
+  /// while compiling, and the cell it is over is never given a link.
   static bool isDynamicViewShape(const ShapeLiteral &shape);
   std::vector<zigzag::CellRef>
   lowerDynamicView(const ShapeLiteral &shape,
                    std::span<const zigzag::CellRef> owners);
+  /// The rules of a view as the cells of a shape, whose computed rules that are
+  /// not a literal have nothing to answer them yet.
+  /// A copy of the shape @p shape whose open computed rules, @p open in order,
+  /// are answered by values of the run.
+  zigzag::CellRef
+  bindShape(zigzag::CellRef shape,
+            std::span<const VirtualDimensionDefRule *const> open);
+  zigzag::CellRef makeViewShape(const ShapeLiteral &shape);
+  /// @p handle, or, when it is a shape made in a loop or a body whose computed
+  /// rules nothing answers yet, one made at this point of the run that has
+  /// what answers them. @p named says that a variable holds it, so its own
+  /// variables may be out of reach here.
+  zigzag::CellRef answeredShape(zigzag::CellRef handle, bool named);
+  /// What answers the computed rule @p rule where a view with it is made: a
+  /// function of the cell, a value, or the rule of a held shape.
+  zigzag::CellRef computedAnswer(const VirtualDimensionDefRule &rule);
   /// What a table-lookup site is looking at. Every site that asks the table
   /// "what is this cell?" asks this instead, so a view handle (which the
   /// table does not hold) is never taken for a plain cell.
@@ -644,23 +721,6 @@ private:
   /// candidate exists for it to be tested against.
   void refuseShapeConditions(const BooleanExpr &condition,
                              std::string_view use) const;
-  /// The view dimensions when the core names them; absent while no view was
-  /// ever made, which means no handle exists and no step needs a guard.
-  [[nodiscard]] std::optional<ViewDimensions> viewDimensions() const;
-  /// Refuses a computed rule whose expression is not a literal or a plain
-  /// path from the source: anything else would be compiled at the use site's
-  /// bindings, not the binding scope's.
-  static void requireStaticComputedRule(const VirtualDimensionDefRule &rule);
-  /// Lowers one traversal of a computed dimension: the expression evaluated
-  /// against each source cell, copied to a fresh cell as the oracle did.
-  std::vector<zigzag::CellRef>
-  compileComputedDimension(const VirtualDimensionDefRule &rule,
-                           std::span<const zigzag::CellRef> sources);
-  /// Why @p rest may not follow a computed result, or nothing when it may: its
-  /// result is a fresh cell, so only value() or count() may follow.
-  static std::optional<std::string>
-  computedResultEndsRefusal(const VirtualDimensionDefRule &rule,
-                            std::span<const PathStep> rest);
   /// Why a step cannot be taken through a handle, or nothing when it can:
   /// only dimension steps, value() and count() follow a view.
   [[nodiscard]] std::optional<std::string>
@@ -672,27 +732,45 @@ private:
   /// a view handle used where its provenance would be lost.
   void refuseViewHandles(std::span<const zigzag::CellRef> cells,
                          const std::string &where) const;
-  void refuseViewHandleArgument(const ValueExpr &argument) const;
   [[nodiscard]] static std::string viewHandleRefusal(const std::string &where);
+  /// Refuses a view another core made. Its source and shape are named on
+  /// dimensions this core has no number for, so walking it as a plain cell
+  /// would answer nothing and say nothing. Only a cell the compiler holds can
+  /// be seen, so this is asked where a variable is read.
+  void refuseForeignViews(std::span<const zigzag::CellRef> cells) const;
   /// Run-time half of refuseViewHandles for cells the compiler cannot see.
   void rejectViewHandlesAtRunTime(std::span<const zigzag::CellRef> cells,
                                   const std::string &message);
-  /// One step of @p stream through the view guard: a plain cell is stepped as
-  /// ever, a handle by the fold of its view's rules over its source. Every
-  /// cell a handle reaches is wrapped in a handle of the same view.
+  /// Whether @p query may meet a view made before it or by what it imports.
+  [[nodiscard]] bool viewsMayBeMet(const QueryExpression &query) const;
+  /// The dimension that tells a view from a plain cell, when a step compiled
+  /// now must ask; otherwise notes that one did not.
+  std::optional<zigzag::DimRef> viewMarker();
+  /// Emits a call of one of the frames that make and step views.
+  zigzag::CellRef callShapeFrame(zigzag::CellRef (ShapeFrames::*frame)(),
+                                 std::string_view label,
+                                 std::span<const zigzag::CellRef> arguments,
+                                 std::span<const zigzag::CellRef> results);
+  using EmitBody = gleditor::cpp26::function_ref<void()>;
+  /// Emits what is done with @p item when it is a view and when it is not.
+  void emitWhenView(zigzag::CellRef item, zigzag::DimRef marker,
+                    EmitBody whenView, EmitBody whenPlain);
+  /// The cells the step @p step reaches from the view @p view, into the stream
+  /// @p into.
+  void emitViewWalk(zigzag::CellRef view, const SignedDimensionStep &step,
+                    zigzag::CellRef into);
+  /// A dimension step of a fused walk, from one cell that may be a view.
+  std::vector<zigzag::CellRef> emitGuardedWalk(const PathStep &step,
+                                               zigzag::CellRef item,
+                                               bool hasContext,
+                                               zigzag::DimRef marker);
+  /// One step of @p stream, whose cells may be views: a plain cell is stepped
+  /// as ever, a view by its rules. Every cell a view's step reaches is given as
+  /// a view of the same rules.
   std::vector<zigzag::CellRef>
   emitViewStep(const PathStep &step, std::span<const zigzag::CellRef> stream,
-               bool hasContext, std::span<const PathStep> rest,
-               const ViewDimensions &dims);
-  /// A fresh handle over the cell @p source holds, of the view the reference
-  /// slot @p view names; returns the slot that holds the handle. Its two boxes
-  /// are reference cells (MakeReference), never numbers.
-  zigzag::CellRef emitViewHandle(zigzag::CellRef source, zigzag::CellRef view,
-                                 const ViewDimensions &dims);
+               bool hasContext, zigzag::DimRef marker);
   zigzag::CellRef emitLinkRead(zigzag::CellRef from, zigzag::DimRef dimension);
-  zigzag::CellRef emitBinary(zigzag::vortex::OpcodeKind kind,
-                             zigzag::CellRef left, zigzag::CellRef right,
-                             std::string_view label);
   /// Whether @p value is the empty reference: how a probe (Link, DimByName)
   /// is asked whether it found nothing, by kind and not by the truth of the
   /// cell it found.
@@ -723,34 +801,25 @@ private:
   compileDimensionCreation(zigzag::CellRef current,
                            const SignedDimensionStep &step,
                            const DimOperand &dimension);
-  /// Thrown while compiling when a view is made after a step was compiled
-  /// without its guard (the view dimensions did not exist yet); the compile
-  /// then restarts with them named.
-  struct ViewDimensionsNeededEarlier {};
+  /// Thrown while compiling when a view is made after a step was compiled that
+  /// does not ask for one; the compile then restarts with every step asking.
+  struct ViewsMetLater {};
   CompilationResult compileOnce(const QueryExpression &query,
                                 const CompilationOptions &options,
-                                bool nameViewDimensions);
+                                bool viewsMet);
   std::unordered_set<zigzag::CellRef> sessionCells_;
   /// Whether steps of the path being compiled may meet a handle: its anchor is
   /// a variable or a context, or a projection made it.
   bool guardSteps_{false};
   bool viewGuardsSkipped_{false};
-  mutable std::optional<ViewDimensions> viewDimensions_;
+  /// Whether a cell a step of this query meets may be a view.
+  bool viewsMet_{false};
+  std::optional<zigzag::DimRef> viewMarker_;
+  /// The frames of this program that make and step views, and how many of
+  /// their instructions are listed among the program's.
+  std::optional<ShapeFrames> shapeFrames_;
+  std::size_t shapeFrameOps_{0};
   mutable std::optional<PathDimensions> pathDimensions_;
-  /// The three subroutines a view step calls, and the slots it passes its
-  /// arguments and reads its answers in. Built once per compile.
-  struct ViewRoutines {
-    zigzag::CellRef resolveEntry{}, resolveHandle{}, resolveSource{},
-        resolveView{};
-    zigzag::CellRef wrapEntry{}, wrapSource{}, wrapView{}, wrapHandle{};
-    zigzag::CellRef foldEntry{}, foldView{}, foldName{}, foldDirection{},
-        foldMint{}, foldAllowed{}, foldPhysical{}, foldComputed{},
-        foldDefaulted{}, foldDefaultValue{};
-  };
-  std::optional<ViewRoutines> viewRoutines_;
-  const ViewRoutines &viewRoutines(const ViewDimensions &dims);
-  void emitCallRoutine(zigzag::CellRef entry);
-  void emitWrite(zigzag::CellRef slot, const zigzag::vortex::CellValue &value);
   zigzag::CellRef emitRawCopy(zigzag::CellRef value);
   zigzag::CellRef emitReferenceCopy(zigzag::CellRef reference);
   std::vector<zigzag::CellRef> compileLensStep(const PathStep &step,
@@ -801,7 +870,8 @@ private:
   /// A Binding is the handle a shape function's parameter is bound to while the
   /// body expands: it is made from a shape the caller already holds, so no
   /// target is evaluated for it.
-  enum class ShapeMint : std::uint8_t { Value, Binding };
+  /// A View is the rules of a view: a computed rule stays one, for each cell.
+  enum class ShapeMint : std::uint8_t { Value, Binding, View };
   zigzag::CellRef registerShape(ShapeLiteral expanded,
                                 ShapeMint mint = ShapeMint::Value);
   /// compile_shape_cells.cpp. The handle, among those the session or this
@@ -832,11 +902,11 @@ private:
   /// Emits the graph that evaluates a computed target once and writes a fresh
   /// scalar copy (or the void marker) onto @p rule.
   /// The handle @p held stands for when only the run-time reader can test it:
-  /// one of its rules has a path target (d.vql.via), which no static lowering
-  /// can read, or shares another handle by a box (d.vql.nested), which the
-  /// compile-time table holds only as the name of a variable in the scope it
-  /// was made in. Absent when neither does, so the literal lowering stands.
-  /// Refuses by name what the reader would refuse at run time.
+  /// one of its rules has a path target (d.vortex.via), which no static
+  /// lowering can read, or shares another handle by a box (d.vortex.nested),
+  /// which the compile-time table holds only as the name of a variable in the
+  /// scope it was made in. Absent when neither does, so the literal lowering
+  /// stands. Refuses by name what the reader would refuse at run time.
   std::optional<zigzag::CellRef>
   runTimeShapeHandle(std::span<const zigzag::CellRef> held,
                      const std::string &name);
@@ -868,12 +938,25 @@ private:
   /// One ShapeHolds op testing @p candidate against the handle @p handle.
   zigzag::CellRef emitShapeHolds(zigzag::CellRef candidate,
                                  zigzag::CellRef handle);
+  /// The bare test `[$x]` or `[f(...)]` of a value known when the query runs:
+  /// ShapeHolds when it is a shape, wherever it was made, and @p truth
+  /// otherwise.
+  zigzag::CellRef emitValueTest(std::span<const zigzag::CellRef> value,
+                                zigzag::CellRef truth,
+                                zigzag::CellRef candidate);
+  /// Whether @p expression may be a shape this compiler has not seen made: it
+  /// is a variable or a call, in code that a caller runs or that calls an
+  /// imported routine, or a call of a function value.
+  [[nodiscard]] bool mayBeUnseenShape(const ValueExpr &expression) const;
+  /// The bare test of @p expression, a shape or a value, for @p candidate.
+  std::optional<zigzag::CellRef> compileBareTest(const ValueExpr &expression,
+                                                 zigzag::CellRef candidate);
   /// ShapeHolds for @p held when runTimeShapeHandle says it needs one.
   std::optional<zigzag::CellRef>
   emitShapeHoldsForRunTimeShape(std::span<const zigzag::CellRef> held,
                                 zigzag::CellRef candidate,
                                 const std::string &name);
-  /// A rule's path target (d.vql.via): a rule-owned copy of @p steps.
+  /// A rule's path target (d.vortex.via): a rule-owned copy of @p steps.
   void linkPathTarget(zigzag::CellRef rule, const DimensionShapeRule &spec,
                       const ShapeDimensions &dims,
                       std::span<const PathStepSpec> steps);
@@ -904,10 +987,27 @@ private:
   void captureDefaultRule(zigzag::CellRef rule,
                           const DimensionDefaultRule &spec,
                           const ShapeDimensions &dims, ShapeMint mint);
+  /// A cell of its own with the value of @p literal.
+  zigzag::CellRef scalarCell(const ScalarLiteral &literal);
+  /// Links @p rule to what answers the computed rule @p computed, when that is
+  /// known where the shape is made; a view made of the shape gives it
+  /// otherwise.
+  void answerComputedRule(zigzag::CellRef rule,
+                          const VirtualDimensionDefRule &computed,
+                          const ShapeDimensions &dims, ShapeMint mint);
+  /// Whether @p rule, of the shape a variable holds, has what answers it: this
+  /// compile gave it one, or an earlier query did.
+  [[nodiscard]] bool ruleIsAnswered(zigzag::CellRef rule) const;
+  /// The computed rules this compile emits an answer for.
+  std::unordered_set<zigzag::CellRef> answeredRules_;
   /// True when the table records @p handle with a computed rule, at any depth.
   bool holdsComputedRule(zigzag::CellRef handle) const;
   void appendShapeRules(ShapeLiteral &result, const ShapeLiteral &from);
   ShapeLiteral shapeOfVariable(const std::string &name);
+  /// @p shape, the rules of the held shape @p handle, whose computed rules name
+  /// the cells that hold what answers them.
+  [[nodiscard]] ShapeLiteral withHeldAnswers(ShapeLiteral shape,
+                                             zigzag::CellRef handle) const;
   /// Records the path cell of each of @p cell's path-target rules against the
   /// target expression of the table rule it was made from, for apply_shape.
   /// Refuses by name a path that is stale or not rootless, and a path target
@@ -964,6 +1064,14 @@ private:
 
   // AST compilation subroutines
   std::optional<zigzag::CellRef> compileQuery(const QueryExpression &query);
+  /// The same for a query whose lazy values lazy_syntax.hpp has marked.
+  std::optional<zigzag::CellRef>
+  compileMarkedQuery(const QueryExpression &query,
+                     const FrameEligibility &frameEligibility);
+  /// A variable bound to a lazy value lasts for its query. One that replaces
+  /// a variable the session already holds is evaluated in full instead, so the
+  /// next query never reads the old value.
+  void settleLazyBindings(const CompilationOptions &options);
   std::vector<zigzag::CellRef>
   compileCall(const DefDeclaration &definition,
               const std::vector<ValueExpr> &arguments,
@@ -974,6 +1082,28 @@ private:
                            std::optional<zigzag::CellRef> context,
                            zigzag::vortex::ClosureCallMode mode,
                            bool tailPosition = false);
+  /// Resolves the query's imports on this core (OAF-23 step 2): each name
+  /// is a Routine or Generator export of the module current at its path.
+  void resolveImports(const QueryExpression &query);
+  /// A call of an imported export: a LinkedCall through a binding row of the
+  /// module being built, or, in a plain compile, a direct call of the
+  /// callee's descriptor, which lives on this core. With @p ufcs and a
+  /// context, the context is the first actual when the callee takes more
+  /// than the call passes, as for a def.
+  /// With @p each, a linked call is a LinkedCallEach, which answers once
+  /// per answer of the callee, each a one-item stream.
+  std::vector<zigzag::CellRef> compileImportedCall(
+      const std::string &name, const FunctionInvocation &invocation,
+      std::optional<zigzag::CellRef> context, bool ufcs, bool each = false);
+  /// Whether a path step calling @p name can run as a backtracking stage of
+  /// a fused nest: an imported generator or routine in an instance's image,
+  /// called by a module build.
+  [[nodiscard]] bool isLinkedImageCall(const std::string &name) const;
+  /// Whether @p name is an import that gives lazy answers (ext.lazy).
+  [[nodiscard]] bool isLazyCall(const std::string &name) const;
+  [[nodiscard]] bool isImported(const std::string &name) const {
+    return importedFunctions_.contains(name);
+  }
   std::vector<zigzag::CellRef> compileReusableFrameCall(
       const DefDeclaration &definition, const std::vector<ValueExpr> &arguments,
       std::optional<zigzag::CellRef> context, bool ufcs,
@@ -1025,6 +1155,8 @@ private:
                                         std::string_view label);
   [[nodiscard]] zigzag::CellRef
   normalizeFrameStream(std::span<const zigzag::CellRef> cells);
+  /// The same, known as a stream to what reads it next.
+  zigzag::CellRef streamOf(std::span<const zigzag::CellRef> cells);
   std::vector<zigzag::CellRef>
   compileArgument(const ValueExpr &argument,
                   std::optional<zigzag::CellRef> context);
@@ -1052,12 +1184,6 @@ private:
   /// Why the eligibility analysis kept a def off a reusable frame, by name;
   /// a module export refuses with this text.
   std::unordered_map<std::string, std::string> frameRefusalReasons_;
-  /// The frames whose bodies step a dynamic view, and which frames each
-  /// frame body invokes: a module export refuses a def that reaches a view
-  /// step, because the view routines' slots are program cells (§6.4).
-  std::unordered_set<std::string> frameViewSteps_;
-  std::unordered_map<std::string, std::unordered_set<std::string>>
-      frameCallees_;
   /// A closure lambda's shape, path and lens variables, bound in its body as
   /// the handle cell itself (not captured as a stream), by frame name.
   std::unordered_map<std::string,
@@ -1103,7 +1229,7 @@ private:
   /// How many iterator or quantifier bodies the code being emitted is inside:
   /// a cell the compiler mints once is written once per turn there.
   std::size_t loopDepth_{0};
-  /// Shape handles this compile made with a rule marked d.vql.late, and
+  /// Shape handles this compile made with a rule marked d.vortex.late, and
   /// whether the one being filled has one. A late handle is read by the
   /// consumers of this query only (shapeOfHandle).
   std::unordered_set<zigzag::CellRef> lateHandles_;
@@ -1171,7 +1297,22 @@ private:
   compileCandidatePredicate(const BooleanExpr &expr, zigzag::CellRef candidate);
   std::optional<zigzag::CellRef> compileValueExpr(const ValueExpr &expr,
                                                   zigzag::CellRef ctxCell);
-  zigzag::CellRef compileClosureLambda(const PathLambda &lambda);
+  /// The closure value @p lambda is. With @p fixedContext its body always
+  /// reads that cell as `.`, whoever applies it.
+  zigzag::CellRef
+  compileClosureLambda(const PathLambda &lambda,
+                       std::optional<zigzag::CellRef> fixedContext = {});
+  /// Whether @p expression is the name of an import or a def, alone.
+  [[nodiscard]] bool namesFunction(const ValueExpr &expression) const;
+  /// The closure of the import or def @p argument names, for a parameter of
+  /// the function type @p type; nothing when it names none.
+  std::optional<zigzag::CellRef>
+  compileNamedFunction(const ValueExpr &argument,
+                       const zigzag::vortex::abi::SignatureType &type);
+  /// The calls lazy_syntax.hpp marks: makes, passes on or looks at a lazy
+  /// value. The answer is a stream.
+  zigzag::CellRef compileLazyCall(const FunctionInvocation &call,
+                                  std::optional<zigzag::CellRef> context);
   std::optional<zigzag::CellRef> compileComparison(const ComparisonExpr &comp,
                                                    zigzag::CellRef ctxCell);
   zigzag::CellRef
@@ -1244,6 +1385,22 @@ private:
   /// frame's own `$self`, whose callee may return a Cell: a module holding it
   /// requires ext.tail-call.cell-result.
   bool cellResultTailEmitted_{false};
+  /// The imported exports by local name, resolved at the start of a compile.
+  std::unordered_map<std::string, zigzag::vortex::abi::ImportTarget>
+      importedFunctions_;
+  /// How each import was asked for, to bind it again as a function value.
+  std::unordered_map<std::string, zigzag::vortex::abi::CalleeRequest>
+      importRequests_;
+  /// Whether this compile records a module, so an import is a LinkedCall.
+  bool buildingModule_{false};
+  /// Each LinkedCall's holder and the import it links, in emission order;
+  /// recordModule names the dependencies and link sites from them.
+  struct PendingLinkSite {
+    zigzag::CellRef holder;
+    zigzag::vortex::abi::ModuleId id;
+    zigzag::vortex::abi::ExportKey key;
+  };
+  std::vector<PendingLinkSite> pendingLinkSites_;
   /// Whether the frame being compiled may be replaced by a call. A guard it
   /// owes would be skipped (the VM refuses it by name), so a typed or
   /// destructuring formal qualifies only in a definition whose call graph is
@@ -1273,11 +1430,12 @@ private:
   /// only the run-time reader can test; the predicate emits ShapeHolds for the
   /// neighbour instead of inlining the rules.
   std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeHoldsTargets_;
-  /// While apply_shape resolves its shape: a handle's path targets (d.vql.via)
-  /// are read from its cells and recorded here instead of refused. The key is
-  /// the rule's target expression, which every copy of the table's rule shares,
-  /// so the lowering finds the path cell a flattened rule reads. Any other
-  /// consumer finds the flag clear and refuses a path target by name.
+  /// While apply_shape resolves its shape: a handle's path targets
+  /// (d.vortex.via) are read from its cells and recorded here instead of
+  /// refused. The key is the rule's target expression, which every copy of the
+  /// table's rule shares, so the lowering finds the path cell a flattened rule
+  /// reads. Any other consumer finds the flag clear and refuses a path target
+  /// by name.
   bool shapePathTargetsAllowed_{false};
   std::unordered_map<const ValueExpr *, zigzag::CellRef> shapeViaPaths_;
   /// Handle cell to expanded shape (decision D4: shapes are syntax, so the

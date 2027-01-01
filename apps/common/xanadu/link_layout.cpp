@@ -438,7 +438,7 @@ detectTransclusionLooms(const UniversalViewContext &ctx,
     std::uint32_t docIndex{0};
     std::uint32_t docStart{0};
     std::uint32_t docEnd{0};
-    zigzag::CellRef cell{zigzag::noCell};
+    zigzag::CellRef cell;
   };
 
   std::unordered_map<std::uint32_t, std::vector<Candidate>> byDoc;
