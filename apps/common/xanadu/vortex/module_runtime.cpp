@@ -730,12 +730,43 @@ struct Context::Impl : std::enable_shared_from_this<Context::Impl> {
     QuotaBound quota;
   };
 
+  /// ext.capabilities (extensions §5, OAF-36): re-derives
+  /// `sandbox->profile.services` from the live grant table before every
+  /// service check, instead of the list instantiate computed once. A grant
+  /// revoked or expired since then drops out of the live set here, which is
+  /// what makes the next `invoke`/`run`/`pull` (the only callers of
+  /// `sandboxRefusal`) see the change (§5.2's "Revocation" and
+  /// "Enforcement"). A no-op when this instance never had a capability
+  /// grant.
+  void refreshCapabilityServices(SandboxState &sandbox) const {
+    if (!sandbox.capabilityGated) return;
+    std::vector<std::string> live;
+    for (const auto &[id, service] : sandbox.capabilityServiceGrants) {
+      const auto grant = grants.find(id);
+      if (grant != grants.end() && grantLive(grant->second))
+        live.push_back(service);
+    }
+    std::ranges::sort(live);
+    live.erase(std::ranges::unique(live).begin(), live.end());
+    if (sandbox.baselineServices) {
+      std::vector<std::string> baseline = *sandbox.baselineServices;
+      std::ranges::sort(baseline);
+      std::vector<std::string> intersected;
+      std::ranges::set_intersection(baseline, live,
+                                    std::back_inserter(intersected));
+      sandbox.profile.services = std::move(intersected);
+    } else {
+      sandbox.profile.services = std::move(live);
+    }
+  }
+
   /// Why a call of a sandboxed instance cannot start: a service its code
   /// reaches is no longer listed, or a dimension of its quota is spent. Checked
   /// before arm() and before anything runs (§4.2).
-  [[nodiscard]] static std::optional<Fault>
-  sandboxRefusal(const SandboxState *sandbox, const SymbolRef &blame) {
+  [[nodiscard]] std::optional<Fault>
+  sandboxRefusal(SandboxState *sandbox, const SymbolRef &blame) {
     if (sandbox == nullptr) return std::nullopt;
+    refreshCapabilityServices(*sandbox);
     auto refusal = checkServices(*sandbox);
     if (!refusal) refusal = spentQuota(*sandbox);
     if (refusal) refusal->blame = blame;
@@ -2401,8 +2432,23 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     // and reduce them, with the module's own requests, to a granted service
     // list, before any sandbox state or cell is created.
     std::vector<std::uint64_t> newGrantIds;
-    std::vector<std::string> grantedServices;
+    // Every Service-kind grant this instance gets, live or not: liveness is
+    // re-read at every entry (`refreshCapabilityServices`), never baked in
+    // here, so a grant that expires or is revoked after instantiate takes
+    // effect at the next call instead of never (the fix for the Revocation
+    // row of §5.6).
+    std::vector<std::pair<std::uint64_t, std::string>> serviceGrants;
     bool requiredServiceGate = false;
+    // A grant the runtime cannot record is host intent this runtime must not
+    // silently drop (§5.2: "nothing is granted that nothing enforces" is a
+    // refusal, not a no-op); without the extension there is no grant table
+    // to record it in at all, so this is the same kind of refusal.
+    if (!options.grants.empty() &&
+        !impl.shared->extensions.has(kCapabilitiesExtension))
+      return std::unexpected(unsupportedExtension(
+          std::string{kCapabilitiesExtension},
+          "a grant is given, and this runtime has not enabled extension " +
+              std::string{kCapabilitiesExtension}));
     if (impl.shared->extensions.has(kCapabilitiesExtension)) {
       auto info = readModuleInfo(impl.vm(), *impl.dims,
                                  (*snapshot)->modules[found->second].module);
@@ -2441,35 +2487,47 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
                                            .parent    = spec.parent,
                                            .expiresAt = spec.expiresAt});
         newGrantIds.push_back(id);
-        if (kind == ScopeKind::Service && impl.grantLive(impl.grants.at(id)))
-          grantedServices.push_back(std::get<ServiceScope>(spec.scope).service);
+        if (kind == ScopeKind::Service)
+          serviceGrants.emplace_back(
+              id, std::get<ServiceScope>(spec.scope).service);
       }
-      std::ranges::sort(grantedServices);
-      grantedServices.erase(std::ranges::unique(grantedServices).begin(),
-                            grantedServices.end());
     }
+
+    // A grant already lives in impl.grants (so a `parent` of a later grant
+    // in this same call can see it, and so attenuation checks above can
+    // read it back by id); erase it on any failure from here on, so a
+    // failed instantiate leaves no orphaned grant for revokeGrant or
+    // Context::grants to ever report (extensions §5, OAF-36).
+    const auto rollbackGrants = [&] {
+      for (const std::uint64_t id : newGrantIds) impl.grants.erase(id);
+    };
 
     std::shared_ptr<SandboxState> sandbox;
     const bool needsCapabilityGate =
-        !grantedServices.empty() || requiredServiceGate;
+        !serviceGrants.empty() || requiredServiceGate;
     if (options.sandbox || needsCapabilityGate) {
       SandboxProfile profile = options.sandbox.value_or(SandboxProfile{
           .opcodes = OpcodeProfile::Full, .services = {}, .lifetime = {}});
-      if (options.sandbox && needsCapabilityGate) {
-        std::vector<std::string> sortedServices = profile.services;
-        std::ranges::sort(sortedServices);
-        std::vector<std::string> intersected;
-        std::ranges::set_intersection(sortedServices, grantedServices,
-                                      std::back_inserter(intersected));
-        profile.services = std::move(intersected);
-      } else if (!options.sandbox) {
-        profile.services = grantedServices;
-      }
       sandbox = std::make_shared<SandboxState>(SandboxState{
           .profile = profile, .used = {}, .remainder = profile.lifetime});
+      if (needsCapabilityGate) {
+        // The baseline is the sandbox's own declared list when one was
+        // given (the effective list is their intersection, §5.2); absent
+        // for a grants-only Full-profile instance, where the live granted
+        // set alone is the effective list. `refreshCapabilityServices`
+        // computes `sandbox->profile.services` from this and
+        // `capabilityServiceGrants` at every entry, including this first
+        // one, so the closure check right below sees the live set too.
+        sandbox->capabilityGated = true;
+        if (options.sandbox) sandbox->baselineServices = profile.services;
+        sandbox->capabilityServiceGrants = serviceGrants;
+        impl.refreshCapabilityServices(*sandbox);
+      }
       if (auto refusal =
-              impl.checkSandboxClosure(*snapshot, found->second, *sandbox))
+              impl.checkSandboxClosure(*snapshot, found->second, *sandbox)) {
+        rollbackGrants();
         return std::unexpected(std::move(*refusal));
+      }
     }
     // Every image import and initializer of the closure shares one call
     // allowance (§6.7, §7.8).
@@ -2481,11 +2539,15 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
     auto body = impl.instantiateBody(*snapshot, found->second, made, visiting);
     const auto used = impl.sample(armed, 0);
     impl.restore(armed, used, nullptr);
-    if (!body) return std::unexpected(std::move(body.error()));
+    if (!body) {
+      rollbackGrants();
+      return std::unexpected(std::move(body.error()));
+    }
     for (const auto &member : (*body)->closure) member->sandbox = sandbox;
     if (auto failed = impl.runInitializers(*body, options.budget)) {
       // The images the import made are garbage now; nothing names them.
       (void)pin;
+      rollbackGrants();
       Fault out = fault(FaultKind::InitializationFailed,
                         "an initializer of " + module.hex() +
                             " failed: " + failed->message);
@@ -2498,7 +2560,10 @@ Context::instantiate(const ModuleSetHandle set, const ModuleId &module,
                                           .state  = InstanceState::Ready,
                                           .body   = std::move(*body),
                                           .root   = {}});
-    if (!bits) return std::unexpected(std::move(bits.error()));
+    if (!bits) {
+      rollbackGrants();
+      return std::unexpected(std::move(bits.error()));
+    }
     for (const std::uint64_t id : newGrantIds) {
       impl.grantOwner[id] = *bits;
       impl.grantsOfInstance[*bits].push_back(id);
@@ -4475,6 +4540,10 @@ Runtime *Runtime::enableExtension(std::string id) {
     installBuiltInTargets(shared_->targets);
     registerPayloadSchema(std::string{kTargetsExtension},
                           kTargetsPayloadVersion);
+    // extensions §5.2: "OAF-37 registers Target" — without this, a Target
+    // GrantSpec or a required Target CapabilityRequest is refused
+    // (ScopeNotEnforced/Unsupported) even though ext.targets is on.
+    shared_->enableScope(ScopeKind::Target);
   }
   if (capabilities) {
     // The one kind this runtime enforces today (extensions §5.1); a host
@@ -4496,6 +4565,7 @@ Runtime *Runtime::enableTarget(TargetInfo target) {
   // declaration, so the extension is on and its payload namespace has a schema.
   // The built-ins are not added: a host that names one target gets that one.
   shared_->extensions.enable(std::string{kTargetsExtension});
+  shared_->enableScope(ScopeKind::Target);
   return registerPayloadSchema(std::string{kTargetsExtension},
                                kTargetsPayloadVersion);
 }

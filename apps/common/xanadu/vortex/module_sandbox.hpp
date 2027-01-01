@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vortex/module_abi.hpp"
@@ -91,10 +92,32 @@ struct SandboxState {
   SandboxProfile profile;
   std::vector<std::string> used;
   BudgetLimit remainder;
+
+  // -- ext.capabilities (extensions §5, OAF-36) ------------------------------
+  // `profile.services` alone cannot carry a revocable grant: it is read at
+  // every entry (`effectiveServices`/`checkServices`), but this file has no
+  // access to a context's live grant table, so module_runtime.cpp recomputes
+  // `profile.services` from the fields below at every entry
+  // (`sandboxRefusal`), instead of baking the grant into it once at
+  // instantiate. Without this, a revoked or expired grant would never be
+  // re-checked and the service would stay reachable for the instance's life.
+  /// True once a capability grant has narrowed this instance's services, so
+  /// `profile.services` is live-recomputed instead of held fixed.
+  bool capabilityGated{false};
+  /// The sandbox's own declared services, present only when an explicit
+  /// profile was given alongside grants (so the effective list is their
+  /// intersection, §5.2); absent for a grants-only Full-profile instance,
+  /// where the live granted set alone is the effective list.
+  std::optional<std::vector<std::string>> baselineServices;
+  /// Every Service-kind grant this instance received, by id, so liveness
+  /// (revocation and expiry) can be re-read each entry; the name is cached
+  /// to avoid a second grant-table lookup for the ones found live.
+  std::vector<std::pair<std::uint64_t, std::string>> capabilityServiceGrants;
 };
 
 /// The services the instance may reach now. Today the profile's list; the
-/// capability grants of ext.capabilities narrow it.
+/// capability grants of ext.capabilities narrow it, re-read at every entry
+/// by module_runtime.cpp's sandboxRefusal (see `capabilityGated` above).
 [[nodiscard]] std::span<const std::string>
 effectiveServices(const SandboxState &state) noexcept;
 

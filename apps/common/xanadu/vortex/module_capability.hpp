@@ -12,8 +12,14 @@
  * ModuleId it had before this card (§5.5).
  *
  * Producer-internal: names CellRef, so module_abi.hpp does not include it.
- * module_descriptor.cpp calls declaredCapabilityRequests for inspect;
+ * module_descriptor.cpp calls readCapabilityRequests directly for inspect
+ * (it already holds the payload block's root cell, not a PayloadBlock);
  * module_runtime.cpp calls isContained and scopeKindName at instantiate.
+ * declaredCapabilityRequests is the PayloadBlock-span-based reader the other
+ * ext.* extensions use from their builder/finish path; no caller needs it
+ * yet because nothing else here walks a span of already-parsed blocks, but
+ * it is exercised directly by module_capability_test.cpp and kept for a
+ * caller that does.
  */
 #pragma once
 

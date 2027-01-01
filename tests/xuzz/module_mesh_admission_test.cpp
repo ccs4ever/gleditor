@@ -7,10 +7,12 @@
 
 #include <chrono>
 #include <string>
+#include <unordered_map>
 
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/mesh_actor.hpp"
 #include "common/xanadu/vortex/mesh_jobs.hpp"
+#include "common/xanadu/vortex/module_capability.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "module_test_support.hpp"
 
@@ -161,6 +163,86 @@ TEST(ModuleMeshAdmissionTest, ResumeAfterPublishNeverMeansLatest) {
   EXPECT_EQ(old.error().kind, FaultKind::MissingModule);
   EXPECT_TRUE(published.f.context->instantiate(
       replaced->set, *programRefModule(moduleProgramRef(*newer)), {}));
+}
+
+// §5.6's "Admission" row: an authorizer that inspects a module's
+// capabilityRequests (ext.capabilities, OAF-36) and passes the matching
+// ServiceScope grants to instantiate, admitting the same programRef twice
+// (once standing in for the spawn path and once for the resume path, core
+// §10: resume re-admits through the authorizer under a fresh capability, so
+// a stored grant is never reused — the authorizer runs again and must reach
+// the same answer from the same module). The host state the authorizer and
+// the executor share (extensions §5.3) is this test's own map, keyed by
+// programRef, of the grant each admission chose.
+TEST(ModuleMeshAdmissionTest,
+     AnAuthorizerThatGrantsByCapabilityRequestAdmitsTheSameProgramRefTwice) {
+  AbiFixture f;
+  f.runtime->enableExtension(std::string{kCapabilitiesExtension});
+  auto builder = oneRoutine(f, "lib:cap-admit");
+  const auto dims = ensureModuleDimensions(f.core);
+  ASSERT_TRUE(dims) << dims.error().message;
+  const std::vector<CapabilityRequest> requests{
+      {.scope = ServiceScope{.service = "a.service"}, .required = true}};
+  ASSERT_TRUE(declareCapabilities(builder, f.core, *dims, requests));
+  auto made = builder.finish(*f.context, {});
+  ASSERT_TRUE(made) << made.error().message;
+  const ModuleHandle moduleHandle = *made;
+  const auto moduleInfo           = f.context->inspect(moduleHandle);
+  ASSERT_TRUE(moduleInfo) << moduleInfo.error().message;
+  const ModuleId id = *moduleInfo->id;
+  auto done = f.context->publish(std::nullopt, std::array{*made}, {});
+  ASSERT_TRUE(done) << done.error().message;
+  const ModuleSetHandle set = done->set;
+
+  // Host-side state the authorizer and executor share (extensions §5.3): the
+  // grant each admission computed, by programRef, and which module id each
+  // admission instantiated.
+  std::unordered_map<std::string, std::uint64_t> grantOf;
+  std::optional<ModuleId> admitted;
+  MeshActorRuntime runtime("worker", 1);
+  Fingerprint identity;
+  runtime.trustNode("requester", identity);
+  runtime.setAuthorizer(
+      [&](const Fingerprint &, const ActorMessage &request)
+          -> std::expected<ActorGrant, ActorError> {
+        const auto moduleId = programRefModule(request.programRef);
+        if (!moduleId || *moduleId != id)
+          return std::unexpected(ActorError::NotAuthorized);
+        const auto info = f.context->inspect(moduleHandle);
+        if (!info) return std::unexpected(ActorError::NotAuthorized);
+        std::vector<GrantSpec> grants;
+        for (const auto &capability : info->capabilityRequests)
+          if (kindOf(capability.scope) == ScopeKind::Service)
+            grants.push_back({.scope = capability.scope});
+        const auto instance = f.context->instantiate(
+            set, *moduleId, {.grants = grants});
+        if (!instance) return std::unexpected(ActorError::NotAuthorized);
+        const auto instanceGrants = f.context->grants(*instance);
+        if (!instanceGrants.empty())
+          grantOf[request.programRef] = instanceGrants.front().id;
+        admitted = *moduleId;
+        return grantFor(request.programRef);
+      });
+  runtime.setExecutor(
+      [](const ActorExecution &, zigzag::vortex::WorkerContext &)
+          -> std::expected<std::string, ActorError> { return "ok"; });
+
+  const std::string programRef = moduleProgramRef(id);
+  ASSERT_TRUE(runtime.spawn(identity, spawnOf(programRef, "spawn-1"), wall));
+  EXPECT_EQ(admitted, id);
+  ASSERT_TRUE(grantOf.contains(programRef));
+  const std::uint64_t spawnGrant = grantOf.at(programRef);
+
+  admitted.reset();
+  // Stands in for the resume path: a fresh admission of the same programRef,
+  // which must reach the authorizer again (core §10) rather than reuse the
+  // spawn's instance or grant.
+  ASSERT_TRUE(runtime.spawn(identity, spawnOf(programRef, "spawn-2"), wall));
+  EXPECT_EQ(admitted, id) << "the same programRef is admitted again";
+  ASSERT_TRUE(grantOf.contains(programRef));
+  EXPECT_NE(grantOf.at(programRef), spawnGrant)
+      << "each admission is its own instance and its own grant id (core "
+         "§10: resume never reuses a stored grant)";
 }
 
 } // namespace

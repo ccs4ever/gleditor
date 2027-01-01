@@ -6,12 +6,15 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
+#include "../support/scratch_dir.hpp"
 #include "../support/vortex_abi_fixture.hpp"
 #include "common/xanadu/vortex/module_capability.hpp"
 #include "module_package_support.hpp"
@@ -87,10 +90,11 @@ Published publish(AbiFixture &f, ModuleBuilder &builder) {
 
 // -- the request: writer, reader, identity ------------------------------------
 
-TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
-  AbiFixture f;
-  auto builder = oneRoutine(f, "lib:cap");
-  const std::vector<CapabilityRequest> requests{
+/// One request of each ScopeKind, in ScopeKind ordinal order, so a test can
+/// check inspect's list back against it kind by kind (§5.6's "Round trip"
+/// row).
+std::vector<CapabilityRequest> sixScopeRequests() {
+  return {
       {.scope    = StoreScope{.store = "home", .access = Access::Write},
        .required = false},
       {.scope    = PublicationScope{.publisher = std::string(64, 'a'),
@@ -109,9 +113,38 @@ TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
       {.scope = ServiceScope{.service = "a.service"}, .required = true},
       {.scope = TargetScope{.target = "vortex.vm"}, .required = false},
   };
+}
+
+TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
+  AbiFixture f;
+  auto builder              = oneRoutine(f, "lib:cap");
+  const auto requests       = sixScopeRequests();
   declareOne(builder, f, requests);
-  const Published published = publish(f, builder);
-  const auto id             = published.id;
+  auto made = builder.finish(*f.context, {});
+  ASSERT_TRUE(made) << made.error().message;
+  const auto info = f.context->inspect(*made);
+  ASSERT_TRUE(info) << info.error().message;
+  ASSERT_EQ(info->capabilityRequests.size(), requests.size())
+      << "inspect must return all six declared records (§5.6)";
+  for (std::size_t i = 0; i < requests.size(); ++i) {
+    EXPECT_EQ(zigzag::vortex::abi::kindOf(info->capabilityRequests[i].scope),
+              zigzag::vortex::abi::kindOf(requests[i].scope))
+        << i;
+    EXPECT_EQ(info->capabilityRequests[i].required, requests[i].required)
+        << i;
+  }
+  EXPECT_EQ(std::get<StoreScope>(info->capabilityRequests[0].scope).store,
+           "home");
+  EXPECT_EQ(
+      std::get<PublicationScope>(info->capabilityRequests[1].scope).publisher,
+      std::string(64, 'a'));
+  EXPECT_EQ(std::get<ServiceScope>(info->capabilityRequests[4].scope).service,
+           "a.service");
+  EXPECT_EQ(std::get<TargetScope>(info->capabilityRequests[5].scope).target,
+           "vortex.vm");
+  auto done = f.context->publish(std::nullopt, std::array{*made}, {});
+  ASSERT_TRUE(done) << done.error().message;
+  const auto id = *info->id;
 
   auto builder2 = oneRoutine(f, "lib:cap-bare");
   auto made2    = builder2.finish(*f.context, {});
@@ -125,6 +158,43 @@ TEST(ModuleCapabilityRequestTest, ARoundTripOfEveryKindReadsBack) {
   const auto handle = f.context->lookup(*set, "lib:cap");
   ASSERT_TRUE(handle);
   EXPECT_EQ(*handle, id);
+}
+
+// A module with the same six requests, packaged (signed and exported to a
+// store) and imported into a fresh context through verifyAndLink: inspect
+// still returns all six records on the imported module, the other half of
+// §5.6's "Round trip" row (builds, packages, imports).
+TEST(ModuleCapabilityRequestTest,
+     APackagedAndImportedModuleKeepsAllSixRecords) {
+  Engine engine;
+  auto builder = oneRoutine(engine, "lib:cap-pkg");
+  const auto dims = ensureModuleDimensions(engine.core);
+  ASSERT_TRUE(dims) << dims.error().message;
+  const auto requests = sixScopeRequests();
+  ASSERT_TRUE(declareCapabilities(builder, engine.core, *dims, requests));
+  auto built = builder.build();
+  ASSERT_TRUE(built) << built.error().message;
+
+  xanadu::Store store;
+  authorStore(engine, built->module, store);
+  Author author;
+  const auto bytes = packModule(store, author.signer);
+  ASSERT_TRUE(bytes) << bytes.error().message;
+
+  AbiFixture f;
+  test_support::ScopedTempDir directory("cap_pkg");
+  const auto linked = f.context->verifyAndLink(
+      {.bytes = *bytes, .directory = directory.path() / "store"}, {});
+  ASSERT_TRUE(linked) << linked.error().message;
+  ASSERT_TRUE(f.context->publish(std::nullopt, {{*linked}}, {}));
+
+  const auto info = f.context->inspect(*linked);
+  ASSERT_TRUE(info) << info.error().message;
+  ASSERT_EQ(info->capabilityRequests.size(), requests.size());
+  for (std::size_t i = 0; i < requests.size(); ++i)
+    EXPECT_EQ(zigzag::vortex::abi::kindOf(info->capabilityRequests[i].scope),
+              zigzag::vortex::abi::kindOf(requests[i].scope))
+        << i;
 }
 
 TEST(ModuleCapabilityRequestTest, EmptyRequestListIsRefused) {
@@ -354,6 +424,105 @@ TEST(ModuleCapabilityGrantTest, GrantsOfAnInstanceAreListedAndRevocable) {
   const auto unknown = f.context->revokeGrant(999999);
   ASSERT_FALSE(unknown);
   EXPECT_EQ(unknown.error().kind, FaultKind::InvalidHandle);
+}
+
+/// Binds @p path's export "f" on @p instance and invokes it with no
+/// arguments, in a scope of its own.
+Invocation invokeF(AbiFixture &f, const Published &m,
+                   const InstanceHandle instance) {
+  const auto symbol = f.context->resolve(m.set, "lib:cap-rev", ExportKey{"f"});
+  EXPECT_TRUE(symbol) << symbol.error().message;
+  const auto callee = f.context->bind(*symbol, instance);
+  EXPECT_TRUE(callee) << callee.error().message;
+  auto scope = f.context->beginScope({});
+  EXPECT_TRUE(scope);
+  return f.context->invoke(
+      *scope, {.callee = *callee, .positional = {}, .named = {}});
+}
+
+// §5.6's "Revocation" row, first half: revoking a parent grant refuses the
+// next call under the child (vortex-module-abi-extensions.md §5.2's
+// "Enforcement" and "Revocation": the effect is at the next entry, because
+// arm re-reads the instance's grants; it is not baked into a service list
+// once at instantiate, which is the bug this test guards against).
+TEST(ModuleCapabilityRevocationTest,
+     RevokingAParentGrantRefusesTheNextCallUnderTheChild) {
+  Capabilities f;
+  auto builder = oneRoutine(f, "lib:cap-rev");
+  addContractRow(builder, f);
+  declareOne(builder, f,
+             {{.scope    = ServiceScope{.service = std::string{kContract}},
+               .required = true}});
+  const Published published = publish(f, builder);
+
+  const InstanceOptions parentOptions{
+      .grants = {{.scope = ServiceScope{.service = std::string{kContract}}}}};
+  const auto parentInstance =
+      f.context->instantiate(published.set, published.id, parentOptions);
+  ASSERT_TRUE(parentInstance) << parentInstance.error().message;
+  const auto parentGrants = f.context->grants(*parentInstance);
+  ASSERT_EQ(parentGrants.size(), 1u);
+  const std::uint64_t parentId = parentGrants.front().id;
+
+  const InstanceOptions childOptions{
+      .grants = {{.scope    = ServiceScope{.service = std::string{kContract}},
+                 .parent   = parentId}}};
+  const auto childInstance =
+      f.context->instantiate(published.set, published.id, childOptions);
+  ASSERT_TRUE(childInstance) << childInstance.error().message;
+
+  // Still granted: the call runs.
+  {
+    const auto done = invokeF(f, published, *childInstance);
+    EXPECT_TRUE(std::holds_alternative<Returned>(done.outcome))
+        << (std::get_if<Failed>(&done.outcome)
+                ? std::get_if<Failed>(&done.outcome)->fault.message
+                : "");
+  }
+
+  // Revoking the parent marks every descendant revoked (§5.2): the next
+  // call under the child, not the call already run, sees it.
+  ASSERT_TRUE(f.context->revokeGrant(parentId));
+  const auto after = invokeF(f, published, *childInstance);
+  const auto *failed = std::get_if<Failed>(&after.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_EQ(refusalOf(failed->fault), RefusalReason::ServiceForbidden);
+}
+
+// §5.6's "Revocation" row, second half: an expired grant refuses at the next
+// entry, the same way, without anything revoking it explicitly.
+TEST(ModuleCapabilityRevocationTest, AnExpiredGrantRefusesTheNextCall) {
+  Capabilities f;
+  auto builder = oneRoutine(f, "lib:cap-rev");
+  addContractRow(builder, f);
+  declareOne(builder, f,
+             {{.scope    = ServiceScope{.service = std::string{kContract}},
+               .required = true}});
+  const Published published = publish(f, builder);
+
+  const auto expiry =
+      std::chrono::system_clock::now() + std::chrono::milliseconds(20);
+  const InstanceOptions options{
+      .grants = {{.scope     = ServiceScope{.service = std::string{kContract}},
+                 .expiresAt = expiry}}};
+  const auto instance =
+      f.context->instantiate(published.set, published.id, options);
+  ASSERT_TRUE(instance) << instance.error().message;
+
+  // Still live: the call runs.
+  {
+    const auto done = invokeF(f, published, *instance);
+    EXPECT_TRUE(std::holds_alternative<Returned>(done.outcome))
+        << (std::get_if<Failed>(&done.outcome)
+                ? std::get_if<Failed>(&done.outcome)->fault.message
+                : "");
+  }
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const auto after    = invokeF(f, published, *instance);
+  const auto *failed  = std::get_if<Failed>(&after.outcome);
+  ASSERT_NE(failed, nullptr);
+  EXPECT_EQ(refusalOf(failed->fault), RefusalReason::ServiceForbidden);
 }
 
 } // namespace
