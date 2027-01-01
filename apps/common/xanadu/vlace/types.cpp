@@ -3,6 +3,7 @@
  * @brief Hindley-Milner inference for vlace (§5.5).
  */
 #include "common/xanadu/vlace/types.hpp"
+#include "common/xanadu/vlace/exhaustive.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1112,8 +1113,7 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
         } else if constexpr (std::is_same_v<T, ECase>) {
           auto scrut = infer(*node.scrutinee, env);
           if (!scrut) return scrut;
-          TyPtr resultTy   = freshVar();
-          bool hasCatchAll = false;
+          TyPtr resultTy = freshVar();
           for (const auto &alt : node.alts) {
             EnvPtr frame  = std::make_shared<TypeEnv>();
             frame->parent = env;
@@ -1121,10 +1121,6 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
             auto pm = inferPattern(*alt.pattern, frame, *scrut, binds);
             if (!pm) return std::unexpected(pm.error());
             for (auto &[n, sc] : binds) frame->vars[n] = sc;
-            if (std::holds_alternative<PWildcard>(alt.pattern->node) ||
-                std::holds_alternative<PVar>(alt.pattern->node)) {
-              hasCatchAll = true;
-            }
             if (alt.guard.has_value()) {
               auto g = infer(*alt.guard.value(), frame);
               if (!g) return g;
@@ -1136,7 +1132,8 @@ std::expected<TyPtr, TypeError> TypeChecker::infer(const ExprNode &e,
             auto u = unify(resultTy, *bt, e.loc);
             if (!u) return std::unexpected(u.error());
           }
-          (void)hasCatchAll;
+          if (auto covered = checkCovered(node, *scrut, e.loc); !covered)
+            return std::unexpected(covered.error());
           return resultTy;
         } else if constexpr (std::is_same_v<T, ETuple>) {
           std::vector<TyPtr> elements;
@@ -1202,6 +1199,59 @@ std::string renderCanonical(const TyPtr &root) {
   return go(root);
 }
 } // namespace
+
+class TypeChecker::KnownData final : public DataTypes {
+public:
+  explicit KnownData(const TypeChecker &checker) : checker_(checker) {}
+  [[nodiscard]] std::vector<std::string>
+  siblings(const std::string &constructor) const override {
+    const auto type = checker_.ctorData_.find(constructor);
+    if (type == checker_.ctorData_.end()) return {};
+    const auto all = checker_.dataCtors_.find(type->second);
+    return all == checker_.dataCtors_.end() ? std::vector<std::string>{}
+                                            : all->second;
+  }
+  [[nodiscard]] std::size_t
+  arity(const std::string &constructor) const override {
+    const auto scheme = checker_.ctors_.find(constructor);
+    if (scheme == checker_.ctors_.end()) return 0;
+    std::size_t count = 0;
+    // A constructor's scheme has its arrows in plain sight: no variable
+    // stands for one.
+    for (const Ty *at = scheme->second.body.get();
+         at->kind == Ty::Kind::Con && at->con == "->";
+         at = at->args.back().get())
+      ++count;
+    return count;
+  }
+  [[nodiscard]] std::optional<std::size_t>
+  fieldPlace(const std::string &constructor,
+             const std::string_view field) const override {
+    const auto fields = checker_.recordFields_.find(constructor);
+    if (fields == checker_.recordFields_.end()) return std::nullopt;
+    const auto at = std::ranges::find(fields->second, field);
+    if (at == fields->second.end()) return std::nullopt;
+    return static_cast<std::size_t>(at - fields->second.begin());
+  }
+
+private:
+  const TypeChecker &checker_;
+};
+
+std::expected<void, TypeError>
+TypeChecker::checkCovered(const ECase &e, const TyPtr &scrutinee,
+                          const SourceLocation loc) {
+  if (partialCases_) return {};
+  // A guard may be false, so what is behind one covers nothing.
+  std::vector<const PatternNode *> patterns;
+  for (const auto &alt : e.alts)
+    if (!alt.guard) patterns.push_back(alt.pattern.get());
+  const auto missed = uncoveredValue(patterns, KnownData{*this});
+  if (!missed) return {};
+  return terr(CompileError::NonExhaustiveMatch,
+              "case on " + renderCanonical(scrutinee) + " misses " + *missed,
+              loc);
+}
 
 std::expected<std::string, TypeError>
 TypeChecker::checkExpression(const Expr &expr) {
@@ -1426,6 +1476,21 @@ std::expected<void, TypeError> TypeChecker::declareImportedConstructor(
           Scheme{.vars = scheme->vars, .body = tyFun(result, argTys[i])};
   }
   ctors_[name] = std::move(*scheme);
+  return {};
+}
+
+std::expected<void, TypeError>
+TypeChecker::declareUnseenConstructor(const std::string &name,
+                                      const std::string_view text,
+                                      const SourceLocation loc) {
+  const auto scheme = parseScheme(text, loc);
+  if (!scheme) return std::unexpected(scheme.error());
+  TyPtr result = scheme->body;
+  while (result->kind == Ty::Kind::Con && result->con == "->")
+    result = result->args.back();
+  if (result->kind != Ty::Kind::Con) return {};
+  auto &siblings = dataCtors_[result->con];
+  if (!std::ranges::contains(siblings, name)) siblings.push_back(name);
   return {};
 }
 

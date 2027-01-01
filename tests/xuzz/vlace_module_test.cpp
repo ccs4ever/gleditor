@@ -117,7 +117,8 @@ TEST(VlaceModuleTest, AUserModuleExportsFunctionsAndConstructors) {
 TEST(VlaceModuleTest, AModuleExportsALazyValueAsATemplate) {
   Vlace f;
   const auto built = f.publish(
-      "xs = [1, 2, 3];\nfirst = case xs of (h : t) => h ;\n", "lib:values");
+      "xs = [1, 2, 3];\nfirst = case xs of (h : t) => h ; [] => 0 ;\n",
+      "lib:values");
   ASSERT_TRUE(built) << built.error().detail;
   const auto dims = abi::findModuleDimensions(f.core);
   ASSERT_TRUE(dims);

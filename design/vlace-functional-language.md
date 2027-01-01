@@ -563,9 +563,11 @@ evaluation order, which this rule does not depend on.
 
 **Exhaustiveness.** The checker verifies that every `case` covers its scrutinee's constructors; a
 non-exhaustive `case` without a catch-all is rejected as `CompileError::NonExhaustiveMatch` (§8.2).
-Guards (§5.4) make exhaustiveness undecidable in general, so a `case` with guards must end in an
-unguarded catch-all (`_ => …`) or be rejected; this keeps the guarantee that a *well-typed* program
-never reaches §6.6's partial-match trap except through the quarantined unchecked mode.
+Guards (§5.4) make exhaustiveness undecidable in general, so an alternative with a guard covers
+nothing: those without one are to cover every value among themselves, with a catch-all (`_ => …`) or
+without. This keeps the guarantee that a *well-typed* program never reaches §6.6's partial-match
+trap except through the quarantined unchecked mode. `head` of `std:fun` is the one exception: it has
+nothing to answer for an empty list, and fails there.
 
 Typeclasses/traits are out of scope for 1.1; §11 records why (dictionary passing is more front end
 than this version specifies — the manifold would carry a dictionary as an ordinary record cell,

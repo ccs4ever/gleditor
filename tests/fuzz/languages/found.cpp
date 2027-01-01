@@ -303,7 +303,7 @@ std::span<const FoundFault> vlaceFound() {
           "a case that leaves values out is accepted",
           "Section 5.5 has the checker refuse it; it fails when it runs, "
           "if it does.",
-          "f x = case x of (Some y) => y ;\n1\n", rejected()},
+          "f x = case x of (Some y) => y ;\n1\n", rejected(), false},
       FoundFault{"a sum that is too large fails",
                  "Section 4.6 has whole numbers wrap around.",
                  "9223372036854775807 + 1\n", gives("-9223372036854775808")},

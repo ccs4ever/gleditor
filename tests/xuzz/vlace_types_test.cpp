@@ -254,6 +254,74 @@ TEST(VlaceTypesTest, ALetDoesNotSeeItself) {
             "Int -> Int");
 }
 
+// -- A case covers every value (§5.5) -----------------------------------------
+
+// The refusal of @p src, whole, or its type.
+std::string refusal(std::string_view src) {
+  const auto prog = Parser(src).parseProgram();
+  if (!prog) return "parse: " + prog.error().detail;
+  const auto type = TypeChecker{}.checkProgram(*prog);
+  return type ? *type
+              : std::string(compileErrorName(type.error().code)) + ": " +
+                    type.error().detail;
+}
+
+TEST(VlaceTypesTest, ACaseThatLeavesValuesOutIsRefused) {
+  const auto misses = [](const std::string &what) {
+    return "NonExhaustiveMatch: case on " + what;
+  };
+  EXPECT_EQ(refusal("f x = case x of (Some y) => y ; 1"),
+            misses("Option a misses None"));
+  EXPECT_EQ(refusal("case [1] of [] => 0 ; [x] => 1"),
+            misses("[Int] misses (_ : (_ : _))"));
+  EXPECT_EQ(refusal("case 1 of 1 => 2"), misses("Int misses _"));
+  EXPECT_EQ(refusal("case (1, True) of (1, _) => 1 ; (_, True) => 2"),
+            misses("Tuple Int Bool misses (_, False)"));
+  EXPECT_EQ(refusal("data T = A | B | C ; f x = case x of A => 1 ; C => 2 ; f"),
+            misses("T misses B"));
+  EXPECT_EQ(refusal("data P = P { x :: Int, y :: Bool } ; "
+                    "f p = case p of P { y = True } => 1 ; f"),
+            misses("P misses (P _ False)"));
+  // A guard may be false.
+  EXPECT_EQ(refusal("f x = case x of Some n if n > 0 => 1 ; None => 2 ; f"),
+            misses("Option Int misses (Some _)"));
+  EXPECT_EQ(refusal("case 1 of n if True => 1"), misses("Int misses _"));
+}
+
+TEST(VlaceTypesTest, ACaseThatCoversItsTypeNeedsNoCatchAll) {
+  EXPECT_EQ(ty("case [1] of [] => 0 ; [x] => 1 ; (x : y : t) => 2"), "Int");
+  EXPECT_EQ(ty("case (1, True) of (1, _) => 1 ; (_, True) => 2 ; "
+               "(n, False) => n"),
+            "Int");
+  EXPECT_EQ(ty("f x = case x of Some n if n > 0 => 1 ; None => 2 ; "
+               "Some _ => 3 ; f"),
+            "Option Int -> Int");
+  EXPECT_EQ(ty("data T a = L | B (T a) a (T a) ; "
+               "f t = case t of L => 0 ; B L _ _ => 1 ; B _ _ L => 2 ; "
+               "B (B _ _ _) _ (B _ _ _) => 3 ; f"),
+            "T a -> Int");
+  EXPECT_EQ(ty("data P = P { x :: Int, y :: Bool } ; "
+               "f p = case p of P { y = True } => 1 ; P { x = n } => n ; f"),
+            "P -> Int");
+}
+
+// A long literal and patterns that double the work with each column end.
+TEST(VlaceTypesTest, TheCheckOfACaseIsBounded) {
+  std::string source  = "case t of ";
+  constexpr int width = 24;
+  for (int row = 0; row < width; ++row) {
+    source += "(";
+    for (int column = 0; column < width; ++column)
+      source +=
+          std::string(column == 0 ? "" : ", ") + (column == row ? "True" : "_");
+    source += ") => 1 ; ";
+  }
+  EXPECT_NE(refusal("f t = " + source + "_ => 0 ; f"), "");
+  std::string list = "case [1] of [1";
+  for (int i = 0; i < 3000; ++i) list += ", 1";
+  EXPECT_NE(refusal(list + "] => 1 ; _ => 0"), "");
+}
+
 // -- Long and deep programs do not crash the host ----------------------------
 
 namespace {

@@ -102,6 +102,14 @@ public:
   declareImportedConstructor(const std::string &name, std::string_view text,
                              const std::vector<std::string> &fields,
                              SourceLocation loc = {});
+  /// Tells the check of a `case` that the constructor @p name of the scheme
+  /// @p text exists, without making it a name of the program.
+  std::expected<void, TypeError>
+  declareUnseenConstructor(const std::string &name, std::string_view text,
+                           SourceLocation loc = {});
+  /// Takes a `case` that leaves values out, which only std:fun may have:
+  /// `head` of an empty list has nothing to answer.
+  void allowPartialCases() { partialCases_ = true; }
   /// Binds @p name to another frontend's export: @p arity arguments of any
   /// type, returning a value of any type, or a list of them when
   /// @p listResult. Nothing in such a module says more.
@@ -164,6 +172,11 @@ private:
   // against.
   std::expected<void, TypeError> registerData(const DataDecl &dd);
 
+  /// The data types, as the check of a `case` asks for them.
+  class KnownData;
+  std::expected<void, TypeError>
+  checkCovered(const ECase &e, const TyPtr &scrutinee, SourceLocation loc);
+
   // Convenience constructors for ground types.
   TyPtr tycon(std::string name, std::vector<TyPtr> args = {});
   TyPtr tyInt();
@@ -178,6 +191,7 @@ private:
   TyPtr tyResult(TyPtr err, TyPtr ok); ///< Result e a
   TyPtr tyUnit();                      ///< Unit (the () type)
 
+  bool partialCases_{false};
   int nextVar_{0};
   EnvPtr globals_{std::make_shared<TypeEnv>()};
   // Imported predicate -> the arities it is exported at.
