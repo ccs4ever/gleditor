@@ -5,6 +5,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <exception>
+#include <memory>
+#include <random>
+#include <string>
+#include <vector>
+
 #include "common/xanadu/vprolog/lexer.hpp"
 #include "common/xanadu/vprolog/parser.hpp"
 
@@ -280,6 +286,165 @@ TEST(VPrologParserTest, CutAndFormattingRoundtrip) {
 
   std::string formatted = formatClause(c);
   EXPECT_EQ(formatted, "max(X, Y, X) :- X >= Y, !.");
+}
+
+// -- Writing -----------------------------------------------------------------
+
+/// What @p source is written as, which reads back as the same clause.
+std::string rewritten(const std::string &source) {
+  const auto read    = Parser(source).parseClause();
+  const auto written = formatClause(read);
+  try {
+    const auto again = Parser(written).parseClause();
+    EXPECT_TRUE(again.head == read.head && again.body == read.body &&
+                again.isQuery == read.isQuery &&
+                again.isDirective == read.isDirective)
+        << source << " is written " << written;
+  } catch (const std::exception &error) {
+    ADD_FAILURE() << source << " is written " << written << ": "
+                  << error.what();
+  }
+  EXPECT_FALSE(written.contains('\n')) << written;
+  return written;
+}
+
+TEST(VPrologParserTest, ANameIsWrittenWithTheQuotesItNeeds) {
+  EXPECT_EQ(rewritten("p('don''t')."), "p('don''t').");
+  EXPECT_EQ(rewritten("p('plain', 'Upper', 'two words', '')."),
+            "p(plain, 'Upper', 'two words', '').");
+  EXPECT_EQ(rewritten("'my pred'(X) :- 'Other'(X)."),
+            "'my pred'(X) :- 'Other'(X).");
+  EXPECT_EQ(rewritten("p('42', '_x', 'a.b', 'd.x', '#3', '%', '/* */', ',')."),
+            "p('42', '_x', 'a.b', 'd.x', '#3', '%', '/* */', ',').");
+  EXPECT_EQ(rewritten(R"(p('a\nb\\c', "say ""hi""\t").)"),
+            R"(p('a\nb\\c', "say ""hi""\t").)");
+  EXPECT_EQ(rewritten("p([], '[]', '{}'(x), '{}', 'é')."),
+            "p([], [], {x}, '{}', 'é').");
+}
+
+TEST(VPrologParserTest, AnOperatorIsWrittenWithTheBracketsItNeeds) {
+  EXPECT_EQ(rewritten("p((a = b) = c)."), "p((a = b) = c).");
+  EXPECT_EQ(rewritten("p(a - (b - c), (a - b) - c)."),
+            "p(a - (b - c), a - b - c).");
+  EXPECT_EQ(rewritten("p((1 + 2) * 3, 1 + 2 * 3)."),
+            "p((1 + 2) * 3, 1 + 2 * 3).");
+  EXPECT_EQ(rewritten("p((2 ^ 3) ^ 4, 2 ^ 3 ^ 4)."),
+            "p((2 ^ 3) ^ 4, 2 ^ 3 ^ 4).");
+  EXPECT_EQ(rewritten("p((a, b), [(c, d) | T])."), "p((a, b), [(c, d) | T]).");
+  EXPECT_EQ(rewritten("a :- b, (c ; d -> e), \\+ (f, g)."),
+            "a :- b, (c ; d -> e), \\+ (f, g).");
+  EXPECT_EQ(rewritten("a :- b ; c."), "a :- b ; c.");
+  EXPECT_EQ(rewritten("a :- X \\== Y, X =.. L, X @< Y."),
+            "a :- X \\== Y, X =.. L, X @< Y.");
+  EXPECT_EQ(rewritten("p((a :- b))."), "p((a :- b)).");
+}
+
+TEST(VPrologParserTest, AnOperatorsNameIsWrittenAsAnAtom) {
+  EXPECT_EQ(rewritten("p(<, [+, is], ;, -)."), "p(<, [+, is], ;, -).");
+  EXPECT_EQ(rewritten("p('+' = '-')."), "p('+' = '-').");
+  EXPECT_EQ(rewritten("p('+'(1, 2, 3), '<'(a), '='())."),
+            "p('+'(1, 2, 3), '<'(a), '='()).");
+  EXPECT_EQ(rewritten("p('\\\\+'(a, b))."), "p('\\\\+'(a, b)).");
+}
+
+TEST(VPrologParserTest, ASignIsWrittenAsItWasRead) {
+  EXPECT_EQ(rewritten("p(-1, - a, -(-(a)), '-'(-1), '-'(1), +(1))."),
+            "p(-1, -a, - -a, '-'(-1), '-'(1), +1).");
+  EXPECT_EQ(rewritten("p((-1) ^ 2, 2 ** (-1), 2 - -1, -(2 ^ X))."),
+            "p((-1) ^ 2, 2 ** (-1), 2 - -1, -2 ^ X).");
+  EXPECT_EQ(rewritten("p(-(a + b), -((a, b)))."), "p(- (a + b), - (a, b)).");
+}
+
+TEST(VPrologParserTest, AFractionIsWrittenWithEveryDigitAndStaysOne) {
+  EXPECT_EQ(rewritten("p(1.0, 1234567.5, 0.1, -2.0, 1e30, 3)."),
+            "p(1.0, 1234567.5, 0.1, -2.0, 1e+30, 3).");
+}
+
+TEST(VPrologParserTest, AShapeIsWrittenAsALiteral) {
+  EXPECT_EQ(rewritten("p(d.x, +d.x, -d.x, ~d.x, - (d.x), a - (-d.x))."),
+            "p(d.x, d.x, -d.x, ~d.x, - d.x, a - -d.x).");
+  EXPECT_EQ(rewritten("p({+d.step: 2, !d.tag, *})."),
+            "p({+d.step: 2, !d.tag, *}).");
+  EXPECT_EQ(rewritten("p({!*}, {d.a := f, d.b := 1, d.c ?: X, d.d <=> d.e})."),
+            "p({!*}, {d.a := f, d.b := 1, d.c ?: X, d.d <=> d.e}).");
+  EXPECT_EQ(
+      rewritten("p({d.a, {d.b, d.c}}, {{d.a, d.b}, d.c}, {S, d.a: {*}})."),
+      "p({d.a, {d.b, d.c}}, {d.a, d.b, d.c}, {S, d.a: {*}}).");
+  EXPECT_EQ(rewritten("p({d.a, ('*'), (!), (d.b)})."),
+            "p({d.a, (*), (!), (d.b)}).");
+  // The call by name is no literal.
+  EXPECT_EQ(rewritten("p(has(\"d.x\"))."), "p(has(\"d.x\")).");
+  // Braces around what opens as a shape does would be one.
+  EXPECT_EQ(rewritten("p('{}'(d.x), '{}'((a, '*')), {!, a})."),
+            "p('{}'(d.x), '{}'((a, '*')), {!, a}).");
+}
+
+/// Terms of every kind, from a seed.
+class TermMaker {
+public:
+  explicit TermMaker(const unsigned seed) : random_(seed) {}
+
+  Term term(const int depth) {
+    switch (pick(depth > 0 ? 9 : 5)) {
+    case 0:
+      return Var{.name = pick(2) == 0 ? "X" : "_y"};
+    case 1:
+      return Atom{name()};
+    case 2:
+      return Number{static_cast<std::int64_t>(pick(5)) - 2};
+    case 3:
+      return Number{(pick(9) - 4) * 0.5};
+    case 4:
+      return String{name()};
+    case 5: {
+      List list;
+      for (int i = pick(3); i >= 0; --i)
+        list.elements.push_back(term(depth - 1));
+      if (pick(3) == 0) list.tail = std::make_shared<Term>(term(depth - 1));
+      return list;
+    }
+    default: {
+      Compound call{.functor = name()};
+      for (int i = pick(8) == 0 ? 3 : 1 + pick(2); i > 0; --i)
+        call.args.push_back(term(depth - 1));
+      // Written as the list it is, which reads back as a List.
+      if (call.functor == "." && call.args.size() == 2) call.functor = "dot";
+      return call;
+    }
+    }
+  }
+
+private:
+  int pick(const int below) {
+    return std::uniform_int_distribution<int>{0, below - 1}(random_);
+  }
+  std::string name() {
+    static const std::vector<std::string> names{
+        "a", "foo", "don't", "",   "A",   "\\",  "\"",  "\n", "[]",  "{}",
+        "!", ",",   "|",     ".",  ":-",  "?-",  ";",   "->", "*->", "\\+",
+        "=", "\\=", "==",    "@<", "=..", "is",  "=:=", "<",  "=<",  "<=",
+        "+", "-",   "*",     "/",  "//",  "mod", "**",  "^",  "/\\", ">>",
+        ":", "d.x", "0'a",   "/*", "é",   "1",   "a b", "~",  "%",   "-d.x"};
+    return names[static_cast<std::size_t>(
+        pick(static_cast<int>(names.size())))];
+  }
+  std::mt19937 random_;
+};
+
+TEST(VPrologParserTest, EveryTermReadsBackAsItself) {
+  for (unsigned seed = 0; seed < 20000; ++seed) {
+    TermMaker make(seed);
+    const auto wanted  = make.term(4);
+    const auto written = formatTerm(wanted);
+    try {
+      Parser parser(written);
+      ASSERT_TRUE(parser.parseTerm() == wanted)
+          << "seed " << seed << ": " << written;
+      ASSERT_TRUE(parser.isAtEnd()) << "seed " << seed << ": " << written;
+    } catch (const ParseError &error) {
+      FAIL() << "seed " << seed << ": " << written << ": " << error.what();
+    }
+  }
 }
 
 } // namespace

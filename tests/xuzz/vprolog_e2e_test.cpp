@@ -152,6 +152,35 @@ TEST(VPrologE2ETest, ListingFlag) {
   EXPECT_NE(res.output.find("likes(mary, sushi)."), std::string::npos);
 }
 
+TEST(VPrologE2ETest, SavedClausesReadBackAsTheyWere) {
+  const auto source = test_support::scratchRoot() / "vprolog_save_source.pl";
+  const auto input  = test_support::scratchRoot() / "vprolog_save_input.txt";
+  const auto saved  = test_support::scratchRoot() / "vprolog_saved.pl";
+  fs::remove(saved);
+  std::ofstream{source} << "said('don''t', \"a \\\"b\\\"\").\n"
+                        << "holds((a = b) = c, 1.0, 2 - (3 - 4)).\n"
+                        << "either(X) :- (X = 1 ; X = 2), \\+ X = 1.\n";
+  std::ofstream{input} << ":save " << saved.string() << "\n";
+  const auto run = [&](const std::string &rest) {
+    return runProcess(vprologBin() + " --headless " + rest);
+  };
+  EXPECT_EQ(run(source.string() + " < " + input.string()).exitCode, 0);
+  const auto answer =
+      run(saved.string() + " -e \"said('don''t', T), "
+                           "holds((a = b) = C, F, N), float(F), N2 is N, "
+                           "either(E).\"");
+  const auto before = run(source.string() + " --listing -e true.");
+  const auto after  = run(saved.string() + " --listing -e true.");
+  for (const auto &file : {source, input, saved}) fs::remove(file);
+  EXPECT_EQ(answer.exitCode, 0) << answer.output;
+  EXPECT_TRUE(answer.output.contains("N2 = 3")) << answer.output;
+  EXPECT_TRUE(answer.output.contains("E = 2")) << answer.output;
+  EXPECT_TRUE(before.output.contains("said('don''t', \"a \"\"b\"\"\")."))
+      << before.output;
+  EXPECT_EQ(before.output.substr(before.output.find('\n')),
+            after.output.substr(after.output.find('\n')));
+}
+
 TEST(VPrologE2ETest, IntrospectVortexStdLibE2E) {
   std::string bin = vprologBin();
   auto res        = runProcess(bin + " --headless -e 'vortex_function(M, F).'");

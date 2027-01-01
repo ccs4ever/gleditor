@@ -5,8 +5,13 @@
 #include "common/xanadu/vprolog/parser.hpp"
 
 #include <initializer_list>
-#include <sstream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
+#include "common/xanadu/scalar.hpp"
 #include "common/xanadu/shape_literal.hpp"
 
 namespace xanadu::vprolog {
@@ -531,96 +536,302 @@ Term Parser::parseParenthesized() {
   return inner;
 }
 
-std::string formatTerm(const Term &term) {
-  std::ostringstream oss;
-  if (const auto *var = term.asVar()) {
-    oss << var->name;
-  } else if (const auto *atom = term.asAtom()) {
-    oss << atom->name;
-  } else if (const auto *num = term.asNumber()) {
-    if (num->isFloat()) {
-      oss << num->asFloat();
-    } else {
-      oss << num->asInt();
+// -- Writing -----------------------------------------------------------------
+//
+// What is written reads back as the same term, so each choice here (a quote, a
+// bracket, a space) asks the lexer and the operator tables of the reader.
+
+namespace {
+
+constexpr int clausePriority   = 1200;
+constexpr int argumentPriority = 999;
+
+/// A term as written, and the priority it reads back with: that of the
+/// operator it is made with, 0 for one of none.
+struct Written {
+  std::string text;
+  int priority{0};
+};
+
+Written write(const Term &term);
+
+/// @p term where an operator takes one of at most @p most.
+std::string within(const Term &term, const int most) {
+  auto written = write(term);
+  return written.priority > most ? "(" + written.text + ")"
+                                 : std::move(written.text);
+}
+
+/// What the whole of @p name reads as, unless it is not one token.
+std::optional<TokenKind> nameKind(const std::string_view name) {
+  const auto token = Lexer{name}.nextToken();
+  if (token.text.size() != name.size()) return std::nullopt;
+  return token.kind;
+}
+
+std::optional<InfixOp> infixNamed(const std::string_view name) {
+  const auto kind = nameKind(name);
+  const auto op   = kind ? getInfixOp(*kind) : std::nullopt;
+  return op && op->name == name ? op : std::nullopt;
+}
+
+std::optional<PrefixOp> prefixNamed(const std::string_view name) {
+  const auto kind = nameKind(name);
+  const auto op   = kind ? getPrefixOp(*kind) : std::nullopt;
+  return op && op->name == name ? op : std::nullopt;
+}
+
+std::string quoted(const std::string_view text, const char quote) {
+  std::string out{quote};
+  for (const char c : text) {
+    switch (c) {
+    case '\\':
+      out += "\\\\";
+      break;
+    case '\n':
+      out += "\\n";
+      break;
+    case '\t':
+      out += "\\t";
+      break;
+    case '\r':
+      out += "\\r";
+      break;
+    case '\b':
+      out += "\\b";
+      break;
+    case '\f':
+      out += "\\f";
+      break;
+    case '\0':
+      out += "\\0";
+      break;
+    default:
+      if (c == quote) out += quote;
+      out += c;
     }
-  } else if (const auto *str = term.asString()) {
-    oss << "\"" << str->value << "\"";
-  } else if (const auto *ref = term.asReference()) {
-    oss << "#" << ref->cell;
-  } else if (const auto *list = term.asList()) {
-    oss << "[";
-    for (std::size_t i = 0; i < list->elements.size(); ++i) {
-      if (i > 0) oss << ", ";
-      oss << formatTerm(list->elements[i]);
-    }
-    if (list->tail) {
-      oss << " | " << formatTerm(*list->tail);
-    }
-    oss << "]";
-  } else if (const auto *comp = term.asCompound()) {
-    if (comp->functor == "." && comp->args.size() == 2) {
-      oss << "[" << formatTerm(comp->args[0]);
-      const Term *rest = &comp->args[1];
+  }
+  return out + quote;
+}
+
+/// @p name where anything may follow: bare only if it is no operator.
+std::string writtenName(const std::string_view name) {
+  const auto token = Lexer{name}.nextToken();
+  return token.is(TokenKind::Atom) && token.text.size() == name.size() &&
+                 token.stringValue == name
+             ? std::string{name}
+             : quoted(name, '\'');
+}
+
+/// An atom that is a whole argument, element or goal: an operator stands
+/// there by itself.
+std::string writtenAtom(const std::string_view name) {
+  if (name == "!") return std::string{name};
+  if (name != "," && (infixNamed(name) || prefixNamed(name)))
+    return std::string{name};
+  return writtenName(name);
+}
+
+/// An operator's side: an operator's name is no operand unless it is quoted.
+std::string operand(const Term &term, const int most) {
+  const auto *atom = term.asAtom();
+  return atom != nullptr && atom->name != "!" ? writtenName(atom->name)
+                                              : within(term, most);
+}
+
+std::string listed(const std::vector<Term> &terms) {
+  std::string out;
+  for (const auto &term : terms) {
+    if (!out.empty()) out += ", ";
+    out += within(term, argumentPriority);
+  }
+  return out;
+}
+
+TokenKind firstToken(const std::string_view text) {
+  return Lexer{text}.nextToken().kind;
+}
+
+/// Whether @p text, an item in braces, would make a shape of what they hold.
+bool opensShape(const std::string_view text) {
+  const auto kind = firstToken(text);
+  return kind == TokenKind::Dimension || kind == TokenKind::Star;
+}
+
+/// Makes the calls that combinedShape() makes.
+struct ShapeCalls {
+  using Expr = Term;
+
+  static Expr call(const std::string_view routine, std::vector<Expr> args) {
+    return Compound{.functor = std::string{routine},
+                    .args    = std::move(args),
+                    .literal = true};
+  }
+};
+
+const Compound *combination(const Term &term) {
+  const auto *call = term.asCompound();
+  return call != nullptr && call->literal && call->functor == "combine"
+             ? call
+             : nullptr;
+}
+
+/// The shapes @p shape combines, in order.
+void combined(const Term &shape, std::vector<Term> &out) {
+  const auto *both = combination(shape);
+  if (both == nullptr) return out.push_back(shape);
+  for (const auto &each : both->args) combined(each, out);
+}
+
+/// The rule of a shape literal that @p shape is, or the shape between the
+/// others that it is.
+std::string writtenRule(const Term &shape) {
+  const auto *call = shape.asCompound();
+  if (call == nullptr || !call->literal || combination(shape) != nullptr ||
+      call->functor == "dimension" || call->functor == "step") {
+    auto text = within(shape, argumentPriority);
+    // A `!` here says that a dimension is absent.
+    return opensShape(text) || firstToken(text) == TokenKind::Cut
+               ? "(" + text + ")"
+               : text;
+  }
+  const auto text  = [&] { return call->args.front().asString()->value; };
+  const auto value = [&] { return within(call->args[1], argumentPriority); };
+  const std::string_view routine = call->functor;
+  if (routine == "has_value") return text() + ": " + value();
+  if (routine == "fallback") return text() + " ?: " + value();
+  if (routine == "constant" || routine == "computed")
+    return text() + " := " + value();
+  if (routine == "pivot")
+    return text() + " <=> " + call->args[1].asString()->value;
+  return (routine == "lacks" ? "!" : "") + text();
+}
+
+/// A shape or a dimension as the literal it was read from.
+std::string writtenLiteral(const Term &literal) {
+  const auto &call = *literal.asCompound();
+  if (call.functor == "dimension" || call.functor == "step")
+    return call.args.front().asString()->value;
+  std::vector<Term> rules;
+  combined(literal, rules);
+  // Rules in braces are combined by halves. Where these were not, some of them
+  // stood in braces of their own.
+  ShapeCalls syntax;
+  if (combination(literal) != nullptr &&
+      combinedShape(syntax, rules) != literal)
+    rules = call.args;
+  std::string out;
+  for (const auto &rule : rules)
+    out += (out.empty() ? "{" : ", ") + writtenRule(rule);
+  return out + "}";
+}
+
+/// The term {Inner}, as a call where braces would hold a shape.
+std::string writtenBraces(const Term &inner) {
+  const Term *rest = &inner;
+  for (const auto *more = rest->asCompound();
+       more != nullptr && more->functor == "," && more->args.size() == 2;
+       more = rest->asCompound()) {
+    if (opensShape(write(more->args[0]).text)) rest = nullptr;
+    if (rest == nullptr) break;
+    rest = &more->args[1];
+  }
+  if (rest == nullptr || opensShape(write(*rest).text))
+    return "'{}'(" + within(inner, argumentPriority) + ")";
+  return "{" + write(inner).text + "}";
+}
+
+std::string writtenPrefix(const PrefixOp &op, const Term &term) {
+  const auto side =
+      operand(term, op.assoc == Assoc::FY ? op.prec : op.prec - 1);
+  // `-(` opens arguments, `-d.x` is one step and two signs could be one.
+  const auto first = firstToken(side);
+  const bool close = first == TokenKind::Variable || first == TokenKind::Atom ||
+                     first == TokenKind::IntegerLiteral ||
+                     first == TokenKind::FloatLiteral;
+  return std::string{op.name} + (close ? "" : " ") + side;
+}
+
+Written writtenCompound(const Term &term) {
+  const auto &call = *term.asCompound();
+  if (call.literal) return {.text = writtenLiteral(term)};
+  if (call.args.size() == 2) {
+    if (call.functor == ".") {
+      std::string out  = "[" + within(call.args[0], argumentPriority);
+      const Term *rest = &call.args[1];
       for (const auto *more = rest->asCompound();
            more != nullptr && more->functor == "." && more->args.size() == 2;
            more = rest->asCompound()) {
-        oss << ", " << formatTerm(more->args[0]);
+        out += ", " + within(more->args[0], argumentPriority);
         rest = &more->args[1];
       }
       if (const auto *end = rest->asAtom(); end == nullptr || end->name != "[]")
-        oss << " | " << formatTerm(*rest);
-      oss << "]";
-    } else if (comp->args.size() == 2 &&
-               (comp->functor == "=" || comp->functor == "is" ||
-                comp->functor == "+" || comp->functor == "-" ||
-                comp->functor == "*" || comp->functor == "/" ||
-                comp->functor == "<" || comp->functor == ">" ||
-                comp->functor == "=<" || comp->functor == ">=" ||
-                comp->functor == ":-")) {
-      oss << formatTerm(comp->args[0]) << " " << comp->functor << " "
-          << formatTerm(comp->args[1]);
-    } else {
-      oss << comp->functor << "(";
-      for (std::size_t i = 0; i < comp->args.size(); ++i) {
-        if (i > 0) oss << ", ";
-        oss << formatTerm(comp->args[i]);
-      }
-      oss << ")";
+        out += " | " + within(*rest, argumentPriority);
+      return {.text = out + "]"};
+    }
+    if (const auto op = infixNamed(call.functor)) {
+      const auto left = operand(
+          call.args[0], op->assoc == Assoc::YFX ? op->prec : op->prec - 1);
+      const auto right = operand(
+          call.args[1], op->assoc == Assoc::XFY ? op->prec : op->prec - 1);
+      const std::string between =
+          op->name == "," ? ", " : " " + std::string{op->name} + " ";
+      return {.text = left + between + right, .priority = op->prec};
     }
   }
-  return oss.str();
+  if (call.args.size() == 1) {
+    if (call.functor == "{}") return {.text = writtenBraces(call.args[0])};
+    // A minus before a number is the number's sign.
+    if (const auto op = prefixNamed(call.functor);
+        op && !(op->name == "-" && call.args[0].isNumber()))
+      return {.text = writtenPrefix(*op, call.args[0]), .priority = op->prec};
+  }
+  return {.text = writtenName(call.functor) + "(" + listed(call.args) + ")"};
 }
 
+Written write(const Term &term) {
+  if (const auto *var = term.asVar()) return {.text = var->name};
+  if (const auto *atom = term.asAtom())
+    return {.text = writtenAtom(atom->name)};
+  if (const auto *str = term.asString())
+    return {.text = quoted(str->value, '"')};
+  if (const auto *ref = term.asReference())
+    return {.text = "#" + std::to_string(ref->cell)};
+  if (const auto *num = term.asNumber()) {
+    auto text = num->isFloat() ? scalarValue(num->asFloat()).text
+                               : std::to_string(num->asInt());
+    // `1e20` is a fraction as it is, and 2 is an integer.
+    if (num->isFloat() && text.find_first_of(".e") == std::string::npos)
+      text += ".0";
+    // The sign is a prefix operator to the reader: 2 ** (-1).
+    const int priority =
+        text.starts_with('-') ? getPrefixOp(TokenKind::Minus)->prec : 0;
+    return {.text = std::move(text), .priority = priority};
+  }
+  if (const auto *list = term.asList()) {
+    auto out = "[" + listed(list->elements);
+    if (list->tail) out += " | " + within(*list->tail, argumentPriority);
+    return {.text = out + "]"};
+  }
+  return writtenCompound(term);
+}
+
+/// Goals as a clause's body, which a comma parts.
+std::string writtenGoals(const std::vector<Term> &goals) {
+  return goals.size() == 1 ? within(goals.front(), clausePriority - 1)
+                           : listed(goals);
+}
+
+} // namespace
+
+std::string formatTerm(const Term &term) { return write(term).text; }
+
 std::string formatClause(const Clause &clause) {
-  std::ostringstream oss;
-  if (clause.isQuery) {
-    oss << "?- ";
-    for (std::size_t i = 0; i < clause.body.size(); ++i) {
-      if (i > 0) oss << ", ";
-      oss << formatTerm(clause.body[i]);
-    }
-    oss << ".";
-    return oss.str();
-  }
-  if (clause.isDirective) {
-    oss << ":- ";
-    for (std::size_t i = 0; i < clause.body.size(); ++i) {
-      if (i > 0) oss << ", ";
-      oss << formatTerm(clause.body[i]);
-    }
-    oss << ".";
-    return oss.str();
-  }
-  oss << formatTerm(clause.head);
-  if (!clause.body.empty()) {
-    oss << " :- ";
-    for (std::size_t i = 0; i < clause.body.size(); ++i) {
-      if (i > 0) oss << ", ";
-      oss << formatTerm(clause.body[i]);
-    }
-  }
-  oss << ".";
-  return oss.str();
+  if (clause.isQuery) return "?- " + writtenGoals(clause.body) + ".";
+  if (clause.isDirective) return ":- " + writtenGoals(clause.body) + ".";
+  auto text = within(clause.head, clausePriority - 1);
+  if (!clause.body.empty()) text += " :- " + writtenGoals(clause.body);
+  return text + ".";
 }
 
 } // namespace xanadu::vprolog

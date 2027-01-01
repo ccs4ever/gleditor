@@ -201,7 +201,9 @@ struct Program {
   std::vector<Clause> clauses;
 };
 
+/// @p term as source text that reads back as the same term.
 std::string formatTerm(const Term &term);
+/// @p clause as one line of source text that reads back as the same clause.
 std::string formatClause(const Clause &clause);
 
 } // namespace xanadu::vprolog
