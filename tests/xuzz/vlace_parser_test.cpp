@@ -290,4 +290,30 @@ TEST(VlaceParserTest, AFunctionInBackticksIsAnOperator) {
     EXPECT_FALSE(Parser(source).parseExpressionOnly().has_value()) << source;
 }
 
+// A guard may hold any expression: what is in it does not end the case.
+TEST(VlaceParserTest, AGuardMayHoldALetAFunctionOrACase) {
+  for (const std::string_view guard :
+       {"(let x = 0 in True)", "let x = 0 in True", "(fn x => x) True",
+        "(case n of 0 => True ; _ => False)", "f n"}) {
+    const auto source =
+        "case 0 of 1 => 2 ; n if " + std::string{guard} + " => 3 ; _ => 4";
+    for (const auto &written : {source, "(" + source + ")"}) {
+      auto e = parseExpr(written);
+      ASSERT_TRUE(e) << written;
+      ASSERT_TRUE(std::holds_alternative<ECase>(e->node)) << written;
+      EXPECT_EQ(std::get<ECase>(e->node).alts.size(), 3U) << written;
+    }
+  }
+  // What follows the case is still what follows it.
+  const auto program =
+      parseProg("f n = case n of 0 => 1 ; _ => 2 ; if True then f 0 else 3");
+  EXPECT_EQ(program.decls.size(), 1U);
+  EXPECT_TRUE(program.result.has_value());
+  // A definition that is an `if` has one behind what may be a pattern.
+  EXPECT_EQ(parseProg("f n = case n of 0 => 1 ; _ => 2 ; "
+                      "x = if True then f 0 else 3 ; x")
+                .decls.size(),
+            2U);
+}
+
 } // namespace

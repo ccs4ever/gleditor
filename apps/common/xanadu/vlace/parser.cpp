@@ -189,15 +189,16 @@ bool valueDeclAhead(std::string_view source, std::size_t offset) {
   }
 }
 
-// After a ';' inside a case, does another alternative follow -- i.e. a
-// `pattern [if guard] =>` whose `=>` appears at bracket depth 0 before the
-// next ';'? If not, the ';' separated the case from a following decl/expr and
-// the alt list is finished.
+// After a ';' inside a case, does another alternative follow -- a pattern, then
+// `=>` or a guard's `if`? If not, the ';' separated the case from a following
+// binding, declaration or expression and the alt list is finished. Nothing
+// else that may follow has an `if` or a `=>` behind a pattern, so what the
+// guard holds (a let, a function, a case) is not looked at.
 bool altAhead(std::string_view source, std::size_t offset) {
   Lexer scan(source.substr(offset));
   int depth = 0;
-  for (;;) {
-    Token t = scan.nextToken();
+  for (bool first = true;; first = false) {
+    const Token t = scan.nextToken();
     switch (t.kind) {
     case TokenKind::EndOfFile:
     case TokenKind::Semicolon:
@@ -216,8 +217,12 @@ bool altAhead(std::string_view source, std::size_t offset) {
     case TokenKind::FatArrow:
       if (depth == 0) return true;
       break;
-    // A nested let/case/fn before any top-level => means this is not a bare alt
-    // head; bail so we do not misread it.
+    case TokenKind::KwIf:
+      return depth == 0 && !first;
+    case TokenKind::Equals:
+      if (depth == 0) return false; // a definition
+      break;
+    // No pattern holds one of these.
     case TokenKind::KwLet:
     case TokenKind::KwLetrec:
     case TokenKind::KwCase:

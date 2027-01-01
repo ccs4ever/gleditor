@@ -265,12 +265,12 @@ std::span<const FoundFault> vlaceFound() {
           "In any alternative but the first, a guard that holds a let, a "
           "function or a case drops that alternative and the rest.",
           "case 0 of 1 => 2 ; n if (let x = 0 in True) => 3 ; _ => 4\n",
-          gives("3")},
+          gives("3"), false},
       FoundFault{
           "the same in brackets does not parse",
           "As above, seen as a syntax error.",
           "(case 0 of 1 => 2 ; n if (let x = 0 in True) => 3 ; _ => 4)\n",
-          gives("3")},
+          gives("3"), false},
       FoundFault{"a definition loses its generality",
                  "Definitions are typed as one group, so a function that "
                  "another uses at one type works at no other. Each is to be "
