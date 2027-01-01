@@ -171,26 +171,18 @@ TEST(ArrayfiladeBenchmarkTest, VQLPredicatePushdownPruning) {
 
   constexpr std::size_t BenchmarkIterations = 20;
 
-  // Each timing is the fastest of several passes: one pass takes about a
-  // hundred microseconds, short enough for one interruption on a shared CI
-  // runner to swamp it.
-  constexpr int Passes = 5;
-  const auto fastestUs = [&](const auto &pass) {
-    auto best = std::numeric_limits<std::int64_t>::max();
-    for (int p = 0; p < Passes; ++p) {
-      const auto start = std::chrono::steady_clock::now();
-      pass();
-      best = std::min<std::int64_t>(
-          best, std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now() - start)
-                    .count());
-    }
-    return best;
+  const auto timeUs = [](const auto &pass) {
+    const auto start = std::chrono::steady_clock::now();
+    pass();
+    return static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - start)
+            .count());
   };
 
   // 1. Linear scan
   std::vector<ArrayCellEntry> linearResults{};
-  const auto linearDurationUs = fastestUs([&] {
+  const auto linearPass = [&] {
     for (std::size_t it = 0; it < BenchmarkIterations; ++it) {
       linearResults.clear();
       for (const auto &c : entries) {
@@ -199,17 +191,28 @@ TEST(ArrayfiladeBenchmarkTest, VQLPredicatePushdownPruning) {
         }
       }
     }
-  });
+  };
 
   // 2. Query planning with predicate pushdown
   QueryPlanStats stats{};
   std::vector<ArrayCellEntry> plannedResults{};
-  const auto planDurationUs = fastestUs([&] {
+  const auto plannedPass = [&] {
     for (std::size_t it = 0; it < BenchmarkIterations; ++it) {
       stats          = {};
       plannedResults = filade.planQueryWithStats(pred, stats);
     }
-  });
+  };
+
+  // Each timing is the fastest of many passes, and the two take turns. A
+  // planned pass takes about 50 us, so a few in a row fit inside one slow spell
+  // of a shared CI runner, which then counts against the plan alone.
+  constexpr int Rounds  = 200;
+  auto linearDurationUs = std::numeric_limits<std::int64_t>::max();
+  auto planDurationUs   = std::numeric_limits<std::int64_t>::max();
+  for (int round = 0; round < Rounds; ++round) {
+    linearDurationUs = std::min(linearDurationUs, timeUs(linearPass));
+    planDurationUs   = std::min(planDurationUs, timeUs(plannedPass));
+  }
 
   EXPECT_EQ(linearResults.size(), plannedResults.size());
   EXPECT_EQ(plannedResults.size(), 200U);
