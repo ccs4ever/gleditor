@@ -306,6 +306,9 @@ Token Lexer::scanOperatorOrSymbol() {
   case '@':
     advanceChar();
     return makeToken(TokenKind::At, source().substr(start, 1), loc);
+  case '`':
+    advanceChar();
+    return makeToken(TokenKind::Backtick, source().substr(start, 1), loc);
   default:
     break;
   }
@@ -481,6 +484,8 @@ std::string_view tokenKindName(TokenKind kind) noexcept {
     return "->";
   case TokenKind::At:
     return "@";
+  case TokenKind::Backtick:
+    return "`";
   case TokenKind::Operator:
     return "Operator";
   }

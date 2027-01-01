@@ -64,6 +64,8 @@ private:
 
   std::expected<Expr, ParseError> parseExpr();
   std::expected<Expr, ParseError> parseOpExpr(int minLevel);
+  /// The function of `` a `f` b ``, from its first backtick to its last.
+  std::expected<Expr, ParseError> parseNamedOperator();
   std::expected<Expr, ParseError> parseApp();
   std::expected<Expr, ParseError> parseAtom();
   std::expected<Expr, ParseError> parseLet(bool recursive);

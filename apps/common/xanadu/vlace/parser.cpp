@@ -683,6 +683,24 @@ std::expected<Expr, ParseError> Parser::parseOpExpr(int minLevel) {
   // a second one at that level (`a < b < c`) has no grouping to choose.
   std::optional<int> closedLevel;
   for (;;) {
+    if (check(TokenKind::Backtick)) {
+      // No fixity declaration can name a function, so each has the level of
+      // an operator without one.
+      constexpr OpInfo named{};
+      if (named.level < minLevel) break;
+      auto function = parseNamedOperator();
+      if (!function) return std::unexpected(function.error());
+      auto right = parseOpExpr(named.level + 1);
+      if (!right) return std::unexpected(right.error());
+      const SourceLocation loc = (*function)->loc;
+      left = makeExpr(EApp{.fn  = makeExpr(EApp{.fn  = std::move(*function),
+                                                .arg = std::move(*left)},
+                                           loc),
+                           .arg = std::move(*right)},
+                      loc);
+      closedLevel = std::nullopt;
+      continue;
+    }
     if (cur_.kind != TokenKind::Operator && cur_.kind != TokenKind::Dot) {
       break;
     }
@@ -714,6 +732,19 @@ std::expected<Expr, ParseError> Parser::parseOpExpr(int minLevel) {
                                                : std::nullopt;
   }
   return left;
+}
+
+std::expected<Expr, ParseError> Parser::parseNamedOperator() {
+  advance(); // `
+  if (!check(TokenKind::Identifier) && !check(TokenKind::Constructor))
+    return err(CompileError::UnexpectedToken, "expected a name after '`'",
+               cur_.loc);
+  auto function = parseAtom(); // a name, qualified or not
+  if (!function) return function;
+  if (auto close = expect(TokenKind::Backtick, "'`' after the function's name");
+      !close)
+    return std::unexpected(close.error());
+  return function;
 }
 
 // Application is juxtaposition: atom atom atom ...  (left-assoc).

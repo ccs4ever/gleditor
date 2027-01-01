@@ -64,6 +64,7 @@ enum class TokenKind : std::uint8_t {
   DoubleColon,  ///< "::"
   ThinArrow,    ///< "->"
   At,           ///< "@"
+  Backtick,     ///< "`", around a function written between its arguments
 
   // A maximal run of + - * / < > = ! & | : . ^ % that is not a reserved
   // symbol above, or `?:`, which a shape literal's rules use. The parser

@@ -259,7 +259,7 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"a backtick call is cut off",
                  "A function between backticks is an operator (section 5.1). "
                  "The backtick is no token, so all after it is dropped: 7.",
-                 "f x y = x - y ;\n7 `f` 2\n", gives("5")},
+                 "f x y = x - y ;\n7 `f` 2\n", gives("5"), false},
       FoundFault{
           "a guard with a let ends the case",
           "In any alternative but the first, a guard that holds a let, a "

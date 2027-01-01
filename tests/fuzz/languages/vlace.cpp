@@ -1776,7 +1776,7 @@ const Language &vlace() {
       .found   = vlaceFound(),
       .missing = vlaceMissing(),
       .copied  = {},
-      .aside = {"record", "record pattern", "operator as function", "backtick",
+      .aside = {"record", "record pattern", "operator as function",
                 "composition", "compare structures", "order of texts",
                 "appended", "shadowing"},
       .comment = "--",

@@ -392,7 +392,7 @@ program may not redefine these levels, though §5.8 lets a module declare new op
 | 0     | `$`                         | right  | low-precedence application (`f $ x` = `f x`)          |
 
 A parenthesised operator is a function (`(+)  :  Int -> Int -> Int`); a backtick turns a function
-into an infix operator (`` x `div` y ``). The **list type is an ordinary ADT**,
+into an infix operator (`` x `div` y ``), left-associative at level 9. The **list type is an ordinary ADT**,
 `data List a = Nil | Cons a (List a)`, with `[]` sugar for `Nil`, `(:)` the infix spelling of
 `Cons`, and `[a, b, c]` sugar for `a : b : c : []`; the cons *pattern* `(h : t)` and the
 list-literal pattern `[a, b]` desugar the same way (§5.6). This is why §9.1's `(h : t)` both parses

@@ -265,4 +265,29 @@ TEST(VlaceParserTest, NothingMayFollowTheProgramsExpression) {
   EXPECT_TRUE(Parser("7 ; -- a comment").parseProgram().has_value());
 }
 
+// a `f` b is f a b, binds tighter than the operators of the table and goes
+// from left to right.
+TEST(VlaceParserTest, AFunctionInBackticksIsAnOperator) {
+  const auto argumentOf = [](const Expr &call) -> const Expr & {
+    return std::get<EApp>(call->node).arg;
+  };
+  const auto functionOf = [](const Expr &call) -> const Expr & {
+    return std::get<EApp>(call->node).fn;
+  };
+  auto e = parseExpr("a `f` b `M.g` c * 2");
+  ASSERT_TRUE(e);
+  ASSERT_TRUE(std::holds_alternative<EBinOp>(e->node));
+  const Expr &outer = std::get<EBinOp>(e->node).lhs;
+  ASSERT_TRUE(std::holds_alternative<EApp>(outer->node));
+  EXPECT_EQ(std::get<EVar>(argumentOf(outer)->node).name, "c");
+  EXPECT_EQ(std::get<EVar>(functionOf(functionOf(outer))->node).name, "M.g");
+  const Expr &inner = argumentOf(functionOf(outer));
+  ASSERT_TRUE(std::holds_alternative<EApp>(inner->node));
+  EXPECT_EQ(std::get<EVar>(argumentOf(inner)->node).name, "b");
+  EXPECT_EQ(std::get<EVar>(functionOf(functionOf(inner))->node).name, "f");
+
+  for (const std::string_view source : {"1 `2` 3", "1 `f 2", "1 `f`"})
+    EXPECT_FALSE(Parser(source).parseExpressionOnly().has_value()) << source;
+}
+
 } // namespace
