@@ -336,7 +336,11 @@ VPLCompiler::tryFoldConstant(const AstNode &node) const {
           return std::abs(value);
       }
     }
-    if (mon->verb() == TokenKind::Not) {
+    // Anything but 0 and 1 is left for the emitted check to refuse.
+    if (mon->verb() == TokenKind::Not &&
+        (std::holds_alternative<bool>(*foldedR) ||
+         *foldedR == CellValue{std::int64_t{0}} ||
+         *foldedR == CellValue{std::int64_t{1}})) {
       return !zigzag::vortex::VortexCore::evaluateTruthiness(*foldedR);
     }
   }
@@ -966,11 +970,8 @@ std::optional<CellRef> VPLCompiler::compileMonadic(const MonadicExpr &expr) {
     return out;
   }
   case TokenKind::Not: {
-    CellRef op  = emitOp(OpcodeKind::Not, "#NOT");
-    CellRef out = core_.arena().makeCell();
-    emitInput(op, *rCell);
-    emitOutput(op, out);
-    return out;
+    LowerContext scalarCtx(*this);
+    return lower::emitNot(scalarCtx, *rCell);
   }
   case TokenKind::Divide: {
     // Reciprocal on doubles, refusing a zero and text as the dyadic form does.

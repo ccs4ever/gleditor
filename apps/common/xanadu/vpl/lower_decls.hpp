@@ -312,6 +312,8 @@ inline constexpr std::string_view indexing =
 inline constexpr std::string_view conjunctions =
     "VPL conjunctions are unsupported by the VM";
 inline constexpr std::string_view quad = "VPL quad IO is unsupported by the VM";
+inline constexpr std::string_view notNeedsTruth =
+    "VPL not (~) takes 0 and 1 only (DOMAIN ERROR)";
 inline constexpr std::string_view nestedRanks =
     "VPL strand of ranks (a nested array) is unsupported by the VM: it awaits "
     "enclose-based nesting, and joining ranks takes ,";

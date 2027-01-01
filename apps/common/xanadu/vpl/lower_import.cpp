@@ -193,6 +193,15 @@ CellRef quotient(RoutineAssembler &as, const CellRef left,
                  {valueOf(as, OpcodeKind::Add, {left, none}), divisor});
 }
 
+/// Refuses an argument of `~` that emitNot does.
+void requireTruthValue(RoutineAssembler &as, const CellRef value) {
+  as.require(isNumeric(as, value), lower::msg::notNeedsTruth);
+  as.require(valueOf(as, OpcodeKind::Or,
+                     {areEqual(as, value, as.constant(std::int64_t{0})),
+                      areEqual(as, value, as.constant(std::int64_t{1}))}),
+             lower::msg::notNeedsTruth);
+}
+
 /// The opcode of @p verb with one argument that is a number.
 std::optional<OpcodeKind> monadicOpcode(const TokenKind verb) {
   switch (verb) {
@@ -229,6 +238,7 @@ CellRef VPLCompiler::compileVerbFunction(const TokenKind verb,
       if (verb == TokenKind::Divide)
         return arity == 1 ? quotient(as, as.constant(1.0), given[0])
                           : quotient(as, given[0], given[1]);
+      if (verb == TokenKind::Not) requireTruthValue(as, given[0]);
       if (arity == 1) return valueOf(as, *monadic, {given[0]});
       if (verb == TokenKind::Equal) return areEqual(as, given[0], given[1]);
       if (verb == TokenKind::NotEqual)

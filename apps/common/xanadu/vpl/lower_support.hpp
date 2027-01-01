@@ -182,6 +182,34 @@ inline void assertNumeric(LowerContext &ctx, CellRef value,
   assertCell(ctx, emitIsNumeric(ctx, value), label, message);
 }
 
+/// Fails at run time, with `message`, unless `value` is exactly 0 or 1, and
+/// answers a Bool register that is true for 1. Neq on the stored types would
+/// call the Bool false of a comparison unequal to the integer 0, hence the
+/// order tests.
+inline CellRef assertTruthValue(LowerContext &ctx, CellRef value,
+                                std::string_view message) {
+  using zigzag::vortex::OpcodeKind;
+  assertNumeric(ctx, value, "#TRUTH_NUMBER", message);
+  const auto is = [&](const std::int64_t number) {
+    return emitBinaryOp(
+        ctx, OpcodeKind::And, "#TRUTH_IS",
+        emitBinaryOp(ctx, OpcodeKind::Lte, "#TRUTH_LTE", value, number),
+        emitBinaryOp(ctx, OpcodeKind::Gte, "#TRUTH_GTE", value, number));
+  };
+  const auto isFalse = is(0);
+  const auto isTrue  = is(1);
+  assertCell(ctx,
+             emitBinaryOp(ctx, OpcodeKind::Or, "#TRUTH_OR", isFalse, isTrue),
+             "#TRUTH_VALUE", message);
+  return isTrue;
+}
+
+/// `~value` of a truth value, the one thing it is defined on.
+[[nodiscard]] inline CellRef emitNot(LowerContext &ctx, CellRef value) {
+  assertTruthValue(ctx, value, msg::notNeedsTruth);
+  return emitUnaryOp(ctx, zigzag::vortex::OpcodeKind::Not, "#NOT", value);
+}
+
 /// Emits the run-time checks that `count` is a whole number and returns an
 /// integer-typed register holding it. A count is read by the VM through
 /// arithmetic that coerces, so text such as "2" or "x" would otherwise be

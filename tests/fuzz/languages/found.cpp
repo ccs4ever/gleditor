@@ -410,7 +410,7 @@ std::span<const FoundFault> vplFound() {
       FoundFault{
           "not of a number that is no truth value",
           "`~` takes 0 and 1; 2 gives 0 where `⍸` says that it is wrong.",
-          "~ 2\n", fails("domain error")},
+          "~ 2\n", fails("domain error"), false},
       FoundFault{"a bracket that is not closed", "It is read as if it were.",
                  "(1 2\n", rejected(), false},
   };

@@ -352,5 +352,13 @@ TEST_F(VplLowerElementwiseTest, RefusesUnsupportedOperandsAndVerbs) {
   expectCompileRefusal("(1 2 3) ^ 2", "dyadic");
 }
 
+TEST_F(VplLowerElementwiseTest, NotTakesTruthValuesOnly) {
+  EXPECT_EQ(values(run("~ 1 2 3 = 1 0 3").view), (Values{0, 1, 0}));
+  EXPECT_EQ(run("~ 1.0").view.scalarInt(), 0);
+  EXPECT_EQ(run("~ ~ 0").view.scalarInt(), 0);
+  for (const auto *source : {"~ 2", "~ ¯1", "~ 0.5", "~ 'a'", "~ 0 1 2"})
+    expectRuntimeError(source, "DOMAIN ERROR");
+}
+
 } // namespace
 } // namespace xanadu::vpl
