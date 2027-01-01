@@ -6,15 +6,16 @@
  * the entry opcode of the compiled stream. Mirrors apps/vlacec.
  */
 #include <argparse/argparse.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
 
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vicon/compiler.hpp"
 #include "common/xanadu/vicon/parser.hpp"
-#include "common/xanadu/zigzag/arena_manifold.hpp"
 
 namespace {
 
@@ -52,6 +53,7 @@ int main(int argc, char *argv[]) {
       .implicit_value(true);
 
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     program.parse_args(argc, argv);
@@ -66,6 +68,7 @@ int main(int argc, char *argv[]) {
   auto &limits = *started.limits;
 
   std::string source = program.get<std::string>("-e");
+  std::filesystem::path folder;
   if (source.empty()) {
     const auto file = program.get<std::string>("file");
     if (file.empty()) {
@@ -74,17 +77,26 @@ int main(int argc, char *argv[]) {
     }
     try {
       source = readFile(file);
+      folder = std::filesystem::path(file).parent_path();
     } catch (const std::exception &e) {
       std::cerr << e.what() << "\n";
       return 1;
     }
   }
 
-  zigzag::ArenaManifold arena;
-  zigzag::vortex::VortexCore core(arena);
-  zigzag::vortex::VortexVM vm(core);
-  xanadu::vicon::Compiler compiler(core, vm);
-  limits.get().apply(vm);
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "viconc: " << modules.error() << "\n";
+    return 1;
+  }
+  if (const auto provided =
+          modules->provide(xanadu::ModuleLanguage::Vicon, source, folder);
+      !provided) {
+    std::cerr << "viconc: " << provided.error() << "\n";
+    return 1;
+  }
+  xanadu::vicon::Compiler compiler(modules->core(), modules->vm());
   limits.get().apply(compiler.stdlib());
 
   auto compiled = compiler.compileSource(source);

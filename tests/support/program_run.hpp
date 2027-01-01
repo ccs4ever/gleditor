@@ -50,10 +50,17 @@ protected:
   [[nodiscard]] Ran run(const std::string_view program,
                         const std::string &options, const std::string &source,
                         const std::string &rest = "") const {
-    const auto binary = fs::current_path() / "build" / std::string{program};
-    if (!fs::exists(binary)) return {-1, binary.string() + " not found"};
     const auto file = root_ / "program";
     std::ofstream(file) << source;
+    return command(program, options + " '" + file.string() + "' " + rest);
+  }
+  /// Runs build/@p program with @p arguments, as a shell reads them, after the
+  /// shell lines @p before.
+  [[nodiscard]] Ran command(const std::string_view program,
+                            const std::string &arguments,
+                            const std::string &before = "") const {
+    const auto binary = fs::current_path() / "build" / std::string{program};
+    if (!fs::exists(binary)) return {-1, binary.string() + " not found"};
     const auto script = root_ / "run.sh";
     {
       std::ofstream out(script);
@@ -62,9 +69,9 @@ protected:
           << "' XDG_CONFIG_HOME='" << (root_ / "xdg-config").string()
           << "' XDG_CACHE_HOME='" << (root_ / "xdg-cache").string()
           << "' SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy "
-             "LIBGL_ALWAYS_SOFTWARE=1\nunset XUDU_CONFIG\n"
-          << "exec '" << binary.string() << "' " << options << " '"
-          << file.string() << "' " << rest << " </dev/null\n";
+             "LIBGL_ALWAYS_SOFTWARE=1\nunset XUDU_CONFIG VORTEX_PATH\n"
+          << before << "\nexec '" << binary.string() << "' </dev/null "
+          << arguments << "\n";
     }
     FILE *pipe = popen(("sh '" + script.string() + "' 2>&1").c_str(), "r");
     if (pipe == nullptr) return {-1, "popen failed"};

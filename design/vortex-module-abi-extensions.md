@@ -1590,18 +1590,45 @@ of the call: a Vicon procedure yields its answers alone, and a VLACE function wh
 `IO` action performs it and answers its value. This took the place of the payload `abi.output`, by
 which a link to such an export was refused.
 
-**Where a program's modules come from** (added 2026-12-24). `ModuleHost`
-(`apps/common/xanadu/module_host.hpp`) gives each standalone program (`vquery`, `vpl`, `vlace`,
-`vicon`, `vprolog`, `vagent`) one runtime with `ext.linked-calls` enabled, one context whose VM the
-program runs on, and the sources of its imports:
+**Where a program's modules come from** (added 2026-12-24, amended 2027-01-01). `ModuleHost`
+(`apps/common/xanadu/module_host.hpp`) gives each standalone program (`vortex`, `vquery`, `vpl`,
+`vlace`, `vicon`, `vprolog`, `vagent` and the compilers) one runtime with `ext.linked-calls`
+enabled, one context whose VM the program runs on, and the sources of its imports.
 
-- `--with PATH=FILE` (repeatable) names the source file of the module at `PATH`, or the folder that
-  `vqueryc` or `vplc` saved it in with `--module PATH -o FOLDER`. A saved module has its text in the
-  permascroll of whoever saved it, like every store, and is read where that is.
-- `--library DIR` (repeatable) finds `lib:a/b` as `DIR/a/b` with the extension of one of the six
-  languages (`.vql`, `.vpl`, `.vlace`, `.icn` or `.vicon`, `.pl` or `.vlog`, `.vagent`). The part up
-  to the colon says whose module it is and is not looked up. A path never leaves its folder, and two
-  files that answer to one path are refused, naming both.
+`ModuleSearch` (`module_search.hpp`) finds them. `lib:a/b` is the file `a/b` with the extension of
+one of the six languages (`.vql`, `.vpl`, `.vlace`, `.icn` or `.vicon`, `.pl` or `.vlog`,
+`.vagent`), or a folder `a/b` that the module was saved in. The part up to the colon says whose
+module it is and is not looked up, and a path never leaves the folder it is looked for in. The
+folders are, in order:
+
+1. the folder of the file that imports, or the current one for a program that is not a file;
+1. each `--library DIR`, in command-line order;
+1. each folder of the environment variable `VORTEX_PATH`, which is written as `PATH` is.
+
+The first folder that has the source wins. Two files of one folder that answer to one path are
+refused, naming both, and an import may write the extension to say which it means. A saved module is
+taken only where no folder has its source, so an older saved copy never answers for a source that
+was edited. Two imports of one path that find two different files, as two importers with a file
+beside each may, are refused, naming both: a program has one module at a path. This replaced the
+option `--with PATH=FILE`, which named each file by hand.
+
+The search is the compiler's. What it finds is compiled against exact module ids, and nothing is
+looked up by path when the program runs (module ABI §6.5).
+
+`vortexc` builds modules of any of the languages and prints the file that each, and each one it
+imports, came from. With `-o DIR` it saves `lib:a/b` as the store `DIR/a/b`, so that `--library DIR`
+finds it. The store holds the modules it was compiled over too, except the standard library's. A
+store's text stays in the permascroll of whoever saved it, like that of every store, and is never
+erased, so a module whose id is the one already saved is not saved again. A program that takes a
+saved module and also finds one that it was saved over has to find the same version of it; otherwise
+the import is refused and says to save the module again. A package (§6.8 of the module ABI) is the
+form for handing a module to someone else.
+
+`vortex` runs a script of any of the languages through `runScript` (`script_runner.hpp`), and hands
+an agent to `vagent run`. It prints what the language's own program prints, and nothing for a script
+of definitions alone. A Prolog script proves `main`, or the goal `--goal` gives. A first line `#!`
+is no part of a script or a module in any language.
+
 - `--grant PATH=SERVICE` (repeatable) grants the module at `PATH` a host service it requests; every
   other request is refused.
 
@@ -1614,10 +1641,10 @@ import of a definition that its module had to leave out is refused with the reas
 (`VortexVM::whyLeftOut`). `vagent run` gives each actor a module context over its lineage
 (`ActorOptions::makeContext`) with the same modules, and makes their scratch instances ready before
 each turn. The context never reclaims cells (`ContextOptions::hostUsesArena`), because the compilers
-and plain runs that share its arena keep cells that no handle names. A program given neither option
-runs in the same kind of context, so it can still import the `std:` modules, and an import of any
-other says which options there are. The desktop app's Vortex host (`VortexHost`) is not one of these
-programs yet: it still needs a setting for the folder and a way to ask for a grant.
+and plain runs that share its arena keep cells that no handle names. A program that imports no
+module runs in the same kind of context, so it can still import the `std:` modules, and an import
+that is not found says where it was looked for. The desktop app's Vortex host (`VortexHost`) is not
+one of these programs yet: it still needs a setting for the folder and a way to ask for a grant.
 
 **Calls from under a guard** (found and lifted 2026-12-24). A VQL `def` with a typed parameter keeps
 a runtime guard on it while its body runs, and the VM refuses a write under a guard outside an

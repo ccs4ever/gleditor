@@ -57,9 +57,8 @@ protected:
 
   /// Files the module at @p path, and the ones it imports, in the snapshot.
   void file(const std::string &path) {
-    auto host = xanadu::ModuleHost::open(
-        {.files = {}, .libraries = {library_.string()}, .grants = {}},
-        xanadu::EngineLimits{});
+    auto host = xanadu::ModuleHost::open({.libraries = {library_.string()}},
+                                         xanadu::EngineLimits{});
     ASSERT_TRUE(host) << host.error();
     const auto provided =
         (*host)->provide(xanadu::ModuleLanguage::Vicon,

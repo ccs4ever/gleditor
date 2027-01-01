@@ -8,12 +8,10 @@
  * Device-free. One helper for the standalone programs, so the flags, the way a
  * module path finds its file and the errors cannot differ between them.
  *
- * A module path names a file in one of two ways: `--with lib:geo=geo.vql`
- * names it outright, and `--library DIR` finds `lib:geo` as `geo.vql` in that
- * folder, in whichever language the file is written. A module that asks for a
- * service of the host gets it only by `--grant lib:geo=SERVICE`. A module is
- * built the first time a program imports it, after the modules it imports
- * itself.
+ * module_search.hpp finds the file of an import, in whichever language it is
+ * written. A module that asks for a service of the host gets it only by
+ * `--grant lib:geo=SERVICE`. A module is built the first time a program imports
+ * it, after the modules it imports itself.
  */
 #ifndef COMMON_XANADU_MODULE_HOST_HPP
 #define COMMON_XANADU_MODULE_HOST_HPP
@@ -34,6 +32,7 @@
 #include <vector>
 
 #include "common/xanadu/limits.hpp"
+#include "common/xanadu/module_search.hpp"
 #include "common/xanadu/vagent/module.hpp"
 #include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/module_builder.hpp"
@@ -46,38 +45,27 @@ class ArgumentParser;
 
 namespace xanadu {
 
-/// The languages a module can be written in, as its file's extension says.
-enum class ModuleLanguage : std::uint8_t {
-  Vql,
-  Vpl,
-  Vlace,
-  Vicon,
-  Vprolog,
-  Vagent
-};
-
-/// The language of @p file by its extension, or nothing.
-[[nodiscard]] std::optional<ModuleLanguage>
-moduleLanguageOf(const std::filesystem::path &file);
+class Store;
 
 /// The options that carry a value, so a program that reorders its arguments
 /// knows the next token is not a positional.
-inline constexpr std::array<std::string_view, 3> kModuleValueOptions{
-    "--with", "--library", "--grant"};
+inline constexpr std::array<std::string_view, 2> kModuleValueOptions{
+    "--library", "--grant"};
 
 /// What the command line said about modules.
 struct ModuleOptions {
-  /// Every `--with path=file`, in command-line order.
-  std::vector<std::string> files;
   /// Every `--library directory`, in command-line order.
   std::vector<std::string> libraries;
+  /// The environment's folders (environmentModuleFolders), looked in after
+  /// those. One that is not there is passed over, as it is in PATH.
+  std::vector<std::string> environment;
   /// Every `--grant path=service`, in command-line order.
   std::vector<std::string> grants;
 };
 
-/// Adds `--with`, `--library` and `--grant` (all repeatable) to @p parser.
+/// Adds `--library` and `--grant` (both repeatable) to @p parser.
 void addModuleArguments(argparse::ArgumentParser &parser);
-/// The module options @p parser parsed.
+/// The module options @p parser parsed, and the environment's folders.
 [[nodiscard]] ModuleOptions
 moduleOptionsOf(const argparse::ArgumentParser &parser);
 /// For a program that does not use argparse for its own arguments: removes the
@@ -92,13 +80,28 @@ takeModuleOptions(std::vector<std::string> &arguments);
 [[nodiscard]] std::vector<std::string> importsOf(ModuleLanguage language,
                                                  std::string_view source);
 
+/// The text of @p file, read as a program or a module of any language. A first
+/// line `#!...`, which names the program to run the file with, is left empty:
+/// not every language has a comment that looks like it, and the lines after it
+/// keep their numbers.
+[[nodiscard]] std::expected<std::string, std::string>
+readSourceFile(const std::filesystem::path &file);
+/// The same for a source already read.
+void dropInterpreterLine(std::string &source);
+
+/// A module a ModuleHost has.
+struct ProvidedModule {
+  zigzag::vortex::abi::ModuleId id;
+  /// The source file it was built from, or the folder it was saved in.
+  std::filesystem::path from;
+  /// The definitions of its source it does not export, with why.
+  std::vector<zigzag::vortex::abi::LeftOut> leftOut{};
+};
+
 class ModuleHost {
 public:
-  /// Refuses a `--with` that is not `path=file`, names a file that is not
-  /// there or a folder with no module saved in it, repeats a path or names no
-  /// language by its extension, and a
-  /// `--library` that is not a directory, or a `--grant` that is not
-  /// `path=service`.
+  /// Refuses a `--library` that is not a directory, and a `--grant` that is
+  /// not `path=service`.
   [[nodiscard]] static std::expected<std::unique_ptr<ModuleHost>, std::string>
   open(const ModuleOptions &options, const EngineLimits &limits);
 
@@ -106,12 +109,48 @@ public:
   /// core and VM.
   [[nodiscard]] zigzag::vortex::WorkerContext &worker() noexcept;
 
-  /// Builds and publishes every module @p source imports, and the ones those
-  /// import, that is not here yet. The refusal names the module, its file and
-  /// what is wrong, the whole path of a circle, or how to say where a module
-  /// that was not found is.
+  /// Builds and publishes every module @p source, a file of @p folder (the
+  /// current one when empty), imports, and the ones those import, that is not
+  /// here yet. The refusal names the module, its file and what is wrong, the
+  /// whole path of a circle, or where a module was looked for.
   [[nodiscard]] std::expected<void, std::string>
-  provide(ModuleLanguage language, std::string_view source);
+  provide(ModuleLanguage language, std::string_view source,
+          const std::filesystem::path &folder = {});
+
+  /// Builds and publishes the module in @p file as @p path, or as
+  /// modulePathOf() it, after the modules it imports. Returns its path.
+  [[nodiscard]] std::expected<std::string, std::string>
+  provideFile(const std::filesystem::path &file,
+              std::optional<std::string> path = std::nullopt);
+  /// The path the module in @p file is imported by: what an agent's `module`
+  /// line says, and ModuleSearch::pathOf for any other.
+  [[nodiscard]] std::expected<std::string, std::string>
+  modulePathOf(const std::filesystem::path &file) const;
+  /// Provides the module at @p path as an import of it from the current
+  /// folder would.
+  [[nodiscard]] std::expected<void, std::string>
+  provideModule(const std::string &path);
+
+  /// Every module provided here so far, by its path.
+  [[nodiscard]] const std::map<std::string, ProvidedModule> &
+  provided() const noexcept {
+    return provided_;
+  }
+
+  /// Saves the module at @p path, already provided here, with every module it
+  /// depends on that is not the standard library's, as the store @p folder,
+  /// from which an import takes it back. False when the folder holds just that
+  /// already, and then nothing is written: a store's text is never erased, so
+  /// saving what has not changed would only add to it. An older copy of the
+  /// module there is replaced; a folder that holds anything else is refused.
+  [[nodiscard]] std::expected<bool, std::string>
+  save(const std::string &path, const std::filesystem::path &folder) const;
+
+  /// Files every module @p source imports, already provided here, in
+  /// @p store, as save() does with what a module depends on.
+  [[nodiscard]] std::expected<void, std::string>
+  saveImports(ModuleLanguage language, std::string_view source,
+              Store &store) const;
 
   /// What a run that makes its own contexts, as an agent's does, needs to
   /// give each of them the modules @p source imports, already provided here.
@@ -127,29 +166,37 @@ public:
   ~ModuleHost();
 
 private:
-  ModuleHost(std::vector<std::filesystem::path> libraries,
-             const EngineLimits &limits);
+  ModuleHost(ModuleSearch search, const EngineLimits &limits);
 
   /// Whether @p module was granted what it asks for.
   [[nodiscard]] bool
   granted(const std::string &module,
           const zigzag::vortex::abi::CapabilityRequest &request) const;
-  /// The file @p path names, by `--with` first and then by the libraries.
-  [[nodiscard]] std::expected<std::filesystem::path, std::string>
-  locate(const std::string &path) const;
-  /// Provides the module at @p path; @p trail holds the paths being provided
-  /// that led here.
+  /// Provides the module at @p path for an import written in a file of
+  /// @p importing; @p trail holds the paths being provided that led here.
   [[nodiscard]] std::expected<void, std::string>
-  load(const std::string &path, std::vector<std::string> &trail);
+  load(const std::string &path, const std::filesystem::path &importing,
+       std::vector<std::string> &trail);
+  /// The same, from @p from, which is the module's file or saved folder.
+  [[nodiscard]] std::expected<void, std::string>
+  loadFrom(const std::string &path, const std::filesystem::path &from,
+           std::vector<std::string> &trail);
   /// Builds the module at @p path from @p source over the modules it imports,
   /// and publishes it in the context.
   [[nodiscard]] std::expected<void, std::string>
-  build(const std::string &path, ModuleLanguage language,
-        const std::string &source, const std::vector<std::string> &imports);
+  build(const std::string &path, const std::filesystem::path &file,
+        ModuleLanguage language, const std::string &source,
+        const std::vector<std::string> &imports);
   /// Publishes the module at @p path from the store in @p folder, where it was
-  /// saved.
+  /// saved, and the modules it was saved over. One of those that is found as
+  /// an import is has to be the one it was saved over.
   [[nodiscard]] std::expected<void, std::string>
-  takeSaved(const std::string &path, const std::filesystem::path &folder);
+  takeSaved(const std::string &path, const std::filesystem::path &folder,
+            std::vector<std::string> &trail);
+  /// Files the module @p id of the context, after every module it depends on,
+  /// in @p store. The standard library's own are on every core and left out.
+  [[nodiscard]] std::expected<void, std::string>
+  fileClosure(const zigzag::vortex::abi::ModuleId &id, Store &store) const;
   /// Copies the module at @p path and every module it depends on, already
   /// provided here, onto @p core.
   [[nodiscard]] std::expected<void, std::string>
@@ -157,18 +204,12 @@ private:
   /// Tells @p vm, whose programs may import the modules provided so far, what
   /// each does not export and why.
   void tellLeftOut(zigzag::vortex::VortexVM &vm) const;
-  /// Whether the context has a module at @p path.
-  [[nodiscard]] bool has(const std::string &path) const;
 
-  std::map<std::string, std::filesystem::path> files_;
-  std::vector<std::filesystem::path> libraries_;
+  ModuleSearch search_;
   /// The services each module path was granted by name. A module that asks
   /// for anything else is refused it.
   std::set<std::pair<std::string, std::string>> grants_;
-  /// The definitions each module does not export, by its path, with why.
-  std::map<std::string, std::vector<zigzag::vortex::abi::LeftOut>> leftOut_;
-  /// The id of each module built here, by its path.
-  std::map<std::string, zigzag::vortex::abi::ModuleId> provided_;
+  std::map<std::string, ProvidedModule> provided_;
   EngineLimits limits_;
   /// Declared before the runtime and context that borrow it.
   zigzag::vortex::abi::ContextBase base_;
@@ -193,12 +234,10 @@ void offerConsole(zigzag::vortex::VortexVM &vm, std::ostream &out,
                   std::istream &in);
 
 /// What a program compiles and runs on: the core and VM of a module host, so
-/// every program can call the standard library, and one that was given modules
-/// can call those. A program that was given none refuses an import by saying
-/// how to give it one.
+/// every program can call the standard library and the modules it finds.
 class ProgramModules {
 public:
-  /// Opens a host over the modules and libraries @p options name. What the
+  /// Opens a host over the folders @p options name. What the
   /// program or a module of any language writes while it runs goes to @p out as
   /// it is written; a module may read lines from @p in.
   [[nodiscard]] static std::expected<ProgramModules, std::string>
@@ -213,11 +252,18 @@ public:
   [[nodiscard]] zigzag::vortex::VortexVM &vm() const;
   /// ModuleHost::provide.
   [[nodiscard]] std::expected<void, std::string>
-  provide(ModuleLanguage language, std::string_view source) const;
+  provide(ModuleLanguage language, std::string_view source,
+          const std::filesystem::path &folder = {}) const;
   /// ModuleHost::handOut.
   [[nodiscard]] vagent::ImportedModules handOut(ModuleLanguage language,
                                                 std::string_view source) const {
     return host_->handOut(language, source);
+  }
+  /// ModuleHost::saveImports.
+  [[nodiscard]] std::expected<void, std::string>
+  saveImports(ModuleLanguage language, std::string_view source,
+              Store &store) const {
+    return host_->saveImports(language, source, store);
   }
   /// Hands @p limits to the VM the program runs on, and to the host's modules.
   void apply(const EngineLimits &limits) const;

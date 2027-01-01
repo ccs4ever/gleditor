@@ -18,11 +18,13 @@
 #include <string>
 #include <vector>
 
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/user_permascroll.hpp"
 #include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
+#include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/vql/compiler.hpp"
@@ -88,6 +90,7 @@ int main(int argc, char *argv[]) {
       .implicit_value(true);
 
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     program.parse_args(argc, argv);
@@ -105,6 +108,10 @@ int main(int argc, char *argv[]) {
   auto queryText = program.get<std::string>("--eval");
   auto queryFile = program.get<std::string>("query_file");
 
+  // Where the program's imports are looked for first.
+  const auto folder = queryText.empty()
+                          ? std::filesystem::path(queryFile).parent_path()
+                          : std::filesystem::path{};
   if (queryText.empty() && !queryFile.empty()) {
     std::ifstream ifs(queryFile);
     if (!ifs) {
@@ -165,6 +172,26 @@ int main(int argc, char *argv[]) {
   zigzag::vortex::VortexCore core(*arena);
   zigzag::vortex::VortexVM vm(core);
   limits.get().apply(vm);
+  // The modules it imports are built apart and copied onto the core it is
+  // compiled on, which may be a store's and then has the standard library
+  // their code calls.
+  zigzag::vortex::VortexStdLib stdlib(core, vm);
+  limits.get().apply(stdlib);
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vqueryc: " << modules.error() << "\n";
+    return 1;
+  }
+  auto provided =
+      modules->provide(xanadu::ModuleLanguage::Vql, queryText, folder);
+  if (provided)
+    provided =
+        modules->handOut(xanadu::ModuleLanguage::Vql, queryText).provide(vm);
+  if (!provided) {
+    std::cerr << "vqueryc: " << provided.error() << "\n";
+    return 1;
+  }
   xanadu::vql::VQLCompiler compiler(core, vm);
 
   xanadu::vql::CompilationOptions options;
@@ -203,6 +230,10 @@ int main(int argc, char *argv[]) {
         const auto built = result.module->build();
         if (!built)
           throw std::runtime_error("module: " + built.error().message);
+        if (const auto filed = modules->saveImports(xanadu::ModuleLanguage::Vql,
+                                                    queryText, store);
+            !filed)
+          throw std::runtime_error("module: " + filed.error());
         const auto exported =
             zigzag::vortex::abi::exportModule(core, built->module, store, {});
         if (!exported)

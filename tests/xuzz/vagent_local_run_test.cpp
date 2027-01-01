@@ -521,8 +521,7 @@ TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotImported) {
                      "agent A {\n  uses Scale\n  install Double()\n"
                      "  var start: Int := adjust(3)\n"
                      "  def begun(n: Int): Int { start + n }\n}\n");
-  auto host = xanadu::ModuleHost::open(
-      {.files = {}, .libraries = {library_.string()}, .grants = {}}, {});
+  auto host = xanadu::ModuleHost::open({.libraries = {library_.string()}}, {});
   ASSERT_TRUE(host) << host.error();
   EXPECT_FALSE((*host)->provide(xanadu::ModuleLanguage::Vicon,
                                 "import \"lib:late\" (begun)\nbegun(1)\n"));
@@ -541,8 +540,7 @@ TEST_F(VagentJobTest, AnotherLanguageCallsADefThatCallsItself) {
 TEST_F(VagentJobTest, ADefThatCannotRunIsNotImported) {
   add("odd.vagent", "module lib:odd\nagent A {\n"
                     "  def odd(n: Int): Opt<Int> { none }\n}\n");
-  auto host = xanadu::ModuleHost::open(
-      {.files = {}, .libraries = {library_.string()}, .grants = {}}, {});
+  auto host = xanadu::ModuleHost::open({.libraries = {library_.string()}}, {});
   ASSERT_TRUE(host) << host.error();
   const auto provided = (*host)->provide(xanadu::ModuleLanguage::Vicon,
                                          "import \"lib:odd\" (odd)\nodd(1)\n");

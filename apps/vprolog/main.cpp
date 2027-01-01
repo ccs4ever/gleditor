@@ -24,6 +24,7 @@
 #include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
+#include "common/xanadu/script_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/store_stream.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -72,7 +73,8 @@ bool consultFile(Compiler &compiler, const xanadu::ProgramModules &modules,
   ss << f.rdbuf();
   std::string content = ss.str();
   if (const auto provided =
-          modules.provide(xanadu::ModuleLanguage::Vprolog, content);
+          modules.provide(xanadu::ModuleLanguage::Vprolog, content,
+                          std::filesystem::path(path).parent_path());
       !provided) {
     std::cerr << "Error consulting '" << path << "': " << provided.error()
               << "\n";
@@ -433,18 +435,7 @@ void runREPL(Compiler &compiler, const xanadu::ProgramModules &modules,
           } else {
             for (std::size_t i = 0; i < sols.size(); ++i) {
               const auto &sol = sols[i];
-              std::string out;
-              for (std::size_t vi = 0; vi < q.variables.size(); ++vi) {
-                if (vi > 0) out += ", ";
-                const auto &varName = q.variables[vi].first;
-                auto it             = sol.formatted.find(varName);
-                std::string val =
-                    (it != sol.formatted.end()) ? it->second : "_";
-                out += varName;
-                out += " = ";
-                out += val;
-              }
-              std::cout << out;
+              std::cout << xanadu::solutionText(q, sol);
 
               if (i + 1 < sols.size()) {
                 if (isatty(STDIN_FILENO)) {
@@ -721,17 +712,7 @@ int main(int argc, char *argv[]) {
         } else {
           for (std::size_t i = 0; i < solutions.size(); ++i) {
             const auto &sol = solutions[i];
-            std::string out;
-            for (std::size_t vi = 0; vi < query.variables.size(); ++vi) {
-              if (vi > 0) out += ", ";
-              const auto &varName = query.variables[vi].first;
-              auto it             = sol.formatted.find(varName);
-              std::string val = (it != sol.formatted.end()) ? it->second : "_";
-              out += varName;
-              out += " = ";
-              out += val;
-            }
-            std::cout << out;
+            std::cout << xanadu::solutionText(query, sol);
             if (i + 1 < solutions.size()) {
               std::cout << " ;\n";
             } else {

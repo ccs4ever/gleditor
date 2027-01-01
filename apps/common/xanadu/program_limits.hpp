@@ -5,10 +5,10 @@
  *        override and the inspection text
  *        (design/projects/limits-as-settings.md §3.3, §3.4, R4).
  *
- * Device-free. One helper for the ten standalone programs (`vquery`, `vpl`,
- * `vprolog`, `vlace`, `vicon`, `vagent` and the compilers `vqueryc`, `vplc`,
- * `vlacec`, `viconc`), so the flag spelling, the precedence and the table
- * cannot differ between them.
+ * Device-free. One helper for the twelve standalone programs (`vortex`,
+ * `vquery`, `vpl`, `vprolog`, `vlace`, `vicon`, `vagent` and the compilers
+ * `vortexc`, `vqueryc`, `vplc`, `vlacec`, `viconc`), so the flag spelling,
+ * the precedence and the table cannot differ between them.
  *
  * Precedence is command line over settings store over compiled default. The
  * author's store is only ever read (`readSettingsStore`): a program never

@@ -720,11 +720,12 @@ Compilation produces a resolved import table before execution:
    incompatible versions.
 1. For every source binding it records `(dependency, remote export key, local alias)` in the
    manifest's binding records. A selector naming a missing export is a link error even when unused.
-1. Runtime lookup uses only these records. There is no search path and no first-match fallback. Code
-   in a module never holds a cell of a dependency (§6.4): an import is called through `resolve` and
-   `invoke`, and a direct compiled call across modules is reserved as `ext.linked-calls` (§17). A
-   binding record pins an exact `ModuleId` today; which generations a compiled call may name is that
-   extension's to define (§17).
+1. Runtime lookup uses only these records. There is no search path and no first-match fallback at
+   run time; the resolver of step 2 may search folders for a source, as the standalone programs do
+   (extensions §9.3). Code in a module never holds a cell of a dependency (§6.4): an import is
+   called through `resolve` and `invoke`, and a direct compiled call across modules is reserved as
+   `ext.linked-calls` (§17). A binding record pins an exact `ModuleId` today; which generations a
+   compiled call may name is that extension's to define (§17).
 
 An alias collision is a frontend diagnostic. Core enforces that each resolved binding has exactly
 one target. VAgent's "own methods, then used capacities, then implicit `std:agent`" rule is one
