@@ -36,6 +36,7 @@
 #include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vpl/persisted_text.hpp"
 #include "common/xanadu/vpl/view.hpp"
+#include "common/xanadu/vpl/view_text.hpp"
 #include "common/xanadu/vql/ascii_visualizer.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
@@ -45,25 +46,6 @@ namespace {
 using namespace xanadu::vpl;
 using namespace zigzag;
 
-std::string formatCell(zigzag::vortex::VortexCore &core, CellRef c) {
-  const auto &arena = core.arena();
-  if (auto term = heldTermText(core, c)) return *std::move(term);
-  if (auto iVal = arena.asInt64(c)) return std::to_string(*iVal);
-  if (auto dVal = arena.asDouble(c)) {
-    std::ostringstream ss;
-    ss << *dVal;
-    return ss.str();
-  }
-  // A comparison mints a boolean cell; APL prints it as 1 or 0, as `+` reads
-  // it.
-  if (auto bVal = arena.asBool(c)) return *bVal ? "1" : "0";
-  std::string txt = arena.textOf(c);
-  if (!txt.empty()) return txt;
-  return "c#" + std::to_string(c);
-}
-
-std::string formatView(const VplView &view, zigzag::vortex::VortexCore &core);
-
 std::string persistedViewText(const VplView &view,
                               zigzag::vortex::VortexCore &core) {
   if (view.isScalar()) {
@@ -71,61 +53,7 @@ std::string persistedViewText(const VplView &view,
     if (view.isFloat()) return xanadu::scalarValue(view.scalarFloat()).text;
     return xanadu::scalarValue(view.scalarInt()).text;
   }
-  return formatView(view, core);
-}
-
-std::string formatView(const VplView &view, zigzag::vortex::VortexCore &core) {
-  const auto &arena = core.arena();
-  if (view.isScalar()) {
-    if (view.isString()) return view.scalarString();
-    if (view.isFloat()) {
-      std::ostringstream ss;
-      ss << view.scalarFloat();
-      return ss.str();
-    }
-    return std::to_string(view.scalarInt());
-  }
-
-  if (view.isEnclosed() && view.enclosedView()) {
-    return "< " + formatView(*view.enclosedView(), core) + " >";
-  }
-
-  auto sh    = view.shape(arena);
-  auto cells = view.collectCells(arena);
-  if (cells.empty()) return "";
-
-  if (sh.size() <= 1) {
-    std::ostringstream oss;
-    for (std::size_t i = 0; i < cells.size(); ++i) {
-      if (i > 0) oss << " ";
-      oss << formatCell(core, cells[i]);
-    }
-    return oss.str();
-  }
-
-  if (sh.size() == 2) {
-    std::size_t rows = sh[0];
-    std::size_t cols = sh[1];
-    std::ostringstream oss;
-    std::size_t idx = 0;
-    for (std::size_t r = 0; r < rows; ++r) {
-      if (r > 0) oss << "\n";
-      for (std::size_t c = 0; c < cols; ++c) {
-        if (c > 0) oss << " ";
-        if (idx < cells.size()) {
-          oss << formatCell(core, cells[idx++]);
-        }
-      }
-    }
-    return oss.str();
-  }
-
-  std::ostringstream oss;
-  for (std::size_t i = 0; i < cells.size(); ++i) {
-    if (i > 0) oss << " ";
-    oss << formatCell(core, cells[i]);
-  }
-  return oss.str();
+  return viewText(view, core);
 }
 
 std::vector<xanadu::ResultRow> resultRows(const VplView &view,
@@ -372,6 +300,10 @@ int main(int argc, char *argv[]) {
     vplFile = program.get<std::string>("--file");
   }
 
+  // Where the program's imports are looked for first.
+  const auto folder = vplText.empty()
+                          ? std::filesystem::path(vplFile).parent_path()
+                          : std::filesystem::path{};
   if (vplText.empty() && !vplFile.empty()) {
     std::ifstream ifs(vplFile);
     if (!ifs) {
@@ -507,7 +439,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (const auto provided =
-            modules->provide(xanadu::ModuleLanguage::Vpl, vplText);
+            modules->provide(xanadu::ModuleLanguage::Vpl, vplText, folder);
         !provided) {
       std::cerr << "Compilation failed: " << provided.error() << "\n";
       return 1;
@@ -536,7 +468,7 @@ int main(int argc, char *argv[]) {
       if (dumpAsm) std::cout << execution->disassembly << "\n";
       batchResult = execution->view;
       std::cout << (format == "grid" ? renderGrid(*batchResult, arena, core)
-                                     : formatView(*batchResult, core))
+                                     : viewText(*batchResult, core))
                 << "\n";
     }
 
@@ -616,7 +548,7 @@ int main(int argc, char *argv[]) {
       lastView = VplView(*first, {DirectedDim{*axis, DimVector::POS}});
       executor.setVariable("data", lastView);
       hasView = true;
-      std::cout << "data: " << formatView(lastView, core) << "\n";
+      std::cout << "data: " << viewText(lastView, core) << "\n";
       return true;
     }
     const auto home = currentStore->manifold->home();
@@ -643,7 +575,7 @@ int main(int argc, char *argv[]) {
     lastView = VplView(origin, {DirectedDim{axis, DimVector::POS}});
     executor.setVariable("data", lastView);
     hasView = true;
-    std::cout << "data: " << formatView(lastView, core) << "\n";
+    std::cout << "data: " << viewText(lastView, core) << "\n";
     return true;
   };
 
@@ -843,7 +775,7 @@ int main(int argc, char *argv[]) {
       }
       lastView = execution->view;
       hasView  = true;
-      std::cout << formatView(lastView, core) << "\n";
+      std::cout << viewText(lastView, core) << "\n";
     } catch (const std::exception &err) {
       hasView = false;
       std::cerr << "Error: " << err.what() << "\n";

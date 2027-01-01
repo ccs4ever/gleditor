@@ -256,6 +256,9 @@ private:
   [[nodiscard]] bool isParameter(const std::string &name) const;
   /// Whether @p name is a `global` here, and no parameter.
   [[nodiscard]] bool isGlobal(const std::string &name) const;
+  /// Whether @p name is a global here whose initial value may still have to be
+  /// worked out.
+  [[nodiscard]] bool startsLater(const std::string &name) const;
   /// @p next, after an op that gives the global @p name its first value if it
   /// has none yet; @p next alone for any other name.
   zigzag::CellRef emitEnsured(const std::string &name, zigzag::CellRef next);
@@ -320,6 +323,13 @@ private:
   /// Inside a delayed expression, the cell its name @p name is held in.
   [[nodiscard]] std::optional<zigzag::CellRef>
   delayedName(const std::string &name) const;
+  /// The cell that holds the variable @p name itself, where one does: a name of
+  /// the delayed expression being emitted, or a global.
+  [[nodiscard]] std::optional<zigzag::CellRef>
+  heldName(const std::string &name) const;
+  /// Gives the variable that @p held holds the value in @p value.
+  zigzag::CellRef emitHeldSet(zigzag::CellRef held, zigzag::CellRef value,
+                              zigzag::CellRef next);
   /// Closes the frames of every `delay` once each procedure is emitted: a
   /// frame saves the cells of the procedures its expression can reach.
   std::expected<void, CompileFailure> finishDelays();
@@ -403,6 +413,13 @@ private:
   std::string scope_;
   /// name -> its `global` declaration; the program owns them.
   std::unordered_map<std::string, const GlobalDecl *> globals_;
+  /// Where a global is kept: its value and, if it has an initial one, whether
+  /// it was given any yet.
+  struct GlobalCells {
+    zigzag::CellRef value;
+    zigzag::CellRef given;
+  };
+  std::unordered_map<std::string, GlobalCells> globalCells_;
   /// The procedure whose parameters are in scope, where they hide any other
   /// variable of the name.
   std::optional<std::string> parametersOf_;

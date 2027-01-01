@@ -15,6 +15,11 @@
 #include <vector>
 
 #include "../support/program_run.hpp"
+#include "common/xanadu/module_host.hpp"
+#include "common/xanadu/store.hpp"
+#include "common/xanadu/user_permascroll.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vpl/module_parts.hpp"
 #include "common/xanadu/vpl/parser.hpp"
 
@@ -139,6 +144,13 @@ std::vector<std::string> partsOf(const std::string_view source) {
   return out;
 }
 
+TEST_F(ModuleDefinitionsTest, AVplNameNeedsNothingItSetsFirst) {
+  // `x` sets its own `y` before it reads it; `z` reads the one before.
+  add("it.vpl", "y ← nosuch\nx ← (y ← 2) + y\nz ← y + (y ← 3)\n");
+  EXPECT_EQ(ask("x", "x()"), "4\n");
+  EXPECT_EQ(ask("z", "z()"), "5\n");
+}
+
 TEST(VplModulePartsTest, EachExportHoldsOnlyWhatItReads) {
   EXPECT_THAT(partsOf("a ← 1\nb ← 2\nc ← a + 1\nc"),
               ElementsAre("a 2 0", "b 2 0", "c 3 0", "main 3 0"));
@@ -200,6 +212,28 @@ TEST_F(ModuleDefinitionsTest, AViconProgramReadsItsGlobalsToo) {
   EXPECT_THAT(answer("global a := b, b := a\na"), HasSubstr("a"));
   EXPECT_THAT(answer("procedure p() global x end\np()"),
               HasSubstr("top level"));
+}
+
+TEST_F(ModuleDefinitionsTest, AViconElseReadsWhatItsConditionTookBack) {
+  const auto add = [this](const std::string &body) {
+    this->add("it.icn", "base := 40\nprocedure add(n) " + body + " end\n");
+    return icon("add", "add(5)");
+  };
+  // A condition that fails undoes what it set, so the else reads the file's.
+  EXPECT_THAT(add("if (base := 2) > 3 then 0 else base + n"),
+              HasSubstr("procedure add reads base"));
+  EXPECT_EQ(add("if (base := 2) > 1 then base + n else 0"), "7\n");
+}
+
+TEST_F(ModuleDefinitionsTest, AViconGlobalMayBeSetWhileItStarts) {
+  // Setting it asks for no value of it, so neither is a circle.
+  EXPECT_EQ(run("vicon", "",
+                "global base := first()\n"
+                "procedure first() base := 40 end\nbase + 2\n")
+                .output,
+            "42\n");
+  EXPECT_EQ(run("vicon", "", "global base := (base := 40)\nbase\n").output,
+            "40\n");
 }
 
 TEST_F(ModuleDefinitionsTest, AViconProceduresParametersAreItsOwn) {
@@ -399,41 +433,133 @@ TEST_F(ModuleDefinitionsTest, ADefThatNeedsAnInstalledSkillSaysSo) {
 
 // -- Saved modules ------------------------------------------------------------
 
-TEST_F(ModuleDefinitionsTest, WithTakesAModuleThatWasSaved) {
-  const auto saved = [&](const std::string_view compiler,
-                         const std::string &path, const std::string &folder,
-                         const std::string &source) {
-    const auto to = (root_ / folder).string();
+TEST_F(ModuleDefinitionsTest, ALibraryHoldsModulesThatWereSaved) {
+  const auto save = [&](const std::string_view compiler,
+                        const std::string &path, const std::string &folder,
+                        const std::string &source) {
     const auto ran =
-        run(compiler, "--module " + path + " -o '" + to + "'", source);
+        run(compiler,
+            "--module " + path + " -o '" + (library() / folder).string() + "'",
+            source);
     EXPECT_EQ(ran.exitCode, 0) << ran.output;
-    return "--with '" + path + "=" + to + "'";
   };
-  const auto geo  = saved("vqueryc", "lib:geo", "geo",
-                          "def pure inc($a: Int): Int := $a + 1;\ninc(1)\n");
-  const auto view = saved("vplc", "lib:view", "view",
-                          "base ← 40\nplus ← {⍵ + base}\nplus[1]\n");
-  EXPECT_EQ(run("vicon", geo, "import \"lib:geo\" (inc)\ninc(41)\n").output,
-            "42\n");
+  save("vqueryc", "lib:geo", "geo",
+       "def pure inc($a: Int): Int := $a + 1;\ninc(1)\n");
+  save("vplc", "lib:view", "view", "base ← 40\nplus ← {⍵ + base}\nplus[1]\n");
   EXPECT_EQ(
-      run("vquery", view + " -f", "import \"lib:view\" (plus); plus(2)").output,
+      run("vicon", fromLibrary(), "import \"lib:geo\" (inc)\ninc(41)\n").output,
       "42\n");
-  EXPECT_THAT(run("vprolog", geo + " " + view + " -e 'ask(Y).'",
+  EXPECT_EQ(run("vquery", fromLibrary() + " -f",
+                "import \"lib:view\" (plus); plus(2)")
+                .output,
+            "42\n");
+  EXPECT_THAT(run("vprolog", fromLibrary() + " -e 'ask(Y).'",
                   ":- import(\"lib:geo\", [inc]).\n"
                   ":- import(\"lib:view\", [plus]).\n"
                   "ask(Y) :- plus(1, X), inc(X, Y).\n")
                   .output,
               HasSubstr("Y = 42."));
   // A saved module keeps the path it was saved under.
-  EXPECT_THAT(run("vicon",
-                  "--with 'lib:other=" + (root_ / "geo").string() + "'",
-                  "import \"lib:other\" (inc)\ninc(41)\n")
-                  .output,
-              HasSubstr("it holds lib:geo"));
-  EXPECT_THAT(run("vicon", "--with 'lib:geo=" + library().string() + "'",
-                  "import \"lib:geo\" (inc)\ninc(41)\n")
-                  .output,
-              HasSubstr("no module is saved in that folder"));
+  EXPECT_THAT(
+      run("vicon", fromLibrary(), "import \"my:geo\" (inc)\ninc(41)\n").output,
+      HasSubstr("it holds lib:geo"));
+}
+
+TEST_F(ModuleDefinitionsTest, TheCompilersFindWhatTheirProgramsImport) {
+  add("low.pl", "inc(X, Y) :- Y is X + 1.\n");
+  const auto built = [&](const std::string_view compiler,
+                         const std::string &options,
+                         const std::string &source) {
+    const auto ran = run(compiler, fromLibrary() + " " + options, source);
+    EXPECT_EQ(ran.exitCode, 0) << compiler << ": " << ran.output;
+  };
+  built("viconc", "", "import \"lib:low\" (inc)\ninc(41, _)\n");
+  built("vlacec", "", "import \"lib:low\" (inc);\ninc 41 _\n");
+  const auto out = [&](const std::string &name) {
+    return "--module lib:" + name + " -o '" + (library() / name).string() + "'";
+  };
+  built("vqueryc", out("up"),
+        "import \"lib:low\" (inc); def up($a) := inc($a, _);");
+  built("vplc", out("more"), "import 'lib:low' (inc)\nmore ← {⍵ inc _}\n");
+  EXPECT_EQ(
+      run("vicon", fromLibrary(), "import \"lib:up\" (up)\nup(41)\n").output,
+      "42\n");
+  EXPECT_EQ(
+      run("vicon", fromLibrary(), "import \"lib:more\" (more)\nmore(41)\n")
+          .output,
+      "42\n");
+}
+
+// A module that was changed and saved where it was before is the changed one,
+// also when it is changed back.
+TEST_F(ModuleDefinitionsTest, AModuleSavedAgainReplacesTheOneBefore) {
+  const auto answers = [&](const std::string_view compiler,
+                           const std::string &source) {
+    const auto to    = (root_ / compiler / "it").string();
+    const auto saved = run(compiler, "--module lib:it -o '" + to + "'", source);
+    EXPECT_EQ(saved.exitCode, 0) << saved.output;
+    return run("vicon", "--library '" + (root_ / compiler).string() + "'",
+               "import \"lib:it\" (inc)\ninc(41)\n")
+        .output;
+  };
+  const auto vql = [&](const std::string &by) {
+    return answers("vqueryc",
+                   "def pure inc($a: Int): Int := $a + " + by + ";\n");
+  };
+  EXPECT_EQ(vql("1"), "42\n");
+  EXPECT_EQ(vql("100"), "141\n");
+  EXPECT_EQ(vql("7"), "48\n");
+  EXPECT_EQ(vql("1"), "42\n");
+  EXPECT_EQ(vql("1"), "42\n");
+  const auto vpl = [&](const std::string &by) {
+    return answers("vplc", "inc ← {⍵ + " + by + "}\n");
+  };
+  EXPECT_EQ(vpl("1"), "42\n");
+  EXPECT_EQ(vpl("100"), "141\n");
+  EXPECT_EQ(vpl("1"), "42\n");
+}
+
+// A store that holds a module, another that imports it, and a later version of
+// the first, which was then changed back: each answers to its own path with the
+// code it was saved with last, whatever order the store has them in.
+TEST_F(ModuleDefinitionsTest, ASavedModuleFindsTheOnesItImportsInAnyOrder) {
+  const auto author =
+      std::make_shared<xanadu::UserPermascroll>(xanadu::UserPermascroll::Config{
+          .storageDir = root_ / "data" / "xuzz" / "permascroll" / "default"});
+  xanadu::Store store(author);
+  const auto save = [&](const std::string &by,
+                        const std::vector<std::string> &paths) {
+    add("geo.vql", "def pure inc($a: Int): Int := $a + " + by + ";\n");
+    auto host =
+        xanadu::ModuleHost::open({.libraries = {library().string()}}, {});
+    ASSERT_TRUE(host) << host.error();
+    const auto provided = (*host)->provide(xanadu::ModuleLanguage::Vicon,
+                                           "import \"lib:two\" (two)\n", {});
+    ASSERT_TRUE(provided) << provided.error();
+    const auto &core = (*host)->worker().core;
+    for (const auto &path : paths) {
+      const auto module = zigzag::vortex::abi::findModuleByPath(core, path);
+      ASSERT_TRUE(module) << path;
+      const auto sent =
+          zigzag::vortex::abi::exportModule(core, *module, store, {});
+      ASSERT_TRUE(sent) << sent.error().message;
+    }
+  };
+  add("two.icn", "import \"lib:geo\" (inc)\n"
+                 "procedure two(n)\n  return inc(inc(n))\nend\n");
+  save("1", {"lib:geo", "lib:two"});
+  save("100", {"lib:geo"});
+  save("1", {"lib:geo"});
+  store.save((root_ / "one" / "two").string());
+  store.save((root_ / "other" / "geo").string());
+  EXPECT_EQ(run("vicon", "--library '" + (root_ / "one").string() + "'",
+                "import \"lib:two\" (two)\ntwo(40)\n")
+                .output,
+            "42\n");
+  EXPECT_EQ(run("vicon", "--library '" + (root_ / "other").string() + "'",
+                "import \"lib:geo\" (inc)\ninc(41)\n")
+                .output,
+            "42\n");
 }
 
 } // namespace

@@ -28,9 +28,11 @@
 #include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_identity.hpp"
 #include "common/xanadu/vortex/module_loader.hpp"
+#include "common/xanadu/vortex/module_promotion.hpp"
 #include "common/xanadu/vortex/module_runtime.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
 #include "common/xanadu/vortex/result_text.hpp"
+#include "common/xanadu/vortex/vortex_stdlib.hpp"
 #include "common/xanadu/vpl/compiler.hpp"
 #include "common/xanadu/vpl/parser.hpp"
 #include "common/xanadu/vprolog/compiler.hpp"
@@ -50,7 +52,6 @@ using zigzag::vortex::WorkerContext;
 
 namespace {
 
-constexpr std::string_view kWithFlag    = "--with";
 constexpr std::string_view kLibraryFlag = "--library";
 constexpr std::string_view kGrantFlag   = "--grant";
 /// The version every module built from a source file records: the file is its
@@ -60,45 +61,6 @@ constexpr std::string_view kSourceVersion = "1";
 constexpr std::string_view kViewName = "main";
 /// The modules every core already has.
 constexpr std::string_view kCatalogPrefix = "std:";
-
-constexpr std::array<std::pair<std::string_view, ModuleLanguage>, 8>
-    kExtensions{{{".vql", ModuleLanguage::Vql},
-                 {".vpl", ModuleLanguage::Vpl},
-                 {".vlace", ModuleLanguage::Vlace},
-                 {".icn", ModuleLanguage::Vicon},
-                 {".vicon", ModuleLanguage::Vicon},
-                 {".pl", ModuleLanguage::Vprolog},
-                 {".vlog", ModuleLanguage::Vprolog},
-                 {".vagent", ModuleLanguage::Vagent}}};
-
-std::string extensionList() {
-  std::string out;
-  for (const auto &[extension, language] : kExtensions)
-    out += (out.empty() ? "" : ", ") + std::string{extension};
-  return out;
-}
-
-/// How to say where a module is, for a refusal of one that was not found.
-std::string howToName(const std::string &path) {
-  return std::format("name its file with {} {}=FILE, or its folder with {} DIR",
-                     kWithFlag, path, kLibraryFlag);
-}
-
-/// The file whose presence makes a folder a saved store.
-constexpr std::string_view kStoreFile = "ops.nodes";
-/// Whether @p folder is a store, where vqueryc and vplc save a module.
-bool isStore(const fs::path &folder) {
-  std::error_code ignored;
-  return fs::is_regular_file(folder / kStoreFile, ignored);
-}
-
-std::expected<std::string, std::string> readSource(const fs::path &file) {
-  std::ifstream input(file, std::ios::binary);
-  if (!input) return std::unexpected("cannot open " + file.string());
-  std::string source{std::istreambuf_iterator<char>(input), {}};
-  if (input.bad()) return std::unexpected("cannot read " + file.string());
-  return source;
-}
 
 /// The path a Vprolog clause imports, when it is an import directive.
 std::optional<std::string> importedBy(const vprolog::Clause &clause) {
@@ -282,26 +244,85 @@ std::expected<void, std::string> copyModule(const VortexCore &from,
   return {};
 }
 
+/// The ids of the modules @p module of @p core depends on, as it records them.
+std::expected<std::vector<abi::ModuleId>, std::string>
+dependenciesOf(const VortexCore &core, const abi::ModuleDimensions &dims,
+               const zigzag::CellRef module) {
+  std::vector<abi::ModuleId> out;
+  for (const zigzag::CellRef record :
+       abi::recordChain(core.arena(), module, dims[abi::ModuleDim::Dependency],
+                        core.dims().step)) {
+    const auto id = abi::ModuleId::fromHex(core.arena().textOf(record));
+    if (!id)
+      return std::unexpected("module \"" +
+                             std::string{core.arena().textOf(module)} +
+                             "\" has a malformed dependency record");
+    out.push_back(*id);
+  }
+  return out;
+}
+
+/// Calls @p visit with the module @p id of @p core and, before it, with every
+/// module it depends on, each once, until one answers with a refusal.
+std::expected<void, std::string>
+eachOfClosure(const VortexCore &core, const abi::ModuleDimensions &dims,
+              const abi::ModuleId &id, std::vector<abi::ModuleId> &seen,
+              const std::function<std::expected<void, std::string>(
+                  const abi::ModuleId &, zigzag::CellRef)> &visit) {
+  if (std::ranges::contains(seen, id)) return {};
+  seen.push_back(id);
+  const auto module = abi::findModuleById(core, dims, id);
+  if (!module) return std::unexpected("module " + id.hex() + " is not here");
+  const auto needs = dependenciesOf(core, dims, *module);
+  if (!needs) return std::unexpected(needs.error());
+  for (const auto &need : *needs)
+    if (auto done = eachOfClosure(core, dims, need, seen, visit); !done)
+      return done;
+  return visit(id, *module);
+}
+
 /// copyModule of @p id and, before it, of each module it depends on.
 std::expected<void, std::string>
 copyWithDependencies(const VortexCore &from, const abi::ModuleDimensions &dims,
                      const abi::ModuleId &id, VortexCore &to,
                      const std::size_t maxCells) {
-  const auto module = abi::findModuleById(from, dims, id);
-  if (!module) return std::unexpected("module " + id.hex() + " is not here");
+  std::vector<abi::ModuleId> seen;
+  return eachOfClosure(from, dims, id, seen,
+                       [&](const abi::ModuleId &each, zigzag::CellRef) {
+                         return copyModule(from, each, to, maxCells);
+                       });
+}
+
+/// Publishes @p module, read from a store onto @p core, after the ones of
+/// @p waiting, the store's others, that it depends on, wherever they are in
+/// the store. Each is taken from there as it is reached, so a store whose
+/// records go in a circle ends in a refusal. The catalog's own modules stay
+/// the ones the core has.
+std::expected<void, std::string>
+publishSaved(VortexCore &core, const abi::ModuleDimensions &dims,
+             std::vector<zigzag::CellRef> &waiting,
+             const zigzag::CellRef module) {
   for (const zigzag::CellRef record :
-       abi::recordChain(from.arena(), *module, dims[abi::ModuleDim::Dependency],
-                        from.dims().step)) {
-    const auto dependency = abi::ModuleId::fromHex(from.arena().textOf(record));
-    if (!dependency)
-      return std::unexpected("module " + id.hex() +
-                             " has a malformed dependency record");
-    if (auto copied =
-            copyWithDependencies(from, dims, *dependency, to, maxCells);
-        !copied)
-      return copied;
+       abi::recordChain(core.arena(), module, dims[abi::ModuleDim::Dependency],
+                        core.dims().step)) {
+    const auto wanted = abi::ModuleId::fromHex(core.arena().textOf(record));
+    // publishModule refuses a record that is no id, and a module that is not
+    // here, by name.
+    if (!wanted || abi::findModuleById(core, dims, *wanted)) continue;
+    const auto found = std::ranges::find_if(waiting, [&](const auto other) {
+      return abi::recordedModuleId(core, dims, other) == wanted &&
+             !core.arena().textOf(other).starts_with(kCatalogPrefix);
+    });
+    if (found == waiting.end()) continue;
+    const auto dependency = *found;
+    waiting.erase(found);
+    if (auto published = publishSaved(core, dims, waiting, dependency);
+        !published)
+      return published;
   }
-  return copyModule(from, id, to, maxCells);
+  if (const auto published = abi::publishModule(core, module); !published)
+    return std::unexpected(published.error().message);
+  return {};
 }
 
 /// Copies the catalog's modules a compiler put on @p from as it needed them
@@ -326,6 +347,14 @@ std::expected<void, std::string> copyCatalog(const VortexCore &from,
   return {};
 }
 
+/// Whether @p path is a module every core has or a compiler puts there as it
+/// needs it, so that no folder is asked for it.
+bool ofTheCatalog(const std::string_view path) {
+  return path.starts_with(kCatalogPrefix) ||
+         std::ranges::contains(zigzag::vortex::VortexStdLib::installerCatalog(),
+                               path, &zigzag::vortex::InstallerModuleRow::path);
+}
+
 } // namespace
 
 void enableModuleCalls(abi::Runtime &runtime) {
@@ -341,26 +370,25 @@ void enableModuleCalls(abi::Runtime &runtime) {
                               vpl::kViewPayloadVersion);
 }
 
-std::optional<ModuleLanguage> moduleLanguageOf(const fs::path &file) {
-  const auto extension = file.extension().string();
-  const auto found =
-      std::ranges::find(kExtensions, std::string_view{extension},
-                        &std::pair<std::string_view, ModuleLanguage>::first);
-  if (found == kExtensions.end()) return std::nullopt;
-  return found->second;
+void dropInterpreterLine(std::string &source) {
+  if (source.starts_with("#!"))
+    source.erase(0, std::min(source.find('\n'), source.size()));
+}
+
+std::expected<std::string, std::string> readSourceFile(const fs::path &file) {
+  std::ifstream input(file, std::ios::binary);
+  if (!input) return std::unexpected("cannot open " + file.string());
+  std::string source{std::istreambuf_iterator<char>(input), {}};
+  if (input.bad()) return std::unexpected("cannot read " + file.string());
+  dropInterpreterLine(source);
+  return source;
 }
 
 void addModuleArguments(argparse::ArgumentParser &parser) {
-  parser.add_argument(std::string{kWithFlag})
-      .help("Let the program import the module at a path from a source file, "
-            "path=file (repeatable), such as lib:geo=geo.vql; the file's "
-            "extension names its language. A folder that vqueryc or vplc saved "
-            "the module in does too")
-      .append()
-      .default_value(std::vector<std::string>{});
   parser.add_argument(std::string{kLibraryFlag})
-      .help("Look for imported modules in this folder (repeatable): lib:geo is "
-            "geo with a language's extension")
+      .help("Look for imported modules in this folder (repeatable), after the "
+            "importing file's own and before those of VORTEX_PATH: lib:geo is "
+            "geo with a language's extension, or saved there by vortexc")
       .append()
       .default_value(std::vector<std::string>{});
   parser.add_argument(std::string{kGrantFlag})
@@ -372,9 +400,9 @@ void addModuleArguments(argparse::ArgumentParser &parser) {
 
 ModuleOptions moduleOptionsOf(const argparse::ArgumentParser &parser) {
   return ModuleOptions{
-      .files = parser.get<std::vector<std::string>>(std::string{kWithFlag}),
       .libraries =
           parser.get<std::vector<std::string>>(std::string{kLibraryFlag}),
+      .environment = environmentModuleFolders(),
       .grants = parser.get<std::vector<std::string>>(std::string{kGrantFlag})};
 }
 
@@ -439,9 +467,8 @@ std::vector<std::string> importsOf(const ModuleLanguage language,
 
 // -- ModuleHost ---------------------------------------------------------------
 
-ModuleHost::ModuleHost(std::vector<fs::path> libraries,
-                       const EngineLimits &limits)
-    : libraries_(std::move(libraries)), limits_(limits),
+ModuleHost::ModuleHost(ModuleSearch search, const EngineLimits &limits)
+    : search_(std::move(search)), limits_(limits),
       base_{.manifold = nullptr,
             .reader   = nullptr,
             .setup    = [this](zigzag::vortex::VortexVM &vm) {
@@ -454,37 +481,18 @@ ModuleHost::~ModuleHost() = default;
 
 std::expected<std::unique_ptr<ModuleHost>, std::string>
 ModuleHost::open(const ModuleOptions &options, const EngineLimits &limits) {
-  std::vector<fs::path> libraries;
+  std::vector<fs::path> folders;
   for (const auto &directory : options.libraries) {
     std::error_code ignored;
     if (!fs::is_directory(directory, ignored))
       return std::unexpected(
           std::format("{} {}: no such folder", kLibraryFlag, directory));
-    libraries.emplace_back(directory);
+    folders.emplace_back(directory);
   }
+  folders.insert(folders.end(), options.environment.begin(),
+                 options.environment.end());
   std::unique_ptr<ModuleHost> host{
-      new ModuleHost(std::move(libraries), limits)};
-  for (const auto &named : options.files) {
-    const auto refuse = [&named](const std::string &why) {
-      return std::unexpected(std::format("{} {}: {}", kWithFlag, named, why));
-    };
-    const auto equals = named.find('=');
-    if (equals == std::string::npos || equals == 0 ||
-        equals + 1 == named.size())
-      return refuse("write path=file, such as lib:geo=geo.vql");
-    const auto path = named.substr(0, equals);
-    const fs::path file{named.substr(equals + 1)};
-    std::error_code ignored;
-    if (fs::is_directory(file, ignored)) {
-      if (!isStore(file)) return refuse("no module is saved in that folder");
-    } else if (!fs::is_regular_file(file, ignored))
-      return refuse("no such file");
-    else if (!moduleLanguageOf(file))
-      return refuse("its extension names no language; one of " +
-                    extensionList() + " does");
-    if (!host->files_.emplace(path, file).second)
-      return refuse(path + " is named twice");
-  }
+      new ModuleHost(ModuleSearch{std::move(folders)}, limits)};
   for (const auto &grant : options.grants) {
     const auto equals = grant.find('=');
     if (equals == std::string::npos || equals == 0 ||
@@ -526,55 +534,66 @@ void ModuleHost::apply(const EngineLimits &limits) {
   limits_.apply(worker().stdlib);
 }
 
-bool ModuleHost::has(const std::string &path) const {
-  return abi::findModuleByPath(abi::workerOf(*context_).core, path).has_value();
-}
-
-std::expected<fs::path, std::string>
-ModuleHost::locate(const std::string &path) const {
-  if (const auto named = files_.find(path); named != files_.end())
-    return named->second;
-  // `lib:geo` is the file `geo` of a library: the part before the colon says
-  // whose module it is, not where. A path stays inside its library.
-  const auto colon = path.find(':');
-  const fs::path name{colon == std::string::npos ? path
-                                                 : path.substr(colon + 1)};
-  const bool inside =
-      !name.empty() && name.is_relative() &&
-      std::ranges::none_of(name, [](const auto &part) { return part == ".."; });
-  std::vector<fs::path> found;
-  if (inside)
-    for (const auto &library : libraries_)
-      for (const auto &[extension, language] : kExtensions) {
-        auto file = library / name;
-        file += extension;
-        std::error_code ignored;
-        if (fs::is_regular_file(file, ignored)) found.push_back(file);
-      }
-  if (found.empty())
-    return std::unexpected("no module \"" + path + "\": " + howToName(path));
-  if (found.size() > 1) {
-    std::string files;
-    for (const auto &file : found)
-      files += (files.empty() ? "" : " and ") + file.string();
-    return std::unexpected(std::format("\"{}\" could be {}: say which with {} "
-                                       "{}=FILE",
-                                       path, files, kWithFlag, path));
-  }
-  return found.front();
-}
-
 std::expected<void, std::string>
 ModuleHost::provide(const ModuleLanguage language,
-                    const std::string_view source) {
+                    const std::string_view source, const fs::path &folder) {
   std::vector<std::string> trail;
   for (const auto &path : importsOf(language, source))
-    if (auto loaded = load(path, trail); !loaded) return loaded;
+    if (auto loaded = load(path, folder, trail); !loaded) return loaded;
   return {};
 }
 
 std::expected<void, std::string>
-ModuleHost::load(const std::string &path, std::vector<std::string> &trail) {
+ModuleHost::provideModule(const std::string &path) {
+  std::vector<std::string> trail;
+  return load(path, {}, trail);
+}
+
+std::expected<std::string, std::string>
+ModuleHost::modulePathOf(const fs::path &file) const {
+  const auto language = moduleLanguageOf(file);
+  if (!language)
+    return std::unexpected(
+        std::format("{}: its extension names no language (one of {})",
+                    file.string(), moduleLanguageNames()));
+  if (*language != ModuleLanguage::Vagent) return search_.pathOf(file);
+  const auto source = readSourceFile(file);
+  if (!source) return std::unexpected(source.error());
+  const auto program = vagent::Parser(*source).parseProgram();
+  // Its own compiler says what does not parse.
+  if (!program) return search_.pathOf(file);
+  if (!program->module)
+    return std::unexpected(
+        std::format("{}: it has no `module` line to say what it is imported as",
+                    file.string()));
+  return *program->module;
+}
+
+std::expected<std::string, std::string>
+ModuleHost::provideFile(const fs::path &file, std::optional<std::string> path) {
+  if (!path) {
+    auto named = modulePathOf(file);
+    if (!named) return named;
+    path = std::move(*named);
+  }
+  std::vector<std::string> trail;
+  if (auto loaded = loadFrom(*path, file, trail); !loaded)
+    return std::unexpected(loaded.error());
+  return std::move(*path);
+}
+
+std::expected<void, std::string>
+ModuleHost::load(const std::string &path, const fs::path &importing,
+                 std::vector<std::string> &trail) {
+  if (ofTheCatalog(path)) return {};
+  const auto from = search_.find(path, importing);
+  if (!from) return std::unexpected(from.error());
+  return loadFrom(path, *from, trail);
+}
+
+std::expected<void, std::string>
+ModuleHost::loadFrom(const std::string &path, const fs::path &from,
+                     std::vector<std::string> &trail) {
   if (const auto at = std::ranges::find(trail, path); at != trail.end()) {
     std::string circle;
     for (auto step = at; step != trail.end(); ++step)
@@ -582,33 +601,42 @@ ModuleHost::load(const std::string &path, std::vector<std::string> &trail) {
     return std::unexpected("modules cannot import each other in a circle: " +
                            circle + "\"" + path + "\"");
   }
-  if (path.starts_with(kCatalogPrefix) || has(path)) return {};
-  const auto file = locate(path);
-  if (!file) return std::unexpected(file.error());
+  if (const auto here = provided_.find(path); here != provided_.end()) {
+    // Two files that import one path from folders of their own may mean two
+    // modules, and a program has one at a path.
+    std::error_code ignored;
+    if (fs::equivalent(here->second.from, from, ignored)) return {};
+    return std::unexpected(std::format(
+        "\"{}\" is {} for one import and {} for another: a program has one "
+        "module at a path, so give one of them another name",
+        path, here->second.from.string(), from.string()));
+  }
   const auto inModule = [&](const std::string &why) {
     return std::unexpected(
-        std::format("module \"{}\" ({}): {}", path, file->string(), why));
+        std::format("module \"{}\" ({}): {}", path, from.string(), why));
   };
-  if (isStore(*file)) {
-    try {
-      if (auto taken = takeSaved(path, *file); !taken)
-        return inModule(taken.error());
-    } catch (const std::exception &error) {
-      return inModule(error.what());
-    }
-    return {};
-  }
-  const auto source = readSource(*file);
-  if (!source) return inModule(source.error());
-  const auto language = moduleLanguageOf(*file);
-  if (!language) return inModule("its extension names no language");
-  const auto imports = importsOf(*language, *source);
-  trail.push_back(path);
-  for (const auto &import : imports)
-    if (auto loaded = load(import, trail); !loaded) return loaded;
-  trail.pop_back();
+  // What went wrong in a module it imports names that module already.
+  const auto imported =
+      [&](const std::string &import) -> std::expected<void, std::string> {
+    trail.push_back(path);
+    auto loaded = load(import, from.parent_path(), trail);
+    trail.pop_back();
+    return loaded;
+  };
   try {
-    if (auto built = build(path, *language, *source, imports); !built)
+    if (isStoreFolder(from)) {
+      if (auto taken = takeSaved(path, from, trail); !taken)
+        return inModule(taken.error());
+      return {};
+    }
+    const auto source = readSourceFile(from);
+    if (!source) return inModule(source.error());
+    const auto language = moduleLanguageOf(from);
+    if (!language) return inModule("its extension names no language");
+    const auto imports = importsOf(*language, *source);
+    for (const auto &import : imports)
+      if (auto loaded = imported(import); !loaded) return loaded;
+    if (auto built = build(path, from, *language, *source, imports); !built)
       return inModule(built.error());
   } catch (const std::exception &error) {
     return inModule(error.what());
@@ -617,8 +645,8 @@ ModuleHost::load(const std::string &path, std::vector<std::string> &trail) {
 }
 
 std::expected<void, std::string>
-ModuleHost::build(const std::string &path, const ModuleLanguage language,
-                  const std::string &source,
+ModuleHost::build(const std::string &path, const fs::path &file,
+                  const ModuleLanguage language, const std::string &source,
                   const std::vector<std::string> &imports) {
   // Each module is compiled in a context of its own, over copies of the
   // modules it imports: what a compiler leaves on its core (Vprolog's clauses,
@@ -644,16 +672,19 @@ ModuleHost::build(const std::string &path, const ModuleLanguage language,
   std::ignore = context_->release(*finished);
   if (!published) return std::unexpected(published.error().message);
   std::ignore = context_->release(published->set);
-  provided_.emplace(path, *info->id);
-  if (!module->leftOut.empty()) {
-    leftOut_.emplace(path, std::move(module->leftOut));
-    tellLeftOut(worker().vm);
-  }
+  const auto &made =
+      provided_
+          .emplace(path, ProvidedModule{.id      = *info->id,
+                                        .from    = file,
+                                        .leftOut = std::move(module->leftOut)})
+          .first->second;
+  if (!made.leftOut.empty()) tellLeftOut(worker().vm);
   return {};
 }
 
-std::expected<void, std::string> ModuleHost::takeSaved(const std::string &path,
-                                                       const fs::path &folder) {
+std::expected<void, std::string>
+ModuleHost::takeSaved(const std::string &path, const fs::path &folder,
+                      std::vector<std::string> &trail) {
   Store store(PermascrollRegistry::instance().defaultUser());
   store.load(folder.string());
   // It is read into a context of its own first, so a store that holds more
@@ -666,36 +697,133 @@ std::expected<void, std::string> ModuleHost::takeSaved(const std::string &path,
     return std::unexpected(loaded.error().message +
                            "; a saved module has its text in the permascroll "
                            "of whoever saved it");
+  // A module saved again is there in each version it was saved in, and the
+  // last one answers to the path.
   std::string held;
-  for (const auto module : *loaded) {
-    const std::string name{at.core.arena().textOf(module)};
-    held += (held.empty() ? "" : ", ") + name;
-    if (abi::findModuleByPath(at.core, name)) continue;
-    if (const auto published = abi::publishModule(at.core, module); !published)
-      return std::unexpected(published.error().message);
+  std::set<std::string> named;
+  std::optional<zigzag::CellRef> module;
+  for (const auto saved : *loaded) {
+    const std::string name{at.core.arena().textOf(saved)};
+    if (named.insert(name).second) held += (held.empty() ? "" : ", ") + name;
+    if (name == path) module = saved;
   }
-  const auto dims   = abi::findModuleDimensions(at.core);
-  const auto module = dims ? abi::findModuleByPath(at.core, path)
-                           : std::optional<zigzag::CellRef>{};
-  if (!module || !std::ranges::contains(*loaded, *module))
+  const auto dims = abi::findModuleDimensions(at.core);
+  if (!module || !dims)
     return std::unexpected(
         held.empty() ? "it holds no module"
                      : std::format("it holds {}, and a saved module keeps the "
                                    "path it was saved under",
                                    held));
+  auto waiting = *loaded;
+  std::erase(waiting, *module);
+  if (const auto published = publishSaved(at.core, *dims, waiting, *module);
+      !published)
+    return std::unexpected(published.error() + "; save it again with vortexc");
   const auto id = abi::recordedModuleId(at.core, *dims, *module);
   if (!id) return std::unexpected("it records no module id");
+
+  // The modules it was saved over are here under the ids it was compiled
+  // against. Where one of them is also found as an import is, the program
+  // would get that one, so it has to be the same.
+  std::vector<abi::ModuleId> seen;
+  trail.push_back(path);
+  auto agreed = eachOfClosure(
+      at.core, *dims, *id, seen,
+      [&](const abi::ModuleId &each,
+          const zigzag::CellRef module) -> std::expected<void, std::string> {
+        const std::string name{at.core.arena().textOf(module)};
+        if (each == *id || ofTheCatalog(name)) return {};
+        if (const auto found = search_.find(name, folder.parent_path()))
+          if (auto done = loadFrom(name, *found, trail); !done) return done;
+        const auto here = provided_.try_emplace(
+            name, ProvidedModule{.id = each, .from = folder});
+        if (here.first->second.id == each) return {};
+        return std::unexpected(std::format(
+            "it was saved over another version of \"{}\" than {}; save it "
+            "again with vortexc",
+            name, here.first->second.from.string()));
+      });
+  trail.pop_back();
+  if (!agreed) return agreed;
   if (auto copied = copyWithDependencies(at.core, *dims, *id, worker().core,
                                          limits_.abi.moduleMaxClosureCells);
       !copied)
     return copied;
-  provided_.emplace(path, *id);
+  provided_.emplace(path, ProvidedModule{.id = *id, .from = folder});
   return {};
 }
 
+std::expected<void, std::string>
+ModuleHost::fileClosure(const abi::ModuleId &id, Store &store) const {
+  const auto &core = abi::workerOf(*context_).core;
+  const auto dims  = abi::findModuleDimensions(core);
+  if (!dims) return std::unexpected("no module is published here");
+  std::vector<abi::ModuleId> seen;
+  return eachOfClosure(
+      core, *dims, id, seen,
+      [&](const abi::ModuleId &,
+          const zigzag::CellRef module) -> std::expected<void, std::string> {
+        if (std::ranges::contains(
+                zigzag::vortex::VortexStdLib::installerCatalog(),
+                core.arena().textOf(module),
+                &zigzag::vortex::InstallerModuleRow::path))
+          return {};
+        const auto filed = abi::exportModule(
+            core, module, store,
+            {.maxClosureCells = limits_.abi.moduleMaxClosureCells});
+        if (!filed) return std::unexpected(filed.error().message);
+        return {};
+      });
+}
+
+std::expected<void, std::string>
+ModuleHost::saveImports(const ModuleLanguage language,
+                        const std::string_view source, Store &store) const {
+  for (const auto &path : importsOf(language, source))
+    if (const auto module = provided_.find(path); module != provided_.end())
+      if (auto filed = fileClosure(module->second.id, store); !filed)
+        return filed;
+  return {};
+}
+
+std::expected<bool, std::string>
+ModuleHost::save(const std::string &path, const fs::path &folder) const {
+  const auto mine = provided_.find(path);
+  if (mine == provided_.end())
+    return std::unexpected("no module \"" + path + "\" is here to save");
+  const auto refused = [&](const std::string &why) {
+    return std::unexpected(std::format("cannot save \"{}\" in {}: {}", path,
+                                       folder.string(), why));
+  };
+  const auto user = PermascrollRegistry::instance().defaultUser();
+  try {
+    if (isStoreFolder(folder)) {
+      Store before(user);
+      before.load(folder.string());
+      const auto state = before.rebuildManifold(
+          before.allVersions().empty() ? MicroversionId{}
+                                       : before.primaryCurrentVersion());
+      std::optional<zigzag::CellRef> last;
+      for (const auto module : abi::storeModuleRank(state, before))
+        if (state.textOf(module, before) == path) last = module;
+      if (!last) return refused("it holds something else");
+      if (abi::storeModuleId(state, before, *last) == mine->second.id)
+        return false;
+    }
+    Store store(user);
+    if (auto filed = fileClosure(mine->second.id, store); !filed)
+      return refused(filed.error());
+    store.save(folder.string());
+  } catch (const std::exception &error) {
+    return refused(error.what());
+  }
+  return true;
+}
+
 void ModuleHost::tellLeftOut(zigzag::vortex::VortexVM &vm) const {
-  for (const auto &[path, definitions] : leftOut_)
-    for (const auto &[name, why] : definitions) vm.noteLeftOut(path, name, why);
+  for (const auto &[path, module] : provided_)
+    for (const auto &[name, why] : module.leftOut)
+      vm.noteLeftOut(path, name, why);
 }
 
 vagent::ImportedModules
@@ -724,7 +852,7 @@ std::expected<void, std::string> ModuleHost::copyTo(const std::string &path,
   const auto &here = abi::workerOf(*context_).core;
   const auto dims  = abi::findModuleDimensions(here);
   if (!dims) return std::unexpected("no module is published here");
-  if (auto copied = copyWithDependencies(here, *dims, found->second, core,
+  if (auto copied = copyWithDependencies(here, *dims, found->second.id, core,
                                          limits_.abi.moduleMaxClosureCells);
       !copied)
     return std::unexpected("module \"" + path + "\": " + copied.error());
@@ -740,7 +868,7 @@ vagent::ImportedModules modulesOn(const VortexCore &core,
                          VortexVM &vm) -> std::expected<void, std::string> {
             const auto dims = abi::findModuleDimensions(core);
             for (const auto &path : imports) {
-              if (path.starts_with(kCatalogPrefix)) continue;
+              if (ofTheCatalog(path)) continue;
               const auto module = dims ? abi::findModuleByPath(core, path)
                                        : std::optional<zigzag::CellRef>{};
               const auto id     = module
@@ -809,8 +937,9 @@ void ProgramModules::apply(const EngineLimits &limits) const {
 
 std::expected<void, std::string>
 ProgramModules::provide(const ModuleLanguage language,
-                        const std::string_view source) const {
-  return host_->provide(language, source);
+                        const std::string_view source,
+                        const fs::path &folder) const {
+  return host_->provide(language, source, folder);
 }
 
 } // namespace xanadu

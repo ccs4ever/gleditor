@@ -7,6 +7,7 @@
  * resumed. Mirrors apps/vprolog/main.cpp.
  */
 #include <argparse/argparse.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -15,6 +16,7 @@
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
+#include "common/xanadu/script_runner.hpp"
 #include "common/xanadu/vicon/driver.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
 
@@ -59,25 +61,13 @@ void printResults(Driver &driver) {
   });
 }
 
-/// Runs @p source, each result printed on its line as it comes, among what the
-/// program writes; false when it was refused or stopped, with why printed.
-bool runProgram(Driver &driver, const std::string &source,
-                const xanadu::EngineLimits &limits) {
-  const auto complain = [&](const xanadu::vicon::DriverError &error) {
-    std::cerr << xanadu::namingTheRow(Driver::formatError(error), limits)
-              << "\n";
-    return false;
-  };
-  if (const auto started = driver.start(source); !started)
-    return complain(started.error());
-  driver.every([](std::string_view text) { std::cout << text << "\n"; });
-  return driver.failure() ? complain(*driver.failure()) : true;
-}
-
-/// Builds the modules @p source imports, or says why one cannot be.
+/// Builds the modules @p source, a file of @p folder, imports, or says why one
+/// cannot be.
 bool provideModules(const xanadu::ProgramModules &modules,
-                    const std::string &source) {
-  const auto provided = modules.provide(xanadu::ModuleLanguage::Vicon, source);
+                    const std::string &source,
+                    const std::filesystem::path &folder = {}) {
+  const auto provided =
+      modules.provide(xanadu::ModuleLanguage::Vicon, source, folder);
   if (!provided) std::cerr << "vicon: " << provided.error() << "\n";
   return provided.has_value();
 }
@@ -106,16 +96,19 @@ void runRepl(Driver &driver, const xanadu::ProgramModules &modules,
       std::cout << limits.table();
       continue;
     }
+    std::filesystem::path folder;
     if (line.starts_with(":load ")) {
       try {
-        line = readFile(line.substr(6));
+        const auto file = line.substr(6);
+        line            = readFile(file);
+        folder          = std::filesystem::path(file).parent_path();
       } catch (const std::exception &e) {
         std::cerr << e.what() << "\n";
         continue;
       }
     }
     if (limits.refresh()) applyLimits(driver, modules, limits.get());
-    if (!provideModules(modules, line)) continue;
+    if (!provideModules(modules, line, folder)) continue;
     auto started = driver.start(line);
     if (!started) {
       std::cerr << xanadu::namingTheRow(Driver::formatError(started.error()),
@@ -190,6 +183,8 @@ int main(int argc, char *argv[]) {
   applyLimits(driver, *modules, limits.get());
   const auto eval  = program.get<std::string>("-e");
   const auto files = program.get<std::vector<std::string>>("files");
+  const xanadu::ScriptStreams streams{
+      .in = std::cin, .out = std::cout, .err = std::cerr};
 
   for (const auto &file : files) {
     std::string source;
@@ -204,13 +199,15 @@ int main(int argc, char *argv[]) {
       std::cerr << e.what() << "\n";
       return 1;
     }
-    if (!provideModules(*modules, source)) return 1;
-    if (!runProgram(driver, source, limits.get())) return 1;
+    const auto folder = std::filesystem::path(file).parent_path();
+    if (!provideModules(*modules, source, folder)) return 1;
+    if (!xanadu::runViconProgram(driver, source, limits.get(), streams))
+      return 1;
   }
 
   if (!eval.empty()) {
     if (!provideModules(*modules, eval)) return 1;
-    if (!runProgram(driver, eval, limits.get())) return 1;
+    if (!xanadu::runViconProgram(driver, eval, limits.get(), streams)) return 1;
     return 0;
   }
 

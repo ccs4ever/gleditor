@@ -149,16 +149,36 @@ Result<ExportedModule> exportModule(const VortexCore &core,
             closure->recordedId->hex() + ": its cells were written after"));
 
   // 2. One generation per id: a destination that already holds it is
-  //    returned as it is, and nothing is written (§6.7).
+  //    returned as it is, and nothing is written (§6.7), unless the path has
+  //    gone to another generation since. A path is answered by its last module
+  //    on the rank, so the one saved again is moved to the rank's end.
   auto version = currentState(destination);
   if (destination.homeCell()) {
     const auto fold = destination.rebuildManifold(version);
-    for (const CellRef held : storeModuleRank(fold, destination))
-      if (storeModuleId(fold, destination, held) == closure->id)
-        return ExportedModule{.version  = version,
-                              .module   = held,
-                              .id       = closure->id,
-                              .existing = true};
+    const auto rank = storeModuleRank(fold, destination);
+    const auto held = std::ranges::find_if(rank, [&](const CellRef stored) {
+      return storeModuleId(fold, destination, stored) == closure->id;
+    });
+    if (held != rank.end()) {
+      const auto isPath = [&](const CellRef stored) {
+        return fold.textOf(stored, destination) == path;
+      };
+      if (isPath(*held) &&
+          std::ranges::any_of(std::next(held), rank.end(), isPath)) {
+        const auto dim = *fold.dimensionNamed(kStdlibDimension, destination);
+        const auto before =
+            held == rank.begin() ? *fold.home() : *std::prev(held);
+        version = destination.setLink(version, before, dim, DimVector::POS,
+                                      *std::next(held));
+        version = destination.setLink(version, rank.back(), dim, DimVector::POS,
+                                      *held);
+        destination.repointCurrentVersion(version);
+      }
+      return ExportedModule{.version  = version,
+                            .module   = *held,
+                            .id       = closure->id,
+                            .existing = true};
+    }
   }
 
   // 3. A destination with no home gets a genesis of its own, so promote

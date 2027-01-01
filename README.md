@@ -28,6 +28,8 @@ decisions; [AGENTS.md](AGENTS.md) is the contributor runbook.
 | ------------------------------- | ------------------------------------------------------------------------------ |
 | `build/gleditor`                | Plain file editor built on `libgleditor`; it has no Xanadu dependency.         |
 | `build/xuzz`                    | Xanadoc editing (transclusion, links, publishing, hypertime) and ZigZag cells. |
+| `build/vortex`                  | Runs a script of any of the six Vortex languages, with the modules it imports. |
+| `build/vortexc`                 | Builds and saves modules of any of the six Vortex languages.                   |
 | `build/vquery`, `build/vqueryc` | VQL query runner/REPL and standalone compiler.                                 |
 | `build/vpl`, `build/vplc`       | VPL array-language runner/REPL and compiler.                                   |
 | `build/vprolog`                 | Prolog REPL over the Vortex/Vlog logic runtime.                                |
@@ -75,7 +77,7 @@ support; an unsupported resolver is refused explicitly.
 make -j$(nproc) lib       # shared library
 make -j$(nproc) gleditor  # plain editor
 make -j$(nproc) xuzz      # xanadocs and ZigZag; `xudu` and `zigzag` make its symlinks
-make -j$(nproc) vquery vqueryc vpl vplc vprolog
+make -j$(nproc) vortex vortexc vquery vqueryc vpl vplc vprolog
 make -j$(nproc) shaders   # GLSL validation and SPIR-V when Vulkan is enabled
 ```
 
@@ -96,17 +98,29 @@ the cell view. For batch and diagnostic options hidden from everyday help, run
 example `./build/xuzz --lens docs --raster`. The query and language tools also offer `--help` and
 headless execution.
 
-`vquery`, `vpl`, `vprolog`, `vlace`, `vicon` and `vagent` programs can call code written in any of
-the six languages. `--library DIR` finds the module `lib:geo` as `geo` with a language's extension
-in that folder, and `--with lib:geo=FILE` names its file, or the folder `vqueryc` or `vplc` saved it
-in. Importing a module runs nothing: it gives the definitions of the file, which are its `def`s,
-procedures, clauses, functions, or every name a VPL file sets.
+`vortex` runs a script of any of the six Vortex languages, told by its extension (`.vql`, `.vpl`,
+`.vlace`, `.icn` or `.vicon`, `.pl` or `.vlog`, `.vagent`) or by `--language`, and a script can call
+code written in any of them:
 
 ```sh
 printf 'def pure inc($a: Int): Int := $a + 1;' > geo.vql
-./build/vicon --with lib:geo=geo.vql -e 'import "lib:geo" (inc)
-inc(41)'
+printf 'import "lib:geo" (inc)\ninc(41)\n' > ask.icn
+./build/vortex ask.icn
 ```
+
+The module `lib:geo` is the file `geo` with a language's extension. It is looked for in the folder
+of the file that imports it, then in each `--library DIR` in order, then in each folder of the
+environment variable `VORTEX_PATH`, which is written as `PATH` is. The first folder that has it
+wins, and modules are built as they are needed, with the ones they import. Importing a module runs
+nothing: it gives the definitions of the file, which are its `def`s, procedures, clauses, functions,
+or every name a VPL file sets. `vquery`, `vpl`, `vprolog`, `vlace`, `vicon`, `vagent` and the
+compilers find modules in the same way.
+
+`vortexc geo.vql` builds a module and says what is wrong with it and which file each module it
+imports came from; `vortexc -o DIR geo.vql` also saves it, and `--library DIR` then finds it where
+its source is not at hand. A source file found anywhere on the way is taken before a saved module,
+so a saved one is never older than the source in use. Saving a module again when it has not changed
+writes nothing. A Prolog script proves `main`, or the goal that `--goal` gives.
 
 An import may rename what it takes and say its types, `import "lib:geo" (inc as next "Int -> Int")`,
 and every language can pass a function to one that calls it. The
@@ -132,16 +146,16 @@ metaprogramming constructs (`cells"..."`, `code"..."`, `splice`, `static`), whil
 compatibility). `vagent run` defaults to `--engine=runtime` — compiling an agent, `.vnprog`, or
 `.vnpkg` onto a local actor mesh (`--agent`, `--arg`, `--send`, `--advance`) — and accepts
 `--engine=lineage` to seed a fresh local lineage and drive the single-node `MeshActorRuntime` +
-`VagentAdapter` metaprogramming runner until quiescence, which is the default when `--with`,
-`--library` or `--grant` names modules for it. Additional subcommands cover concurrent cluster nodes
-(`vagent node`), multi-target packaging (`vagent package` and `vagent package inspect`), sandboxed
-native modules and authority ledgers (`vagent native seal|approve|withdraw`), and the interactive
-terminal dashboard (`vagent tui`). Dedicated vagent test targets include `test/vagent-frontend`,
-`test/vagent-actor`, `test/vagent-fragment`, `test/vagent-mutation`, `test/vagent-lineage`, and
-`test/vagent-genesis`. The runtime runner uses built-in `vagent.*` settings; the lineage runner also
-accepts the shared `--settings`, `--no-settings`, and repeatable `--limit KEY=VALUE` options. See
-the [implementation progress](design/vagent-implementation.md) for integration boundaries and open
-work.
+`VagentAdapter` metaprogramming runner until quiescence, which is the default for an agent that
+imports a module and with `--library` or `--grant`. Additional subcommands cover concurrent cluster
+nodes (`vagent node`), multi-target packaging (`vagent package` and `vagent package inspect`),
+sandboxed native modules and authority ledgers (`vagent native seal|approve|withdraw`), and the
+interactive terminal dashboard (`vagent tui`). Dedicated vagent test targets include
+`test/vagent-frontend`, `test/vagent-actor`, `test/vagent-fragment`, `test/vagent-mutation`,
+`test/vagent-lineage`, and `test/vagent-genesis`. The runtime runner uses built-in `vagent.*`
+settings; the lineage runner also accepts the shared `--settings`, `--no-settings`, and repeatable
+`--limit KEY=VALUE` options. See the [implementation progress](design/vagent-implementation.md) for
+integration boundaries and open work.
 
 ## Library and rendering
 

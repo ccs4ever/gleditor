@@ -9,6 +9,7 @@ and [docs/testing.md](docs/testing.md).
 | ------------------------- | ------------------------------------------------------------------------------------------------ |
 | `apps/gleditor`           | plain text editor; shares no Xanadu/ZigZag/Xuzz code and keeps its own TSV config                |
 | `apps/xuzz`               | sovereign unified Xanadu + ZigZag app (`build/xudu`, `build/zigzag` symlinks)                    |
+| `apps/vortex` / `vortexc` | runner of a script of any Vortex language, and compiler of modules of any of them                |
 | `apps/vquery` / `vqueryc` | VQL query REPL/runner over stores, and standalone VQL-to-Vortex compiler                         |
 | `apps/vpl` / `vplc`       | VPL array-language REPL/runner (APL/J syntax, lattice grids), and compiler                       |
 | `apps/vprolog`            | Prolog REPL over the Vortex/Vlog logic runtime                                                   |

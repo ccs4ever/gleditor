@@ -78,13 +78,6 @@ void collectProcedureCalls(const Expr &expr, std::vector<std::string> &calls) {
                [&](const Expr &child) { collectProcedureCalls(child, calls); });
 }
 
-/// The variable or function @p expr names, where it is a name or a call.
-std::optional<std::string> readName(const Expr &expr) {
-  if (const auto *name = std::get_if<EIdent>(&expr.node)) return name->name;
-  if (const auto *call = std::get_if<ECall>(&expr.node)) return call->name;
-  return std::nullopt;
-}
-
 std::optional<std::pair<std::string, SourceLocation>>
 recursiveProcedure(const Program &program) {
   std::unordered_set<std::string> declared;
@@ -104,24 +97,21 @@ recursiveProcedure(const Program &program) {
         graph[decl.name].push_back(std::move(name));
       }
     }
-    const auto reads = [&](const Expr &expr) {
-      if (const auto name = readName(expr);
-          name && globals.contains(*name) &&
-          !std::ranges::contains(decl.params, *name))
-        graph[decl.name].push_back(globalReader(*name));
+    const auto reads = [&](const std::string &name) {
+      if (globals.contains(name) && !std::ranges::contains(decl.params, name))
+        graph[decl.name].push_back(globalReader(name));
     };
-    if (decl.body) eachExpression(*decl.body, reads);
+    if (decl.body) eachReadName(*decl.body, reads);
     for (const auto &standard : decl.defaults)
-      if (standard) eachExpression(*standard, reads);
+      if (standard) eachReadName(*standard, reads);
   }
   for (const auto &decl : program.globals)
     if (decl.initial)
-      eachExpression(*decl.initial, [&](const Expr &expr) {
-        const auto name = readName(expr);
-        if (name && globals.contains(*name))
-          graph[globalReader(decl.name)].push_back(globalReader(*name));
-        else if (name && declared.contains(*name))
-          graph[globalReader(decl.name)].push_back(*name);
+      eachReadName(*decl.initial, [&](const std::string &name) {
+        if (globals.contains(name))
+          graph[globalReader(decl.name)].push_back(globalReader(name));
+        else if (declared.contains(name))
+          graph[globalReader(decl.name)].push_back(name);
       });
 
   enum class Visit : std::uint8_t { Active, Complete };
@@ -312,13 +302,14 @@ std::expected<CellRef, CompileFailure> Compiler::emitExpr(const Expr &e) {
           if (namesFunction(n.name))
             return emitFunctionValue(n.name, nullptr, e.loc);
           // Resolve the newest binding of the name in the cursor's scope.
-          if (const auto held = delayedName(n.name)) return emitDeliver(*held);
+          if (const auto held = heldName(n.name))
+            return emitEnsured(n.name, emitDeliver(*held));
           CellRef tmp = core_.arena().makeCell();
           CellRef res = mintOp(OpcodeKind::Resolve, "VICON_IDENT");
           core_.bindInput(res, core_.arena().makeCell(variableName(n.name)));
           core_.bindOutput(res, tmp);
           spin(res, emitDeliver(tmp));
-          return emitEnsured(n.name, res);
+          return res;
         } else if constexpr (std::is_same_v<T, EKeyword>) {
           if (n.name == "null") {
             return emitProduce(plumbing().nullCell);
@@ -504,21 +495,14 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
                   "assignment target must be an identifier", b.left->loc);
     }
     // Inside a delayed expression a name is that expression's own.
-    if (const auto held = delayedName(id->name)) {
-      const CellRef set = mintOp(OpcodeKind::Value, "VICON_DELAY_SET");
-      core_.bindInput(set, *held);
-      core_.bindInput(set, plumbing().zero);
-      core_.bindInput(set, plumbing().negOne);
-      core_.bindInput(set, res);
-      spin(set, emitDeliver(res));
-      return emitBounded(*b.right, res, set);
-    }
+    if (const auto held = heldName(id->name))
+      return emitBounded(
+          *b.right, res,
+          emitHeldSet(*held, res, emitSettled(id->name, emitDeliver(res))));
     CellRef bind = mintOp(OpcodeKind::Bind, "VICON_ASSIGN");
     core_.bindInput(bind, core_.arena().makeCell(variableName(id->name)));
     core_.bindInput(bind, res);
-    // A global outlives the call that gives it a value.
-    if (isGlobal(id->name)) core_.bindInput(bind, plumbing().one);
-    spin(bind, emitSettled(id->name, emitDeliver(res)));
+    spin(bind, emitDeliver(res));
     return emitBounded(*b.right, res, bind);
   }
   case EBinary::Op::Pow:
@@ -1149,14 +1133,14 @@ Compiler::emitApplication(const ECall &c, const Callee &callee) {
   // itself where the variable holds a reference to one.
   const auto read = [&](const std::string &name) {
     const CellRef value = core_.arena().makeCell();
-    if (const auto held = delayedName(name)) {
+    if (const auto held = heldName(name)) {
+      if (const auto ready = ensuringCall(name)) chain.push_back(*ready);
       emit(OpcodeKind::Force, "VICON_CALL_VALUE",
            {*held, mintScalar(zigzag::vortex::lazyHeldOperand |
                               zigzag::vortex::lazyKeep)},
            {value});
       return value;
     }
-    if (const auto ready = ensuringCall(name)) chain.push_back(*ready);
     emit(OpcodeKind::Resolve, "VICON_CALL_VALUE",
          {core_.arena().makeCell(variableName(name))}, {value});
     return value;
@@ -1564,11 +1548,15 @@ Compiler::compile(const Program &program) {
   importRequests_.clear();
   variables_.clear();
   globals_.clear();
+  globalCells_.clear();
   parametersOf_.reset();
   if (auto checked = checkGlobals(program); !checked)
     return std::unexpected(checked.error());
   for (const auto &decl : program.globals) {
     globals_.emplace(decl.name, &decl);
+    globalCells_.emplace(
+        decl.name, GlobalCells{.value = core_.arena().makeScalarCell(false),
+                               .given = core_.arena().makeScalarCell(false)});
     variables_.insert(decl.name);
   }
   walksStreams_ = !program.imports.empty();
@@ -1576,11 +1564,8 @@ Compiler::compile(const Program &program) {
   if (auto resolved = resolveImports(program); !resolved)
     return std::unexpected(resolved.error());
   const auto noteAssigned = [&](const Expr &expr) {
-    if (const auto *op = std::get_if<EBinary>(&expr.node);
-        op != nullptr &&
-        (op->op == EBinary::Op::Assign || op->op == EBinary::Op::RevAssign))
-      if (const auto *name = std::get_if<EIdent>(&op->left->node))
-        variables_.insert(name->name);
+    if (const auto *set = nameAssignment(expr))
+      variables_.insert(std::get<EIdent>(set->left->node).name);
   };
   for (const auto &decl : program.procedures) {
     variables_.insert(decl.params.begin(), decl.params.end());

@@ -53,7 +53,8 @@ struct ExportedModule {
   /// The module cell in the destination.
   CellRef module;
   ModuleId id;
-  /// The destination's rank already held the id, so nothing was written.
+  /// The destination's rank already held the id, so no cell was written. It
+  /// was moved to the rank's end if its path had gone to another module.
   bool existing{false};
 };
 

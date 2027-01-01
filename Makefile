@@ -884,6 +884,10 @@ VICON_SRCS      := $(shell find apps/vicon -name '*.cpp' 2>/dev/null)
 VICON_OBJS      := $(call obj,$(VICON_SRCS))
 VICONC_SRCS     := $(shell find apps/viconc -name '*.cpp' 2>/dev/null)
 VICONC_OBJS     := $(call obj,$(VICONC_SRCS))
+VORTEX_SRCS     := $(shell find apps/vortex -name '*.cpp' 2>/dev/null)
+VORTEX_OBJS     := $(call obj,$(VORTEX_SRCS))
+VORTEXC_SRCS    := $(shell find apps/vortexc -name '*.cpp' 2>/dev/null)
+VORTEXC_OBJS    := $(call obj,$(VORTEXC_SRCS))
 VAGENT_SRCS     := $(shell find apps/vagent -name '*.cpp' 2>/dev/null)
 VAGENT_OBJS     := $(call obj,$(VAGENT_SRCS))
 VAGENT_NATIVE_HOST_SRCS := $(shell find apps/vagent-native-host -name '*.cpp' 2>/dev/null)
@@ -965,7 +969,7 @@ endif
 ALL_OBJS := $(sort $(LIB_OBJS) $(GLEDITOR_OBJS) $(XUDU_CORE_OBJS) $(XUZZ_OBJS) \
 	$(ZIGZAG_CORE_OBJS) $(ZIGZAG_TEST_OBJS) $(COMMON_UI_OBJS) \
 	$(LIB_TEST_OBJS) $(XUDU_TEST_OBJS) $(XUZZ_TEST_OBJS) $(SWARM_PEER_OBJS) \
-	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VAGENT_OBJS) $(VAGENT_NATIVE_HOST_OBJS) \
+	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VORTEX_OBJS) $(VORTEXC_OBJS) $(VAGENT_OBJS) $(VAGENT_NATIVE_HOST_OBJS) \
 	$(UI_TEXT_BASELINE_OBJS) $(VQL_RANK_BENCH_OBJS) $(PERF_PROBE_OBJS) \
 	$(PERF_PROBE_COUNT_OBJ) $(LINK_STRESS_OBJS) $(SPIKE_OBJS) $(VAGENT_FUZZ_OBJS))
 ALL_OBJ_DIRS := $(sort $(OBJDIR)/ $(OBJDIR)/tmp/ $(dir $(ALL_OBJS)))
@@ -1001,7 +1005,7 @@ endif
 GLSL_SOURCES := $(wildcard assets/shaders/*.glsl)
 SPIRV := $(patsubst assets/shaders/%.glsl,assets/shaders/vulkan/%.spv,$(GLSL_SOURCES))
 
-all: lib gleditor xudu xuzz zigzag store-dump xudu-dump vqueryc vquery vprolog vplc vpl vlace vlacec vicon viconc vagent vagent-native-host gleditor_test xuzz_test xudu_test zigzag_test $(OBJDIR)/compile_commands.json
+all: lib gleditor xudu xuzz zigzag store-dump xudu-dump vqueryc vquery vprolog vplc vpl vlace vlacec vicon viconc vortex vortexc vagent vagent-native-host gleditor_test xuzz_test xudu_test zigzag_test $(OBJDIR)/compile_commands.json
 ifdef GLEDITOR_ENABLE_VULKAN
 all: shaders
 endif
@@ -1239,7 +1243,7 @@ $(OBJDIR)/xanadu_test: $(OBJDIR)/xuzz_test
 # prerequisites, so running it directly after making it never hits a missing
 # program, and a rebuilt program does not relink the test.
 TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
-	xudu-swarm-peer vql-rank-benchmark vquery vqueryc vpl vplc vprolog vlace vlacec vicon viconc vagent)
+	xudu-swarm-peer vql-rank-benchmark vquery vqueryc vpl vplc vprolog vlace vlacec vicon viconc vortex vortexc vagent)
 
 xuzz_test: $(OBJDIR)/xuzz_test
 # lens_file_picker.o, vortex_host.o, vortex_stdlib_ui.o and xuzz_stdlib.o sit
@@ -1432,6 +1436,17 @@ $(OBJDIR)/vicon: $(VICON_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)
 .PHONY: viconc
 viconc: $(OBJDIR)/viconc
 $(OBJDIR)/viconc: $(VICONC_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vortexc
+vortexc: $(OBJDIR)/vortexc
+$(OBJDIR)/vortexc: $(VORTEXC_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+# An agent is handed to the vagent beside it.
+.PHONY: vortex
+vortex: $(OBJDIR)/vortex $(OBJDIR)/vagent
+$(OBJDIR)/vortex: $(VORTEX_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: vagent-fuzz
@@ -1705,7 +1720,7 @@ TEST_FILTER ?= -$(SWARM_NETNS_TESTS)
 # under build/), so a fresh checkout's `make test` builds them rather than
 # failing with "binary not found".
 TEST_PROGRAMS := $(addprefix $(OBJDIR)/,gleditor xudu xuzz zigzag xudu-dump \
-	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vagent vagent-native-host)
+	xudu-swarm-peer vquery vpl vplc vprolog vlace vlacec vicon viconc vortex vortexc vagent vagent-native-host)
 
 # The suites' scratch files go under the build tree, not the shared /tmp: a
 # leak is then visible (and counted by tests/support/scratch_dir.cpp, which

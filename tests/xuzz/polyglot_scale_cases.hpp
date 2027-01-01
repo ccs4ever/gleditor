@@ -1231,8 +1231,9 @@ TEST(PolyglotScaleTest, MixedChainsOfLinkedModules) {
   });
 }
 
-/// Publishes a VPL module of @p n statements in a fresh context whose closure
-/// cap is @p cap cells. Empty when it published, the refusal otherwise.
+/// Publishes a VPL module of @p n statements, each a name it exports, in a
+/// fresh context whose closure cap is @p cap cells. Empty when it published,
+/// the refusal otherwise.
 std::string vplModuleUnderCap(const std::uint32_t cap, const std::size_t n) {
   try {
     zigzag::vortex::RuntimeLimits limits;
@@ -1272,12 +1273,13 @@ TEST(PolyglotScaleTest,
      AModuleJustUnderTheClosureCapPassesAndJustOverIsRefused) {
   // The same bisection as the 500,000-cell boundary below, at a cap small
   // enough to run in every build.
-  constexpr std::uint32_t kCap = 3'000;
+  constexpr std::uint32_t kCap = 30'000;
   const std::size_t fits       = largestVplModuleUnder(kCap, 128);
   ASSERT_GT(fits, 50U);
   EXPECT_EQ(vplModuleUnderCap(kCap, fits), "");
   const std::string over = vplModuleUnderCap(kCap, fits + 1);
-  EXPECT_THAT(over, testing::HasSubstr("the module closure exceeds 3000 cells"))
+  EXPECT_THAT(over,
+              testing::HasSubstr("the module closure exceeds 30000 cells"))
       << "refused at " << fits + 1 << " statements";
   std::printf("[scale] closure cap %u: %zu statements fit, %zu is refused\n",
               kCap, fits, fits + 1);
@@ -1293,10 +1295,10 @@ TEST(PolyglotScaleTest,
   if (max == nullptr || std::strtoull(max, nullptr, 10) < 100'000)
     GTEST_SKIP()
         << "set GLEDITOR_SCALE_MAX=100000 for the 500,000-cell boundary";
-  const std::size_t small   = largestVplModuleUnder(3'000, 128);
-  const std::size_t large   = largestVplModuleUnder(6'000, small * 2);
-  const double perStatement = 3'000.0 / double(large - small);
-  const double fixed        = 3'000.0 - perStatement * double(small);
+  const std::size_t small   = largestVplModuleUnder(30'000, 128);
+  const std::size_t large   = largestVplModuleUnder(60'000, small * 2);
+  const double perStatement = 30'000.0 / double(large - small);
+  const double fixed        = 30'000.0 - perStatement * double(small);
   const auto cap = zigzag::vortex::RuntimeLimits{}.moduleMaxClosureCells;
   const auto fits =
       static_cast<std::size_t>((double(cap) - fixed) / perStatement);

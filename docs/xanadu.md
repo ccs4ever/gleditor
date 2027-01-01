@@ -183,12 +183,13 @@ Compiled code is shared as modules ([module ABI](../design/vortex-module-abi.md)
 path, a content identity computed from its cells, and named exports. `vqueryc --module PATH` writes
 a module store instead of an executable: `--export DEF` (repeatable) exports a definition, and
 `--export-main` also exports the whole query as `main`. `vplc --module PATH --view NAME` exports the
-result's view. Compile a module bound for an existing store with `-o` pointing at that store,
-because a module whose query names `home` promotes only from an arena over a store. In the Xuzz cell
-view, `:export-lib MODULE FILE` writes a module package, a signed `.xuzzpkg` container that carries
-the module's cells and the text they read. `:import-lib FILE` verifies such a package and publishes
-its module once; a directory is still read as a library store. `xuzz session import` refuses a
-module package.
+result's view. `vortexc -o DIR FILE...` saves modules of any of the six languages, each in a folder
+of `DIR` with the modules it imports, where `--library DIR` finds them. Compile a module bound for
+an existing store with `-o` pointing at that store, because a module whose query names `home`
+promotes only from an arena over a store. In the Xuzz cell view, `:export-lib MODULE FILE` writes a
+module package, a signed `.xuzzpkg` container that carries the module's cells and the text they
+read. `:import-lib FILE` verifies such a package and publishes its module once; a directory is still
+read as a library store. `xuzz session import` refuses a module package.
 
 ## ZigZag and Xuzz presentation
 

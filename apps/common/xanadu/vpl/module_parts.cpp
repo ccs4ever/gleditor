@@ -20,7 +20,8 @@ namespace {
 
 using Node = std::shared_ptr<AstNode>;
 
-/// The names an expression sets and those it reads.
+/// The names an expression sets and those it reads before it sets them, left
+/// to right as it runs.
 class Names final : public AstVisitor {
 public:
   Names(const WrittenFunctions &functions, const AstNode &node)
@@ -41,10 +42,9 @@ public:
   void visit(const IdentifierExpr &node) override {
     if (const auto function = functions_.find(node.name());
         function != functions_.end())
-      reads.insert(function->second.names.begin(),
-                   function->second.names.end());
+      for (const auto &name : function->second.names) read(name);
     else
-      reads.insert(node.name());
+      read(node.name());
   }
   void visit(const VerbExpr &) override {}
   void visit(const MonadicExpr &node) override {
@@ -76,6 +76,9 @@ public:
   }
 
 private:
+  void read(const std::string &name) {
+    if (!sets.contains(name)) reads.insert(name);
+  }
   void walk(const Node &node) {
     if (node) node->accept(*this);
   }

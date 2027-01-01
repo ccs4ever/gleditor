@@ -28,6 +28,7 @@
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/result_slice.hpp"
 #include "common/xanadu/scalar.hpp"
+#include "common/xanadu/script_runner.hpp"
 #include "common/xanadu/store.hpp"
 #include "common/xanadu/store_stream.hpp"
 #include "common/xanadu/user_permascroll.hpp"
@@ -416,6 +417,10 @@ int main(int argc, char *argv[]) {
   auto queryText = program.get<std::string>("--eval");
   auto queryFile = program.get<std::string>("--file");
 
+  // Where the query's imports are looked for first.
+  const auto folder = queryText.empty()
+                          ? std::filesystem::path(queryFile).parent_path()
+                          : std::filesystem::path{};
   if (queryText.empty() && !queryFile.empty()) {
     std::ifstream ifs(queryFile);
     if (!ifs) {
@@ -453,7 +458,7 @@ int main(int argc, char *argv[]) {
     limits.get().apply(engine);
     modules->apply(limits.get());
     if (const auto provided =
-            modules->provide(xanadu::ModuleLanguage::Vql, qStr);
+            modules->provide(xanadu::ModuleLanguage::Vql, qStr, folder);
         !provided) {
       std::cerr << "Query failed: " << provided.error() << "\n";
       return false;
@@ -503,23 +508,8 @@ int main(int argc, char *argv[]) {
     } else {
       // Text output
       for (zigzag::CellRef c : results) {
-        const auto val = coordinator.core().render(c);
-        if (!val) continue;
-        if (const auto term =
-                zigzag::vortex::compoundText(coordinator.core(), c)) {
-          std::cout << *term << "\n";
-        } else if (std::holds_alternative<std::string>(*val)) {
-          std::cout << std::get<std::string>(*val) << "\n";
-        } else if (std::holds_alternative<double>(*val)) {
-          std::cout << std::get<double>(*val) << "\n";
-        } else if (std::holds_alternative<std::int64_t>(*val)) {
-          std::cout << std::get<std::int64_t>(*val) << "\n";
-        } else if (std::holds_alternative<bool>(*val)) {
-          std::cout << (std::get<bool>(*val) ? "true" : "false") << "\n";
-        } else if (const auto *named =
-                       std::get_if<zigzag::vortex::CellReference>(&*val)) {
-          std::cout << zigzag::vortex::referenceText(*named) << "\n";
-        }
+        if (const auto text = xanadu::vqlResultText(coordinator.core(), c))
+          std::cout << *text << "\n";
       }
     }
 

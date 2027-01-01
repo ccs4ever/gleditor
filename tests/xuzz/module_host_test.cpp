@@ -1,8 +1,8 @@
 /**
  * @file module_host_test.cpp
  * @brief Every standalone program runs code of modules written in all six
- *        languages, found with `--with` and `--library`
- *        (apps/common/xanadu/module_host.hpp), and refuses the ones it cannot
+ *        languages, found by the search path
+ *        (apps/common/xanadu/module_search.hpp), and refuses the ones it cannot
  *        have by saying why. The calls run the real binaries under build/ as
  *        child processes, so the wiring in each `main` is what is tested.
  */
@@ -17,6 +17,7 @@
 #include "../support/polyglot_callees.hpp"
 #include "../support/program_run.hpp"
 #include "common/xanadu/module_host.hpp"
+#include "common/xanadu/user_permascroll.hpp"
 
 namespace {
 
@@ -237,42 +238,58 @@ TEST_F(ModuleHostTest, ASessionCallsAModuleAgainAndAgain) {
                                 HasSubstr("Y = 42.")));
 }
 
-TEST_F(ModuleHostTest, WithNamesOneFile) {
-  const auto file =
-      add("any-name.vql", "def pure inc($a: Int): Int := $a + 1;");
-  const auto with = "--with 'my:geo=" + file.string() + "'";
-  EXPECT_EQ(run("vicon", with, "import \"my:geo\" (inc)\ninc(41)\n").output,
+TEST_F(ModuleHostTest, AnImportIsFoundBesideItsProgram) {
+  // `program` is written in root_, and no option says where geo is.
+  std::ofstream(root_ / "geo.vql") << "def pure inc($a: Int): Int := $a + 1;";
+  EXPECT_EQ(run("vicon", "", "import \"my:geo\" (inc)\ninc(41)\n").output,
             "42\n");
-  EXPECT_EQ(
-      run("vquery", with + " -f", "import \"my:geo\" (inc); inc(41)").output,
-      "42\n");
+  EXPECT_EQ(run("vquery", "-f", "import \"my:geo\" (inc); inc(41)").output,
+            "42\n");
+  EXPECT_EQ(run("vpl", "", "import 'my:geo' (inc)\ninc 41\n").output, "42\n");
+  EXPECT_EQ(run("vlace", "", "import \"my:geo\" (inc);\ninc 41\n").output,
+            "[42]\n");
+  EXPECT_THAT(run("vprolog", "-e 'ask(Y).'",
+                  ":- import(\"my:geo\", [inc]).\nask(Y) :- inc(41, Y).\n")
+                  .output,
+              HasSubstr("Y = 42."));
+  // An agent that imports a module runs on the engine that loads them.
+  EXPECT_THAT(run("vagent", "run",
+                  "module app:ask\nimport my:geo (inc)\nagent Ask {\n"
+                  "  var found: Int := 0\n"
+                  "  on Initialize { found := inc(41) }\n}\n")
+                  .output,
+              HasSubstr("var found = 42"));
 }
 
 TEST_F(ModuleHostTest, AModuleThatCannotBeHadIsNamed) {
   const std::string program = "import \"lib:geo\" (inc)\ninc(41)\n";
-  // No module options at all: the refusal says which there are.
+  // The refusal says where it was looked for, and how to say where it is.
   auto ran = run("vicon", "", program);
   EXPECT_EQ(ran.exitCode, 1);
-  EXPECT_THAT(ran.output, AllOf(HasSubstr("lib:geo"), HasSubstr("--with"),
-                                HasSubstr("--library")));
+  EXPECT_THAT(ran.output,
+              AllOf(HasSubstr("no module \"lib:geo\""),
+                    HasSubstr(root_.string()), HasSubstr("--library"),
+                    HasSubstr("VORTEX_PATH")));
   ran = run("vicon", fromLibrary(), program);
   EXPECT_EQ(ran.exitCode, 1);
-  EXPECT_THAT(ran.output, HasSubstr("no module \"lib:geo\""));
-  // Two files answer to one path.
+  EXPECT_THAT(ran.output, HasSubstr(library().string()));
+  // Two files of one folder answer to one path.
   add("geo.vql", "def pure inc($a: Int): Int := $a + 1;");
   add("geo.pl", "inc(X, Y) :- Y is X + 1.\n");
   ran = run("vicon", fromLibrary(), program);
   EXPECT_EQ(ran.exitCode, 1);
-  EXPECT_THAT(ran.output, AllOf(HasSubstr("geo.vql"), HasSubstr("geo.pl"),
-                                HasSubstr("--with lib:geo=")));
+  EXPECT_THAT(ran.output, AllOf(HasSubstr("geo.vql"), HasSubstr("geo.pl")));
+  // Its extension says which is meant.
+  EXPECT_EQ(
+      run("vicon", fromLibrary(), "import \"lib:geo.pl\" (inc)\ninc(41, _)\n")
+          .output,
+      "42\n");
 }
 
 class ModuleHostOpenTest : public ModuleHostTest {
 protected:
-  [[nodiscard]] std::unique_ptr<ModuleHost>
-  open(const std::vector<std::string> &files = {}) {
-    auto host = ModuleHost::open(
-        {.files = files, .libraries = {library().string()}}, {});
+  [[nodiscard]] std::unique_ptr<ModuleHost> open() {
+    auto host = ModuleHost::open({.libraries = {library().string()}}, {});
     EXPECT_TRUE(host) << (host ? "" : host.error());
     return host ? std::move(*host) : nullptr;
   }
@@ -346,15 +363,147 @@ TEST_F(ModuleHostOpenTest, ABadOptionIsRefusedAtTheStart) {
     const auto host = ModuleHost::open(options, {});
     return host ? std::string{} : host.error();
   };
-  const auto file = add("notes.txt", "x");
-  EXPECT_THAT(refusal({.files = {"lib:geo"}, .libraries = {}}),
-              HasSubstr("path=file"));
-  EXPECT_THAT(refusal({.files = {"lib:geo=nowhere.vql"}, .libraries = {}}),
-              HasSubstr("no such file"));
-  EXPECT_THAT(refusal({.files = {"lib:geo=" + file.string()}, .libraries = {}}),
-              HasSubstr("names no language"));
-  EXPECT_THAT(refusal({.files = {}, .libraries = {"nowhere"}}),
-              HasSubstr("no such folder"));
+  EXPECT_THAT(refusal({.libraries = {"nowhere"}}), HasSubstr("no such folder"));
+  EXPECT_THAT(refusal({.grants = {"lib:geo"}}), HasSubstr("path=service"));
+  // A folder of the environment need not be there, as in PATH.
+  EXPECT_EQ(refusal({.environment = {"nowhere"}}), "");
+}
+
+TEST_F(ModuleHostOpenTest, TwoFilesAtOnePathAreNotOneModule) {
+  // Each importer has a `low` of its own beside it.
+  add("a/low.vql", "def low($n: Int) := 1;");
+  add("a/top.vql", "import \"lib:low\" (low); def a($n: Int) := low($n);");
+  add("b/low.vql", "def low($n: Int) := 2;");
+  add("b/top.vql", "import \"lib:low\" (low); def b($n: Int) := low($n);");
+  EXPECT_THAT(refusalOf("import \"lib:a/top\" (a); import \"lib:b/top\" (b); "
+                        "a(1)"),
+              AllOf(HasSubstr("\"lib:low\" is "), HasSubstr("a/low.vql"),
+                    HasSubstr("b/low.vql")));
+  EXPECT_EQ(refusalOf("import \"lib:b/top\" (b); b(1)"), "");
+}
+
+// -- Saving (ModuleHost::save) ------------------------------------------------
+
+class ModuleSaveTest : public ModuleHostOpenTest {
+protected:
+  [[nodiscard]] fs::path saved(const std::string_view name) const {
+    return root_ / "saved" / name;
+  }
+  /// Builds the module at @p path from the library and saves it as @p name:
+  /// "saved", "unchanged", or why not.
+  std::string save(const std::string &path, const std::string_view name) {
+    const auto host = open();
+    if (!host) return "no host";
+    if (const auto provided = host->provideModule(path); !provided)
+      return provided.error();
+    const auto done = host->save(path, saved(name));
+    return !done ? done.error() : *done ? "saved" : "unchanged";
+  }
+  /// What a program that finds only the saved modules is refused for.
+  [[nodiscard]] std::string fromSaved(const std::string &program) const {
+    auto host =
+        ModuleHost::open({.libraries = {(root_ / "saved").string()}}, {});
+    if (!host) return host.error();
+    const auto provided = (*host)->provide(ModuleLanguage::Vql, program);
+    return provided ? std::string{} : provided.error();
+  }
+};
+
+TEST_F(ModuleSaveTest, SavingWhatHasNotChangedWritesNothing) {
+  add("geo.vql", "def pure inc($a: Int): Int := $a + 1;");
+  EXPECT_EQ(save("lib:geo", "geo"), "saved");
+  const auto text = [] {
+    return xanadu::PermascrollRegistry::instance().defaultUser()->size();
+  };
+  const auto before = text();
+  EXPECT_EQ(save("lib:geo", "geo"), "unchanged");
+  // A comment changes the file and not the module.
+  add("geo.vql", "// next\ndef pure inc($a: Int): Int := $a + 1;");
+  EXPECT_EQ(save("lib:geo", "geo"), "unchanged");
+  EXPECT_EQ(text(), before);
+  add("geo.vql", "def pure inc($a: Int): Int := $a + 2;");
+  EXPECT_EQ(save("lib:geo", "geo"), "saved");
+  EXPECT_EQ(fromSaved("import \"lib:geo\" (inc); inc(1)"), "");
+}
+
+TEST_F(ModuleSaveTest, AnotherModulesFolderIsLeftAlone) {
+  add("geo.vql", "def pure inc($a: Int): Int := $a + 1;");
+  add("other.vql", "def pure dec($a: Int): Int := $a + 3;");
+  EXPECT_EQ(save("lib:geo", "geo"), "saved");
+  EXPECT_THAT(save("lib:other", "geo"), HasSubstr("it holds something else"));
+  EXPECT_EQ(save("lib:geo", "geo"), "unchanged");
+}
+
+TEST_F(ModuleSaveTest, ASavedModuleIsOfOneVersionOfWhatItImports) {
+  add("low.vql", "def pure inc($a: Int): Int := $a + 1;");
+  add("top.vql", "import \"lib:low\" (inc); def up($a: Int) := inc($a);");
+  EXPECT_EQ(save("lib:top", "top"), "saved");
+  // What it was saved over came with it.
+  EXPECT_EQ(fromSaved("import \"lib:top\" (up); up(1)"), "");
+  EXPECT_EQ(save("lib:low", "low"), "saved");
+  EXPECT_EQ(fromSaved("import \"lib:top\" (up); up(1)"), "");
+  // The one it imports is saved again, changed, and it is not.
+  add("low.vql", "def pure inc($a: Int): Int := $a + 2;");
+  EXPECT_EQ(save("lib:low", "low"), "saved");
+  EXPECT_THAT(
+      fromSaved("import \"lib:top\" (up); up(1)"),
+      AllOf(HasSubstr("another version of \"lib:low\""), HasSubstr("vortexc")));
+  EXPECT_EQ(save("lib:top", "top"), "saved");
+  EXPECT_EQ(fromSaved("import \"lib:top\" (up); up(1)"), "");
+}
+
+// -- The search (ModuleSearch) ------------------------------------------------
+
+class ModuleSearchTest : public ModuleHostTest {
+protected:
+  void SetUp() override {
+    ModuleHostTest::SetUp();
+    for (const auto *folder : {"own", "first", "second"})
+      fs::create_directories(library() / folder);
+  }
+  [[nodiscard]] std::string find(const std::string &path) const {
+    const xanadu::ModuleSearch search{
+        {library() / "first", library() / "second"}};
+    const auto found = search.find(path, library() / "own");
+    return found ? found->lexically_relative(library()).generic_string()
+                 : found.error();
+  }
+};
+
+TEST_F(ModuleSearchTest, TheFirstFolderWithTheSourceWins) {
+  add("second/geo.vql", "");
+  EXPECT_EQ(find("lib:geo"), "second/geo.vql");
+  add("first/geo.pl", "");
+  EXPECT_EQ(find("lib:geo"), "first/geo.pl");
+  add("own/geo.icn", "");
+  EXPECT_EQ(find("lib:geo"), "own/geo.icn");
+  EXPECT_EQ(find("geo"), "own/geo.icn");
+  add("second/deep/geo.vicon", "");
+  EXPECT_EQ(find("lib:deep/geo"), "second/deep/geo.vicon");
+}
+
+TEST_F(ModuleSearchTest, ASourceIsTakenBeforeAnySavedModule) {
+  add("first/geo/ops.nodes", "");
+  EXPECT_EQ(find("lib:geo"), "first/geo");
+  add("second/geo.vql", "");
+  EXPECT_EQ(find("lib:geo"), "second/geo.vql");
+}
+
+TEST_F(ModuleSearchTest, WhatIsNotAModuleIsNotFound) {
+  // A folder is a module only when one was saved in it.
+  add("first/geo/notes.txt", "");
+  EXPECT_THAT(find("lib:geo"), HasSubstr("no module \"lib:geo\""));
+  add("first/notes.txt", "");
+  EXPECT_THAT(find("lib:notes.txt"), HasSubstr("no module"));
+  add("second/geo.vql", "");
+  EXPECT_THAT(find("lib:../second/geo"), HasSubstr("no module"));
+  EXPECT_THAT(find("lib:"), HasSubstr("no module"));
+}
+
+TEST_F(ModuleSearchTest, AFilesPathIsItsPlaceInTheFolders) {
+  const xanadu::ModuleSearch search{{library() / "first"}};
+  EXPECT_EQ(search.pathOf(add("first/deep/mid.icn", "")), "lib:deep/mid");
+  EXPECT_EQ(search.pathOf(add("second/deep/mid.icn", "")), "lib:mid");
 }
 
 TEST(ModuleImportsTest, EveryLanguagesImportsAreRead) {

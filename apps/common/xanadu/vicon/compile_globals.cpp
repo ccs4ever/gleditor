@@ -6,9 +6,12 @@
  * An import runs none of a module's statements, so a variable that only they
  * set has no value there. A `global name := e` has one wherever its file is
  * used: each global has a procedure of its own, which every read calls first
- * and which evaluates e unless the global was given a value already. A global
- * is a binding like any other, so backtracking takes back what it was given
- * since, its first value too, which the next read then works out again.
+ * and which evaluates e unless the global was given a value already.
+ *
+ * Any other variable is a binding of the call that sets it, and goes when the
+ * call returns. A global is a cell of the module, which every procedure reads
+ * and writes. Backtracking takes back what it was given since, its first value
+ * too, which the next read then works out again.
  */
 #include "common/xanadu/vicon/compiler.hpp"
 
@@ -23,9 +26,6 @@ using zigzag::CellRef;
 using zigzag::vortex::OpcodeKind;
 
 namespace {
-
-/// The variable that says the global @p name was given a value.
-std::string markOf(const std::string &variable) { return "set " + variable; }
 
 std::unexpected<CompileFailure> refuse(std::string why,
                                        const SourceLocation loc) {
@@ -58,11 +58,33 @@ std::string Compiler::parameterName(const std::string &procedure,
 
 std::string Compiler::variableName(const std::string &name) const {
   if (isParameter(name)) return parameterName(*parametersOf_, name);
-  return scoped(scope_, isGlobal(name) ? globalReader(name) : name);
+  return scoped(scope_, name);
+}
+
+std::optional<CellRef> Compiler::heldName(const std::string &name) const {
+  if (const auto held = delayedName(name)) return held;
+  if (isGlobal(name)) return globalCells_.at(name).value;
+  return std::nullopt;
+}
+
+CellRef Compiler::emitHeldSet(const CellRef held, const CellRef value,
+                              const CellRef next) {
+  const CellRef set = mintOp(OpcodeKind::Value, "VICON_HELD_SET");
+  core_.bindInput(set, held);
+  core_.bindInput(set, plumbing().zero);
+  core_.bindInput(set, plumbing().negOne);
+  core_.bindInput(set, value);
+  spin(set, next);
+  return set;
+}
+
+bool Compiler::startsLater(const std::string &name) const {
+  // What a delayed expression read when it was made has its value.
+  return isGlobal(name) && globals_.at(name)->initial && !delayedName(name);
 }
 
 std::optional<CellRef> Compiler::ensuringCall(const std::string &name) {
-  if (!isGlobal(name) || !globals_.at(name)->initial) return std::nullopt;
+  if (!startsLater(name)) return std::nullopt;
   const auto reader = globalReader(name);
   if (delay_ != nullptr)
     delay_->calls.push_back(reader);
@@ -81,13 +103,8 @@ CellRef Compiler::emitEnsured(const std::string &name, const CellRef next) {
 }
 
 CellRef Compiler::emitSettled(const std::string &name, const CellRef next) {
-  if (!isGlobal(name) || !globals_.at(name)->initial) return next;
-  const CellRef mark = mintOp(OpcodeKind::Bind, "VICON_GLOBAL_SET");
-  core_.bindInput(mark, core_.arena().makeCell(markOf(variableName(name))));
-  core_.bindInput(mark, plumbing().one);
-  core_.bindInput(mark, plumbing().one);
-  spin(mark, next);
-  return mark;
+  if (!startsLater(name)) return next;
+  return emitHeldSet(globalCells_.at(name).given, plumbing().one, next);
 }
 
 std::expected<void, CompileFailure>
@@ -99,46 +116,34 @@ Compiler::emitGlobal(const GlobalDecl &decl) {
   procRes_                = procResultCells_.at(reader);
 
   // What it holds, handed back as a procedure's result is.
-  const CellRef held = arena.makeCell();
-  const CellRef read = mintOp(OpcodeKind::Resolve, "VICON_GLOBAL_READ");
-  core_.bindInput(read, arena.makeCell(variableName(decl.name)));
-  core_.bindOutput(read, held);
+  const auto &cells      = globalCells_.at(decl.name);
+  const CellRef read     = mintOp(OpcodeKind::Nop, "VICON_GLOBAL_READ");
   const Plumbing outer   = plumbing();
   plumbing().produceOut  = *procRes_;
   plumbing().produceCont = plumbing().retResolve;
-  spin(read, emitDeliver(held));
+  spin(read, emitDeliver(cells.value));
   plumbing_ = outer;
 
   CellRef entry = read;
   if (decl.initial) {
-    const CellRef known = arena.makeCell();
     const CellRef value = arena.makeCell();
     const CellRef depth = arena.makeCell();
-    const CellRef look  = mintOp(OpcodeKind::Resolve, "VICON_GLOBAL_KNOWN");
     const CellRef skip  = mintOp(OpcodeKind::Branch, "VICON_GLOBAL_SKIP");
     const CellRef start = mintOp(OpcodeKind::ChoiceDepth, "VICON_GLOBAL_DEPTH");
     // Its first result alone: nothing resumes the rest.
     const CellRef cut  = mintOp(OpcodeKind::Cut, "VICON_GLOBAL_CUT");
-    const CellRef bind = mintOp(OpcodeKind::Bind, "VICON_GLOBAL_INIT");
     const CellRef done = mintOp(OpcodeKind::Jump, "VICON_GLOBAL_DONE");
-    core_.bindInput(look, arena.makeCell(markOf(variableName(decl.name))));
-    core_.bindOutput(look, known);
-    core_.bindInput(skip, known);
+    core_.bindInput(skip, cells.given);
     core_.bindInput(skip, opref(read));
     core_.bindOutput(start, depth);
     core_.bindInput(cut, depth);
-    core_.bindInput(bind, arena.makeCell(variableName(decl.name)));
-    core_.bindInput(bind, value);
-    core_.bindInput(bind, plumbing().one);
     core_.bindInput(done, opref(read));
     const auto initial = emitBounded(*decl.initial, value, cut);
     if (!initial) return std::unexpected(initial.error());
-    spin(look, skip);
     spin(skip, start);
     spin(start, *initial);
-    spin(cut, bind);
-    spin(bind, emitSettled(decl.name, done));
-    entry = look;
+    spin(cut, emitHeldSet(cells.value, value, emitSettled(decl.name, done)));
+    entry = skip;
   }
   procRes_.reset();
   emitting_.reset();
@@ -168,13 +173,10 @@ Compiler::checkStandsAlone(const Program &program) const {
   for (const auto &statement : program.statements)
     if (statement)
       eachExpression(*statement, [&](const Expr &expr) {
-        const auto *set = std::get_if<EBinary>(&expr.node);
-        if (set == nullptr || (set->op != EBinary::Op::Assign &&
-                               set->op != EBinary::Op::RevAssign))
-          return;
-        if (const auto *name = std::get_if<EIdent>(&set->left->node);
-            name != nullptr && !globals_.contains(name->name))
-          stated.insert(name->name);
+        const auto *set = nameAssignment(expr);
+        if (set == nullptr) return;
+        const auto &name = std::get<EIdent>(set->left->node).name;
+        if (!globals_.contains(name)) stated.insert(name);
       });
   if (stated.empty()) return {};
   std::optional<CompileFailure> found;

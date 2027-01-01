@@ -8,16 +8,16 @@
  * reads a line at a time and prints "<value> : <type>" or a formatted error.
  */
 #include <argparse/argparse.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <optional>
 #include <sstream>
 #include <string>
-#include <string_view>
 
 #include "common/xanadu/frontend_runner.hpp"
 #include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
+#include "common/xanadu/script_runner.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 #include "common/xanadu/vortex/mesh_cli.hpp"
 #include "common/xanadu/zigzag/lens_repl.hpp"
@@ -25,10 +25,6 @@
 namespace {
 
 using xanadu::vlace::Driver;
-using xanadu::vlace::DriverResult;
-
-/// How the renderer writes the value of an action that returns nothing.
-constexpr std::string_view kUnitText = "Unit";
 
 std::string readFile(const std::string &path) {
   std::ifstream f(path);
@@ -40,66 +36,25 @@ std::string readFile(const std::string &path) {
   return ss.str();
 }
 
-/// Builds the modules @p source imports, or says why one cannot be.
+/// Builds the modules @p source, a file of @p folder, imports, or says why one
+/// cannot be.
 bool provideModules(const xanadu::ProgramModules &modules,
-                    const std::string &source, std::ostream &errors) {
-  const auto provided = modules.provide(xanadu::ModuleLanguage::Vlace, source);
+                    const std::string &source, std::ostream &errors,
+                    const std::filesystem::path &folder = {}) {
+  const auto provided =
+      modules.provide(xanadu::ModuleLanguage::Vlace, source, folder);
   if (!provided) errors << "vlace: " << provided.error() << "\n";
   return provided.has_value();
 }
 
-// Runs a single source string once. A program whose type is an IO action is
-// PERFORMED at the boundary (console wired to stdin/stdout), not rendered: the
-// pure run would force every operand of the description and could fault before
-// an earlier effect happened. The action's final value is then printed, as the
-// REPL of a typed IO language does, except `()` (Unit), which every
-// putStrLn-style program ends in and which carries nothing. Any other program
-// is evaluated and its value rendered. Returns the process exit code.
+/// Runs @p source, a file of @p folder, once. Returns the process exit code.
 int runOnce(Driver &driver, const xanadu::ProgramModules &modules,
-            const std::string &source) {
-  if (!provideModules(modules, source, std::cerr)) return 1;
-  const auto report = [&driver](const xanadu::vlace::DriverError &error) {
-    std::cerr << xanadu::namingTheRow(Driver::formatError(error),
-                                      driver.limitsInForce())
-              << "\n";
-  };
-  const auto type = driver.typeOf(source);
-  if (!type) {
-    report(type.error());
-    return 1;
-  }
-  // With type checking off there is no type to ask; the rendered description's
-  // IO. prefix is then the only sign, so the pure run is unavoidable.
-  std::optional<DriverResult> pure;
-  bool isIO = type->rfind("IO ", 0) == 0 || *type == "IO";
-  if (type->empty()) {
-    auto result = driver.run(source);
-    if (!result) {
-      report(result.error());
-      return 1;
-    }
-    isIO = result->value.rfind("IO.", 0) == 0;
-    pure = std::move(*result);
-  }
-  if (isIO) {
-    auto done = driver.runIO(source, std::cin, std::cout);
-    if (!done) {
-      report(done.error());
-      return 1;
-    }
-    if (done->value != kUnitText) std::cout << done->value << "\n";
-    return 0;
-  }
-  if (!pure) {
-    auto result = driver.run(source);
-    if (!result) {
-      report(result.error());
-      return 1;
-    }
-    pure = std::move(*result);
-  }
-  std::cout << pure->value << "\n";
-  return 0;
+            const std::string &source,
+            const std::filesystem::path &folder = {}) {
+  if (!provideModules(modules, source, std::cerr, folder)) return 1;
+  const xanadu::ScriptStreams streams{
+      .in = std::cin, .out = std::cout, .err = std::cerr};
+  return xanadu::runVlaceProgram(driver, source, streams) ? 0 : 1;
 }
 
 /// Takes a changed settings store's limits, for the runs to come.
@@ -239,7 +194,8 @@ int main(int argc, char *argv[]) {
 
   if (!file.empty()) {
     try {
-      return runOnce(driver, *modules, readFile(file));
+      return runOnce(driver, *modules, readFile(file),
+                     std::filesystem::path(file).parent_path());
     } catch (const std::exception &err) {
       std::cerr << "Error: " << err.what() << "\n";
       return 1;

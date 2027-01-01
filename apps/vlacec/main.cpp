@@ -8,11 +8,13 @@
  * is normative here and only skipped with --no-typecheck.
  */
 #include <argparse/argparse.hpp>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
 
+#include "common/xanadu/module_host.hpp"
 #include "common/xanadu/program_limits.hpp"
 #include "common/xanadu/vlace/driver.hpp"
 
@@ -64,6 +66,7 @@ int main(int argc, char *argv[]) {
       .implicit_value(true);
 
   xanadu::addLimitArguments(program);
+  xanadu::addModuleArguments(program);
 
   try {
     program.parse_args(argc, argv);
@@ -79,7 +82,9 @@ int main(int argc, char *argv[]) {
 
   auto source     = program.get<std::string>("--eval");
   const auto file = program.get<std::string>("file");
+  std::filesystem::path folder;
   if (source.empty() && !file.empty()) {
+    folder = std::filesystem::path(file).parent_path();
     try {
       source = readFile(file);
     } catch (const std::exception &err) {
@@ -94,9 +99,23 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
+  const auto modules = xanadu::ProgramModules::open(
+      xanadu::moduleOptionsOf(program), limits.get());
+  if (!modules) {
+    std::cerr << "vlacec: " << modules.error() << "\n";
+    return 1;
+  }
+  if (const auto provided =
+          modules->provide(xanadu::ModuleLanguage::Vlace, source, folder);
+      !provided) {
+    std::cerr << "vlacec: " << provided.error() << "\n";
+    return 1;
+  }
+
   Driver driver;
   driver.withTypeChecking(!program.get<bool>("--no-typecheck"))
-      ->withLimits(limits.get());
+      ->withLimits(limits.get())
+      ->onWorker(modules->worker());
 
   auto result = driver.run(source);
   if (!result) {
