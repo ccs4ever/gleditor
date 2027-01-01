@@ -284,6 +284,9 @@ Maybe lowerIndexing(LowerContext &ctx, const IndexingExpr &expr) {
   if (expr.indices().size() > 1) {
     refuse(kIndexMultiDim);
   }
+  if (!expr.indices().front()) {
+    throw std::invalid_argument("VPL indexing has an index missing");
+  }
 
   // Computed positions get the same whole-number test a literal count does,
   // so 1.0 and 4÷2 index and 3÷2 is the DOMAIN ERROR that [1.5] is.

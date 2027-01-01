@@ -660,16 +660,26 @@ Token Parser::takeVerb() {
   return out;
 }
 
+void Parser::close(const TokenKind closing, const Token &open) {
+  if (match(closing)) return;
+  throw std::runtime_error(
+      "Expected '" + std::string(closing == TokenKind::RParen ? ")" : "]") +
+      "' for the '" + std::string(open.text) + "' at line " +
+      std::to_string(open.location.line) + ", column " +
+      std::to_string(open.location.column));
+}
+
 std::shared_ptr<AstNode> Parser::parseBrackets(std::shared_ptr<AstNode> node,
                                                const std::string *name) {
   const auto location = node->location();
-  for (; match(TokenKind::LBracket); name = nullptr) {
+  for (; check(TokenKind::LBracket); name = nullptr) {
+    const Token open = advance();
     std::vector<std::shared_ptr<AstNode>> indices;
     if (!check(TokenKind::RBracket)) {
       indices.push_back(parseSubExpr());
       while (match(TokenKind::Semicolon)) indices.push_back(parseSubExpr());
     }
-    match(TokenKind::RBracket);
+    close(TokenKind::RBracket, open);
     // Brackets after the first are on what the call answers.
     if (name != nullptr) noteCall(*name, indices.size());
     node = std::make_shared<IndexingExpr>(location, std::move(node),
@@ -729,22 +739,10 @@ std::shared_ptr<AstNode> Parser::parsePrimary() {
 
   if (match(TokenKind::LParen)) {
     auto inner = parseSubExpr();
-    match(TokenKind::RParen);
-
+    close(TokenKind::RParen, tok);
+    if (!inner) return nullptr;
     // Parenthesized expression could also be indexed: (expr)[index]
-    while (match(TokenKind::LBracket)) {
-      std::vector<std::shared_ptr<AstNode>> indices;
-      if (!check(TokenKind::RBracket)) {
-        indices.push_back(parseSubExpr());
-        while (match(TokenKind::Semicolon)) {
-          indices.push_back(parseSubExpr());
-        }
-      }
-      match(TokenKind::RBracket);
-      inner = std::make_shared<IndexingExpr>(tok.location, inner,
-                                             std::move(indices));
-    }
-    return inner;
+    return parseBrackets(std::move(inner), nullptr);
   }
 
   return nullptr;

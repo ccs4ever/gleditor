@@ -375,7 +375,7 @@ std::span<const FoundFault> vplFound() {
       FoundFault{"an index that is not finished crashes the program",
                  "`v[` with nothing after it reads through a null pointer, so "
                  "typing it at the prompt ends the session.",
-                 "v ← 1 2\nv[\n", rejected()},
+                 "v ← 1 2\nv[\n", rejected(), false},
       FoundFault{"an element beside a value loses the value",
                  "In a list of values, one picked out of a row stands for the "
                  "rest of its row: this gives 6 7.",
@@ -412,7 +412,7 @@ std::span<const FoundFault> vplFound() {
           "`~` takes 0 and 1; 2 gives 0 where `⍸` says that it is wrong.",
           "~ 2\n", fails("domain error")},
       FoundFault{"a bracket that is not closed", "It is read as if it were.",
-                 "(1 2\n", rejected()},
+                 "(1 2\n", rejected(), false},
   };
   return kFound;
 }
