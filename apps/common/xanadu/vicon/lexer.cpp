@@ -220,7 +220,7 @@ Token Lexer::scanNumber() {
     }
     const int radix = static_cast<int>(num.intValue);
     scanner_.advanceChar(); // the 'r'
-    std::uint64_t value = 0;
+    std::int64_t value = 0;
     for (;;) {
       const auto digit = radixDigitValue(scanner_.peekChar());
       if (!digit) {
@@ -232,11 +232,16 @@ Token Lexer::scanNumber() {
         t.stringValue = "digit out of range for radix literal";
         return t;
       }
-      value = value * static_cast<std::uint64_t>(radix) +
-              static_cast<std::uint64_t>(*digit);
+      if (__builtin_mul_overflow(value, radix, &value) ||
+          __builtin_add_overflow(value, static_cast<std::int64_t>(*digit),
+                                 &value)) {
+        Token t       = makeToken(TokenKind::Error, loc, start);
+        t.stringValue = "integer literal out of range";
+        return t;
+      }
     }
     Token t    = makeToken(TokenKind::IntegerLiteral, loc, start);
-    t.intValue = static_cast<std::int64_t>(value);
+    t.intValue = value;
     return t;
   }
 
