@@ -159,7 +159,6 @@ inline constexpr std::string_view kAgentDimensionNames[] = {
     "d.host-spawn",
     "d.host-consume",
     "d.host-effectcall",
-    "d.host-capcall",
     "d.host-meta",
     "d.host-membercall",
     "d.var-slot",
@@ -220,6 +219,11 @@ seedLineageStore(std::string_view sealed, const Scroll &from,
                  const std::map<std::string, Scroll> &scrolls,
                  const ContentSource *source,
                  const DocumentId *documentId = nullptr);
+
+/// The most cells a program's image may have in its lineage store: as many as a
+/// local run grants an agent. One handler of a few statements takes a few
+/// thousand.
+inline constexpr std::uint32_t kProgramImageCells = 1'000'000;
 
 /// The one-time program-rooted promote — how an unsealed compile arena's
 /// image band reaches the lineage store (adoptOpRecords,

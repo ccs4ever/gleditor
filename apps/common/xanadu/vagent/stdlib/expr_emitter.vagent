@@ -1194,7 +1194,12 @@ agent ExprEmitter {
       // guard stays segment-private, so the make_cell host step after it
       // could not resolve it.
       xcres := run(codeopt)
-      xo := make_cell(xcres)
+      // A run that answers nothing leaves a cell that holds nothing.
+      if xcres then {
+        xo := make_cell(xcres)
+      } else {
+        xo := make_cell(none)
+      }
     }
     push_result()
   }

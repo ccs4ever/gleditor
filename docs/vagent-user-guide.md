@@ -432,6 +432,9 @@ Every delivered event also exposes these implicit fields, which a declaration ca
 | `time: Time`    | The turn's time.                                             |
 | `ordinal: Int`  | Emitter's emission counter.                                  |
 
+The lineage engine fills `source` and `ordinal`. It refuses code that reads `space` or `time`, which
+it does not keep yet.
+
 A handler's bracketed guard is a test before the body. It must be **pure**: it cannot change state
 or stage actions, including through helpers it calls. Numeric comparisons such as `a.severity > 5`
 succeed when they match; the next section explains this success test in detail. Priority sorts
@@ -820,8 +823,11 @@ comparison fails, `|` tries `value` instead. It needs no `: Int` either: a `def`
 type takes the type of the value its body produces. A `def` that calls itself must still declare it.
 Set with value 9 stores 5. Set with value -2 fails the precondition and leaves the previous field
 unchanged. A contract violation is ordinary call/statement failure with cause `contract`, not a
-language exception that stops the actor. Since `store` writes a field, it is not callable from a
-pure condition or an answer. The purity restriction follows calls transitively.
+language exception that stops the actor. The contract that a capacity gives a method is checked on
+each call of it too, whichever skill provides the method. Since `store` writes a field, it is not
+callable from a pure condition or an answer. The purity restriction follows calls transitively.
+
+A `def` may call itself, or another that calls it back, and each call has its own locals.
 
 ### Values computed only when they are used
 
@@ -1507,12 +1513,13 @@ agent Scaling {
 }
 ```
 
-The fields become 4 and 6. `vagent run` compiles a skill's method only with its capacity in front
-and as a statement of its own, `first := Scale.adjust(2)`; it refuses the shorter call above.
-Installing Triple removes the conflicting Double skill first. A skill can implement several
-capacities, with one shared field frame; replacement removes the conflicting skill whole rather than
-splitting its capacities. Uninstalling does not resurrect an earlier skill. A skill may use other
-capacities and has `on install`/`on uninstall` lifecycle blocks.
+The fields become 4 and 6. `adjust(2)` and `Scale.adjust(2)` are the same call, and either may stand
+wherever a value does. A method or `def` that sends an event or acts on the host in another way is
+called in a statement of its own, or as the whole value of a `let` or an assignment. Installing
+Triple removes the conflicting Double skill first. A skill can implement several capacities, with
+one shared field frame; replacement removes the conflicting skill whole rather than splitting its
+capacities. Uninstalling does not resurrect an earlier skill. A skill may use other capacities and
+has `on install`/`on uninstall` lifecycle blocks.
 
 An effect method is different from these ordinary calls:
 

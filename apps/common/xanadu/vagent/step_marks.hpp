@@ -41,7 +41,6 @@ enum class HostVerb : std::uint8_t {
   Spawn,
   Consume,
   EffectCall,
-  CapCall,
   /// A §5.2 spine step calling a `std:meta` verb; the step's `verb`
   /// record names which one.
   Meta,
@@ -62,8 +61,7 @@ inline constexpr std::array<std::string_view, kHostVerbCount>
         "d.host-await",      "d.host-achieve", "d.host-tell",
         "d.host-untell",     "d.host-stop",    "d.host-ask",
         "d.host-drop",       "d.host-spawn",   "d.host-consume",
-        "d.host-effectcall", "d.host-capcall", "d.host-meta",
-        "d.host-membercall",
+        "d.host-effectcall", "d.host-meta",    "d.host-membercall",
 };
 
 /// The other role dimensions this file owns, appended to the agent filing set

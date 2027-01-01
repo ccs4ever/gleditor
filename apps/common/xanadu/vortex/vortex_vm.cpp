@@ -4155,6 +4155,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
             core_.arena().link(frame, dims.vars, zigzag::Posward, *saved));
       }
 
+      keepBodyLocals(frame, head);
+
       // Bind each value by its parameter's +d.name label — #BIND's
       // name-keyed +d.vars/+d.values channel so the callee's #RESOLVE
       // prologue reads them verbatim; labelOf's argN fallback stands
@@ -4945,6 +4947,7 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
             core_.arena().link(*cursor, core_.dims().vars, false, callerVars));
         zigzag::expectWritten(
             core_.arena().link(*cursor, core_.dims().stack, false, nextStack));
+        restoreBodyLocals(*frame);
         setCursorOpcode(*cursor, *returnOp);
         jumped = true;
       }
@@ -4952,16 +4955,22 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Bind: {
-    // #BIND name val: binds var in cursor's scope (+d.vars and +d.values)
+    // #BIND name val [whole]: binds var in cursor's scope (+d.vars and
+    // +d.values). With a third operand of true, it keeps all that the register
+    // holds, such as the cell it refers to, and not its value alone.
     if (inputs.size() >= 2 && cursor) {
       std::string varName = std::holds_alternative<std::string>(inputs[0])
                                 ? std::get<std::string>(inputs[0])
                                 : std::to_string(requireInteger(inputs[0]));
       CellRef varCell     = core_.arena().makeCell(varName);
       CellRef valCell     = core_.arena().makeCell();
-      core_.writeValue(valCell, 0, std::nullopt, inputs[1]);
+      if (inputs.size() == 3 && inputs[2] == CellValue{true})
+        copyRegister(runtimeSlot(inputsOf(opcode)[1]), valCell);
+      else
+        core_.writeValue(valCell, 0, std::nullopt, inputs[1]);
       if (const auto from = resolveCell(inputsOf(opcode), {}, cellReferences_,
-                                        1, core_.arena()))
+                                        1, core_.arena());
+          from && inputs.size() == 2)
         if (const auto origin = core_.originOf(*from))
           core_.setOrigin(valCell, *origin);
       zigzag::expectWritten(
@@ -4983,7 +4992,8 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
     break;
   }
   case OpcodeKind::Resolve: {
-    // #RESOLVE name: finds var in cursor's scope
+    // #RESOLVE name [whole]: finds var in cursor's scope. With a second
+    // operand of true, it gives back all that a #BIND of this form kept, once.
     if (!inputs.empty() && cursor) {
       std::string varName = std::holds_alternative<std::string>(inputs[0])
                                 ? std::get<std::string>(inputs[0])
@@ -4999,6 +5009,14 @@ ExecutionResult VortexVM::runOpcodeBody(OpcodeKind kind, CellRef opcode,
           zigzag::firstOf(zigzag::rankAfter(arena, *cursor, core_.dims().vars) |
                           std::views::filter(bound))
               .and_then(zigzag::hop(arena, core_.dims().values));
+      if (inputs.size() == 2 && inputs[1] == CellValue{true}) {
+        if (held) {
+          copyRegister(*held, outputsOf(opcode).front());
+          // Every choice point copies the tables of what registers hold.
+          eraseBackingKey(*held);
+        }
+        break;
+      }
       outputs.push_back(held ? core_.render(*held).value() : CellValue{false});
       if (held) resolvedOrigin_ = core_.originOf(*held);
     }

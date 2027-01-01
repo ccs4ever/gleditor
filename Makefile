@@ -849,6 +849,11 @@ TEST_SUPPORT_SRCS := tests/support/xdg_guard.cpp tests/support/scratch_dir.cpp
 LIB_TEST_SRCS    += $(TEST_SUPPORT_SRCS)
 ZIGZAG_TEST_SRCS += $(TEST_SUPPORT_SRCS)
 XUZZ_TEST_SRCS   += $(TEST_SUPPORT_SRCS)
+# The VAgent language fuzzer: its programs, its model and its checks, which
+# xuzz_test and vagent-fuzz share.
+VAGENT_LANGUAGE_SRCS := $(addprefix tests/fuzz/,vagent_language.cpp vagent_language_model.cpp vagent_language_check.cpp vagent_language_found.cpp)
+XUZZ_TEST_SRCS   += $(VAGENT_LANGUAGE_SRCS)
+VAGENT_FUZZ_OBJS := $(call obj,tools/vagent-fuzz.cpp $(VAGENT_LANGUAGE_SRCS))
 # The fuzzers of VQL, Vicon, Vprolog, VLACE and VPL: their programs, models and
 # checks, which xuzz_test and language-fuzz share.
 LANGUAGE_FUZZ_SRCS := $(addprefix tests/fuzz/languages/,frame.cpp found.cpp vicon.cpp vlace.cpp vpl.cpp vprolog.cpp vql.cpp)
@@ -968,7 +973,7 @@ ALL_OBJS := $(sort $(LIB_OBJS) $(GLEDITOR_OBJS) $(XUDU_CORE_OBJS) $(XUZZ_OBJS) \
 	$(GENERATE_SAMPLE_XANADOCS_OBJS) $(VQUERYC_OBJS) $(VQUERY_OBJS) $(VPROLOG_OBJS) $(VPLC_OBJS) $(VPL_OBJS) $(VLACE_OBJS) $(VLACEC_OBJS) $(VICON_OBJS) $(VICONC_OBJS) $(VAGENT_OBJS) $(VAGENT_NATIVE_HOST_OBJS) \
 	$(UI_TEXT_BASELINE_OBJS) $(VQL_RANK_BENCH_OBJS) $(PERF_PROBE_OBJS) \
 	$(PERF_PROBE_COUNT_OBJ) $(LINK_STRESS_OBJS) $(SPIKE_OBJS) \
-	$(LANGUAGE_FUZZ_OBJS))
+	$(VAGENT_FUZZ_OBJS) $(LANGUAGE_FUZZ_OBJS))
 ALL_OBJ_DIRS := $(sort $(OBJDIR)/ $(OBJDIR)/tmp/ $(dir $(ALL_OBJS)))
 DEPS := $(sort $(patsubst %.o,%.dep,$(ALL_OBJS)))
 JFILES := $(sort $(patsubst %.o,%.j,$(ALL_OBJS)))
@@ -1433,6 +1438,11 @@ $(OBJDIR)/vicon: $(VICON_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)
 .PHONY: viconc
 viconc: $(OBJDIR)/viconc
 $(OBJDIR)/viconc: $(VICONC_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
+	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
+
+.PHONY: vagent-fuzz
+vagent-fuzz: $(OBJDIR)/vagent-fuzz
+$(OBJDIR)/vagent-fuzz: $(VAGENT_FUZZ_OBJS) $(XUDU_CORE_OBJS) $(COMMON_UI_TUI_OBJS) $(OBJDIR)/src/mimetype.o $(OBJDIR)/src/source_grounder.o $(OBJDIR)/src/ui/focus_manager.o $(OBJDIR)/src/enfilade/layoutfilade.o
 	$(CXX) $(LDFLAGS) -o $@ $^ $(XUDU_LIBS)
 
 .PHONY: language-fuzz

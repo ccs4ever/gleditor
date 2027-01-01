@@ -413,6 +413,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     CellRef head;
   };
   std::string spineError;
+  // The cells of the `let`s of the spine whose step runs now (§5.2).
+  std::vector<CellRef> spineLets;
 
   std::function<bool(CellRef, const std::vector<CellValue> &,
                      std::optional<SpineTail> *)>
@@ -436,6 +438,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     };
     const CellRef bindAgent =
         arena.linked(step, stateAg, Posward).value_or(agentCell);
+    // A step may keep its result in a cell of its own, a `let`'s.
+    const auto storeSlot = [&](const CellValue &value) {
+      const auto slot = field("slot");
+      const auto cell = slot ? referentOf(arena, *slot) : std::nullopt;
+      if (cell) std::ignore = core.writeValue(*cell, 0, std::nullopt, value);
+      return cell.has_value();
+    };
 
     if (verb == HostVerb::Meta) {
       const auto verbCell = field("verb");
@@ -448,10 +457,9 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
           if (const auto v = arena.linked(*rec, dims.values, Posward)) {
             const auto kindStr = arena.textOf(*v);
             if (kindStr == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
-                const auto outcome =
-                    meta.runFragment(static_cast<CellRef>(*headRef), spineArgs,
-                                     cursor, kEmitCycleBudget);
+              if (const auto headRef = referentOf(arena, argCell)) {
+                const auto outcome = meta.runFragment(*headRef, spineArgs,
+                                                      cursor, kEmitCycleBudget);
                 if (outcome.refusal == MetaRunOutcome::Refusal::None &&
                     outcome.produced && outcome.result) {
                   return *outcome.result;
@@ -688,6 +696,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
         }
       }
 
+      if (resVal && storeSlot(*resVal)) return true;
       auto boundVarCell = field("out");
       if (!boundVarCell) boundVarCell = field("result");
       if (boundVarCell && resVal) {
@@ -702,11 +711,10 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
 
     if (verb == HostVerb::MemberCall) {
       const auto targetCell = field("target");
-      const auto symNum     = targetCell ? arena.asInt64(*targetCell)
-                                         : std::optional<std::int64_t>{};
-      if (!symNum) return false;
-      const auto symCell    = static_cast<CellRef>(*symNum);
-      const auto methodCell = arena.linked(symCell, dims.values, Posward);
+      const auto symbol =
+          targetCell ? referentOf(arena, *targetCell) : std::nullopt;
+      if (!symbol) return false;
+      const auto methodCell = arena.linked(*symbol, dims.values, Posward);
       if (!methodCell || !arena.contains(*methodCell)) return false;
 
       const auto evalMemberArg = [&](CellRef argCell) -> CellValue {
@@ -715,14 +723,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
           if (const auto v = arena.linked(*rec, dims.values, Posward)) {
             const auto kind = arena.textOf(*v);
             if (kind == "slot") {
-              if (const auto slotRef = arena.asInt64(argCell)) {
-                return meta.factValue(static_cast<CellRef>(*slotRef));
+              if (const auto slotRef = referentOf(arena, argCell)) {
+                return meta.factValue(*slotRef);
               }
             } else if (kind == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
-                const auto outcome =
-                    meta.runFragment(static_cast<CellRef>(*headRef), spineArgs,
-                                     cursor, kEmitCycleBudget);
+              if (const auto headRef = referentOf(arena, argCell)) {
+                const auto outcome = meta.runFragment(*headRef, spineArgs,
+                                                      cursor, kEmitCycleBudget);
                 if (outcome.refusal == MetaRunOutcome::Refusal::None &&
                     outcome.produced && outcome.result) {
                   return *outcome.result;
@@ -731,10 +738,7 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
             }
           }
         }
-        if (const auto n = arena.asInt64(argCell)) return CellValue{*n};
-        if (const auto d = arena.asDouble(argCell)) return CellValue{*d};
-        if (const auto b = arena.asBool(argCell)) return CellValue{*b};
-        return CellValue{std::string{arena.textOf(argCell)}};
+        return meta.factValue(argCell);
       };
 
       std::vector<CellValue> callArgs;
@@ -746,7 +750,18 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
       }
 
       std::optional<SpineTail> tail;
-      if (!runSpine(*methodCell, callArgs, &tail)) return false;
+      // The callee may be the caller again, on the same cells.
+      std::vector<std::pair<CellRef, CellValue>> saved;
+      for (const CellRef cell : spineLets)
+        if (const auto value = core.render(cell))
+          saved.emplace_back(cell, *value);
+      const auto lets = std::exchange(spineLets, {});
+      const bool ran  = runSpine(*methodCell, callArgs, &tail);
+      spineLets       = lets;
+      for (const auto &[cell, value] : saved)
+        std::ignore = core.writeValue(cell, 0, std::nullopt, value);
+      if (!ran) return false;
+      if (tail && storeSlot(tail->value)) return true;
       auto boundVarCell = field("out");
       if (!boundVarCell) boundVarCell = field("result");
       if (!boundVarCell || !tail) return true;
@@ -770,12 +785,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
     if (const auto lrec = varsRecord(arena, core, clause, "lets", false)) {
       if (const auto lchain = arena.linked(*lrec, dims.values, Posward)) {
         for (const CellRef lv : zigzag::rankAfter(arena, *lchain, dims.step)) {
-          if (const auto idx = arena.asInt64(lv)) {
-            letCells.push_back(static_cast<CellRef>(*idx));
-          }
+          if (const auto cell = referentOf(arena, lv))
+            letCells.push_back(*cell);
         }
       }
     }
+
+    spineLets = letCells;
 
     for (const CellRef member : zigzag::rankAfter(arena, clause, dims.step)) {
       if (const auto grec = varsRecord(arena, core, member, "guard", false)) {
@@ -783,14 +799,13 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
           bool skip = false;
           for (const CellRef gv :
                zigzag::rankAfter(arena, *gchain, dims.step)) {
-            const auto head = arena.asInt64(gv);
+            const auto head = referentOf(arena, gv);
             if (!head) continue;
-            const auto outcome = meta.runFragment(
-                static_cast<CellRef>(*head), args, cursor, kEmitCycleBudget);
+            const auto outcome =
+                meta.runFragment(*head, args, cursor, kEmitCycleBudget);
             if (outcome.refusal != MetaRunOutcome::Refusal::None) {
               spineError = std::format(
-                  "guard [{}]: {}",
-                  meta.labelOf(static_cast<CellRef>(*head)).value_or("?"),
+                  "guard [{}]: {}", meta.labelOf(*head).value_or("?"),
                   outcome.detail.empty() ? "guard fragment refused"
                                          : outcome.detail);
               return false;
@@ -805,21 +820,8 @@ InlangEmitResult runInlangEmitter(zigzag::ArenaManifold &arena,
         }
       }
 
-      if (const auto hostVerb = marks.verbOf(arena, member)) {
-        const bool memberCall = *hostVerb == HostVerb::MemberCall;
-        std::vector<std::pair<CellRef, CellValue>> saved;
-        if (memberCall) {
-          for (const CellRef lc : letCells) {
-            if (const auto v = core.render(lc)) saved.emplace_back(lc, *v);
-          }
-        }
-        const bool ok = runHostStep(member, args);
-        if (memberCall) {
-          for (const auto &[lc, v] : saved) {
-            std::ignore = core.writeValue(lc, 0, std::nullopt, v);
-          }
-        }
-        if (!ok) return false;
+      if (marks.verbOf(arena, member)) {
+        if (!runHostStep(member, args)) return false;
       } else {
         const auto outcome =
             meta.runFragment(member, args, cursor, kEmitCycleBudget);
