@@ -195,7 +195,7 @@ std::span<const FoundFault> vprologFound() {
                  gives("X = 97"), false},
       FoundFault{"a text is not a string",
                  "\"a\" is read as an atom, so string/1 fails on it.",
-                 "?- string(\"a\").\n", gives("true")},
+                 "?- string(\"a\").\n", gives("true"), false},
   };
   return kFound;
 }

@@ -85,6 +85,8 @@ struct KeptTerm {
     std::vector<std::size_t> streams;
     bool reference{false};
     bool lazy{false};
+    /// Whether the text in `value` is a string (string_mark.hpp).
+    bool string{false};
     std::shared_ptr<const KeptHandle> handle;
   };
   std::vector<Node> nodes;

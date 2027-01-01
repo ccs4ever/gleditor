@@ -18,6 +18,7 @@
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/path_cells.hpp"
 #include "common/xanadu/vortex/shape_cells.hpp"
+#include "common/xanadu/vortex/string_mark.hpp"
 #include "common/xanadu/vortex/view_cells.hpp"
 
 namespace zigzag::vortex {
@@ -337,7 +338,8 @@ private:
       node().reference = true;
       return attach(at, *named, captured);
     }
-    node().value = core_.render(cell).value_or(CellValue{Absent{}});
+    node().value  = core_.render(cell).value_or(CellValue{Absent{}});
+    node().string = isString(core_, cell);
     // A term is made again with its arguments, and any other cell that has
     // links with what they lead to. The value stands beside one that stays, in
     // case the call wrote another there.
@@ -770,6 +772,7 @@ CellRef mintTerm(VortexVM &vm, VortexCore &core, const KeptTerm &kept,
     } else if (node.args.empty()) {
       made[at] = arena.makeCell();
       core.writeValue(*made[at], 0, std::nullopt, *node.value);
+      if (node.string) markString(core, *made[at]);
     } else {
       std::vector<zigzag::Argument> args;
       args.reserve(node.args.size());

@@ -34,6 +34,7 @@
 
 #include "common/xanadu/vortex/logic_clause_index.hpp"
 #include "common/xanadu/vortex/logic_compile.hpp"
+#include "common/xanadu/vortex/string_mark.hpp"
 #include "common/xanadu/zigzag/cell_views.hpp"
 
 namespace zigzag::vortex::logic {
@@ -436,7 +437,9 @@ CellRef emitTermTracked(CompileContext &ctx, FrameScope &scope, Chain &chain,
     default:
       break;
     }
-    return emitConstant(ctx, chain, arena.textOf(*actual));
+    const CellRef text = emitConstant(ctx, chain, arena.textOf(*actual));
+    if (isString(ctx.core, *actual)) markString(ctx.core, text);
+    return text;
   }
 
   std::vector<CellRef> inputs;
