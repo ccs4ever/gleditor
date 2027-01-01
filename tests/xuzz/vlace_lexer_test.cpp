@@ -189,4 +189,34 @@ TEST(VlaceLexerTest, ACharacterByItsNumber) {
     EXPECT_EQ(Lexer(wrong).nextToken().kind, TokenKind::Error) << wrong;
 }
 
+TEST(VlaceLexerTest, ACharacterAsItIs) {
+  Lexer lex("'\xC3\xA9' '\xE2\x82\xAC' '\xF0\x9F\x98\x80' 'a'");
+  for (const auto &[code, text] :
+       {std::pair{0xE9, "\xC3\xA9"}, std::pair{0x20AC, "\xE2\x82\xAC"},
+        std::pair{0x1F600, "\xF0\x9F\x98\x80"}, std::pair{'a' + 0, "a"}}) {
+    const auto token = lex.nextToken();
+    EXPECT_EQ(token.kind, TokenKind::CharLiteral) << text;
+    EXPECT_EQ(token.intValue, code);
+    EXPECT_EQ(token.stringValue, text);
+  }
+  // Two characters, and bytes that are none.
+  for (const std::string_view wrong :
+       {"'ab'", "'\xC3\xA9x'", "'\xC3'", "'\xA9'", "'\xC0\x80'",
+        "'\xED\xA0\x80'", "'\xF4\x90\x80\x80'", "'\xFF'"})
+    EXPECT_EQ(Lexer(wrong).nextToken().kind, TokenKind::Error) << wrong;
+}
+
+TEST(VlaceLexerTest, ATextNamesCharactersByTheirNumber) {
+  Lexer lex(R"("caf\u00e9 \u20AC\n" "\\u0041")");
+  EXPECT_EQ(lex.nextToken().stringValue, "caf\xC3\xA9 \xE2\x82\xAC\n");
+  EXPECT_EQ(lex.nextToken().stringValue, "\\u0041");
+  for (const std::string_view wrong :
+       {R"("\u12")", R"("\u")", R"("\uzzzz")", R"("\ud800")"}) {
+    const auto token = Lexer(wrong).nextToken();
+    EXPECT_EQ(token.kind, TokenKind::Error) << wrong;
+    EXPECT_NE(token.stringValue.find("four hexadecimal digits"),
+              std::string::npos);
+  }
+}
+
 } // namespace

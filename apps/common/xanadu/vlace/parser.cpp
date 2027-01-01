@@ -135,10 +135,21 @@ bool Parser::match(TokenKind k) {
   return false;
 }
 
+std::optional<ParseError> Parser::lexicalError() const {
+  if (!check(TokenKind::Error)) return std::nullopt;
+  return ParseError{.code = CompileError::LexicalError,
+                    .detail =
+                        cur_.stringValue.empty()
+                            ? "unexpected '" + std::string(cur_.text) + "'"
+                            : cur_.stringValue,
+                    .loc = cur_.loc};
+}
+
 std::expected<Token, ParseError> Parser::expect(TokenKind k, const char *what) {
   if (cur_.kind == k) {
     return advance();
   }
+  if (auto lexical = lexicalError()) return std::unexpected(*lexical);
   return err(CompileError::UnexpectedToken,
              std::string("expected ") + what + ", got '" +
                  std::string(tokenKindName(cur_.kind)) + "'",
@@ -371,6 +382,8 @@ std::expected<Expr, ParseError> Parser::parseExpressionOnly() {
 std::expected<void, ParseError> Parser::expectEnd() {
   match(TokenKind::Semicolon);
   if (check(TokenKind::EndOfFile)) return {};
+  if (check(TokenKind::Error) && !cur_.stringValue.empty())
+    return std::unexpected(*lexicalError());
   return err(check(TokenKind::Error) ? CompileError::LexicalError
                                      : CompileError::UnexpectedToken,
              "unexpected '" + std::string(cur_.text) +
@@ -994,6 +1007,7 @@ std::expected<Expr, ParseError> Parser::parseAtom() {
     return desugarList(std::move(elems), loc);
   }
   default:
+    if (auto lexical = lexicalError()) return std::unexpected(*lexical);
     return err(CompileError::UnexpectedToken,
                std::string("unexpected '") +
                    std::string(tokenKindName(cur_.kind)) +

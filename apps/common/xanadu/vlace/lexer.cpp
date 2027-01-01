@@ -91,15 +91,6 @@ TokenKind reservedSymbolKind(std::string_view s) {
   return TokenKind::Operator;
 }
 
-/// @p c, a character that four hexadecimal digits can name, in UTF-8.
-std::string utf8(const char32_t c) {
-  const auto byte = [](const char32_t bits) { return static_cast<char>(bits); };
-  if (c < 0x80) return {byte(c)};
-  if (c < 0x800) return {byte(0xC0 | (c >> 6)), byte(0x80 | (c & 0x3F))};
-  return {byte(0xE0 | (c >> 12)), byte(0x80 | ((c >> 6) & 0x3F)),
-          byte(0x80 | (c & 0x3F))};
-}
-
 /// Whether a token of @p kind is the end of a value: what follows it is an
 /// operator or an argument, never the sign of a literal.
 bool endsValue(const TokenKind kind) {
@@ -242,24 +233,31 @@ Token Lexer::scanNumber() {
 Token Lexer::scanString() {
   const SourceLocation loc = currentLocation();
   advanceChar(); // consume the opening quote; scanQuotedString expects this.
-  const ScannedString str = scanQuotedString('"');
+  const ScannedString str = scanQuotedString('"', true);
   Token t = makeToken(str.success ? TokenKind::StringLiteral : TokenKind::Error,
                       str.text, loc);
-  t.stringValue = str.value;
+  t.stringValue = str.success ? str.value : str.errorMessage;
   return t;
 }
 
-std::optional<char32_t> Lexer::scanUnicodeEscape() {
-  constexpr std::size_t length = 4;
-  const auto digits            = source().substr(position(), length);
-  std::uint32_t code           = 0;
-  const auto *const end        = digits.data() + digits.size();
-  const auto read              = std::from_chars(digits.data(), end, code, 16);
-  // A surrogate is half of a pair and no character by itself.
-  if (digits.size() != length || read.ec != std::errc{} || read.ptr != end ||
+std::optional<char32_t> Lexer::scanCharacter() {
+  const auto lead = static_cast<unsigned char>(*advanceChar());
+  if (lead < 0x80) return lead;
+  // How many bytes follow, and the least number that needs as many.
+  const auto [more, least] = lead >= 0xF0   ? std::pair{3, 0x10000U}
+                             : lead >= 0xE0 ? std::pair{2, 0x800U}
+                                            : std::pair{1, 0x80U};
+  std::uint32_t code       = lead & (0x3FU >> more);
+  for (int i = 0; i < more; ++i) {
+    const auto next = peekChar();
+    const auto bits = static_cast<unsigned char>(next.value_or(0));
+    if ((bits & 0xC0U) != 0x80U) return std::nullopt;
+    code = (code << 6) | (bits & 0x3FU);
+    advanceChar();
+  }
+  if (lead < 0xC0 || lead > 0xF4 || code < least || code > 0x10FFFF ||
       (code >= 0xD800 && code <= 0xDFFF))
     return std::nullopt;
-  for (std::size_t i = 0; i < length; ++i) advanceChar();
   return static_cast<char32_t>(code);
 }
 
@@ -307,8 +305,7 @@ Token Lexer::scanChar() {
       break;
     case 'u':
       named = scanUnicodeEscape();
-      if (!named)
-        return refused("\\u needs the four hexadecimal digits of a character");
+      if (!named) return refused(std::string{badUnicodeEscape});
       value = utf8(*named);
       break;
     default:
@@ -316,17 +313,16 @@ Token Lexer::scanChar() {
       break;
     }
   } else {
-    value.push_back(advanceChar().value());
+    const std::size_t written = position();
+    named                     = scanCharacter();
+    if (!named) return refused("this is no character in UTF-8");
+    value = source().substr(written, position() - written);
   }
-  Token t;
-  if (peekChar() == '\'') {
-    advanceChar();
-    t = makeToken(TokenKind::CharLiteral,
-                  source().substr(start, position() - start), loc);
-  } else {
-    t = makeToken(TokenKind::Error, source().substr(start, position() - start),
-                  loc);
-  }
+  if (peekChar() != '\'')
+    return refused("expected a single character and the closing quote");
+  advanceChar();
+  Token t       = makeToken(TokenKind::CharLiteral,
+                            source().substr(start, position() - start), loc);
   t.stringValue = value;
   if (named) {
     t.intValue = static_cast<std::int64_t>(*named);

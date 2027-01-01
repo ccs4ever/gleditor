@@ -39,7 +39,7 @@ private:
   Token scanString();
   Token scanChar();
   /// The character of a `\uXXXX` escape whose four digits come next.
-  std::optional<char32_t> scanUnicodeEscape();
+  std::optional<char32_t> scanCharacter();
   Token scanOperatorOrSymbol();
   Token makeToken(TokenKind kind, std::string_view text,
                   SourceLocation loc) const;

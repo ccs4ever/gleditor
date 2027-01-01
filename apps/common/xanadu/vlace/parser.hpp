@@ -53,6 +53,8 @@ private:
   std::expected<Token, ParseError> expect(TokenKind k, const char *what);
   /// Nothing but one `;` may follow the expression that ends a program.
   std::expected<void, ParseError> expectEnd();
+  /// What is wrong with the current token, if it is none the lexer knows.
+  [[nodiscard]] std::optional<ParseError> lexicalError() const;
 
   // Grammar productions.
   std::expected<Decl, ParseError> parseDecl();

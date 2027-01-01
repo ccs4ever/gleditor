@@ -319,6 +319,13 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"\\u in a character",
                  "Section 4.6 gives '\\u00e9' as a character.", "'\\u00e9'\n",
                  gives("233"), false},
+      FoundFault{"a character that is not ASCII",
+                 "Section 4.6 has every character; only one of a single byte "
+                 "was taken.",
+                 "'\xC3\xA9'\n", gives("233"), false},
+      FoundFault{"\\u in a text",
+                 "The text held a u and the four digits, in silence.",
+                 "\"caf\\u00e9\"\n", gives("caf\xC3\xA9"), false},
   };
   return kFound;
 }

@@ -9,7 +9,30 @@
 
 namespace xanadu {
 
-ScannedString ScannerBase::scanQuotedString(char quoteChar) {
+std::string utf8(const char32_t c) {
+  const auto byte = [](const char32_t bits) { return static_cast<char>(bits); };
+  if (c < 0x80) return {byte(c)};
+  if (c < 0x800) return {byte(0xC0 | (c >> 6)), byte(0x80 | (c & 0x3F))};
+  return {byte(0xE0 | (c >> 12)), byte(0x80 | ((c >> 6) & 0x3F)),
+          byte(0x80 | (c & 0x3F))};
+}
+
+std::optional<char32_t> ScannerBase::scanUnicodeEscape() {
+  constexpr std::size_t length = 4;
+  const auto digits            = source_.substr(pos_, length);
+  std::uint32_t code           = 0;
+  const auto *const end        = digits.data() + digits.size();
+  const auto read              = std::from_chars(digits.data(), end, code, 16);
+  // A surrogate is half of a pair and no character by itself.
+  if (digits.size() != length || read.ec != std::errc{} || read.ptr != end ||
+      (code >= 0xD800 && code <= 0xDFFF))
+    return std::nullopt;
+  for (std::size_t i = 0; i < length; ++i) advanceChar();
+  return static_cast<char32_t>(code);
+}
+
+ScannedString ScannerBase::scanQuotedString(const char quoteChar,
+                                            const bool unicodeEscapes) {
   const std::size_t startPos = pos_ - 1; // Include opening quote
   std::string value;
 
@@ -53,6 +76,19 @@ ScannedString ScannerBase::scanQuotedString(char quoteChar) {
         break;
       case '0':
         value += '\0';
+        break;
+      case 'u':
+        if (!unicodeEscapes) {
+          value += esc;
+        } else if (const auto named = scanUnicodeEscape()) {
+          value += utf8(*named);
+        } else {
+          return ScannedString{.success = false,
+                               .value   = {},
+                               .text =
+                                   source_.substr(startPos, pos_ - startPos),
+                               .errorMessage = std::string{badUnicodeEscape}};
+        }
         break;
       default:
         value += esc;
