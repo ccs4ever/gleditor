@@ -158,6 +158,9 @@ struct FragmentBody {
   std::vector<EmissionLink> links;
   std::vector<EmissionLiteral> literals;
   std::vector<EmissionCapture> captures;
+  /// The cells the body reads after code it calls, which may be the body
+  /// itself.
+  std::vector<zigzag::CellRef> locals;
 };
 
 // A code"…" body ready for the scalar Emitter: declared parameters
@@ -181,10 +184,8 @@ struct FragmentBodyRequest {
   // map carries alias → field so the find hop names the field, not
   // the alias.
   const std::map<std::string, std::string, std::less<>> *capFieldNames{};
-  // The body's result feeds a goal-condition consumer (FragmentInfo's
-  // `condition`): a Bool-typed, non-comparison root gets the implicit
-  // truthiness gate so falsy reads as fragment failure (plan §10.1).
-  bool condition{false};
+  // Each statement of the body keeps what it did when a later one fails.
+  bool stepwise{false};
   // §5.2's spine-let frame — set only when this body is one +d.step
   // scalar segment of a spine body: `bindings` is the body's accumulated
   // let table (inherited reads merge into `bindings`; this segment's own

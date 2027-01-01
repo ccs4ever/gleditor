@@ -77,14 +77,9 @@ and [docs/testing.md](docs/testing.md).
 - A place that may be empty is declared `var x: T := none`; reading it while empty fails, so
   `x | fallback` reads it with a default. A map read that misses fails. There is no `??`, postfix
   `?` or `!`, `?.` or `Some` pattern.
-- In spine-bodied self-hosted code an `if`/`else` branch re-evaluates its guard before each of its
-  statements: pin the guard in a `let` before the `if`. A meta verb with no answer fails its step;
-  write meta verbs as plain statements, not under `|` or `not` in a `let` or guard, where lowering
-  refuses them and the segment is silently stubbed.
-- Within one agent, `let`s bound to a meta-verb result (`link_of`, `make_cell`, `mint_op`, …) are
-  stored by name on the agent's shared vars record. Two defs reusing a name corrupt each other, and
-  `vagent check` does not notice; give each def its own prefix. Plain `let`s (no meta call) are
-  per-frame.
+- A meta verb with no answer fails its step; write meta verbs as plain statements, not under `|` or
+  `not` in a `let` or guard, where lowering refuses them. An argument that reads an empty place fails
+  its step too: pass `none` where nothing is meant.
 - `VagentExecutorTest.StdMetaExprEmitter*` drives `stdlib/expr_emitter.vagent`, which the tests read
   from disk at run time: emitter edits need no rebuild. The whole suite runs in about a minute — if
   it takes far longer, something has gone quadratic in `MetaRuntime`.

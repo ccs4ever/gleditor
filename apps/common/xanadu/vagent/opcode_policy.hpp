@@ -159,12 +159,22 @@ inline constexpr std::size_t kHostCallMaxInputs = 4;
   return kind == OpcodeKind::Nop && outputs == 1 &&
          inputs <= kHostCallMaxInputs;
 }
+/// The BIND and RESOLVE around a call keep all that a register holds, which one
+/// operand more says.
+[[nodiscard]] constexpr bool
+vagentWholeRegisterShape(const OpcodeKind kind, const std::size_t inputs,
+                         const std::size_t outputs) {
+  return outputs == 1 && ((kind == OpcodeKind::Bind && inputs == 3) ||
+                          (kind == OpcodeKind::Resolve && inputs == 2));
+}
 [[nodiscard]] constexpr bool vagentAcceptsOperands(const OpcodeKind kind,
                                                    const std::size_t inputs,
                                                    const std::size_t outputs) {
-  return vagentValidates(kind) && ((vagentInputShape(kind).accepts(inputs) &&
-                                    vagentOutputShape(kind).accepts(outputs)) ||
-                                   vagentHostCallShape(kind, inputs, outputs));
+  return vagentValidates(kind) &&
+         ((vagentInputShape(kind).accepts(inputs) &&
+           vagentOutputShape(kind).accepts(outputs)) ||
+          vagentHostCallShape(kind, inputs, outputs) ||
+          vagentWholeRegisterShape(kind, inputs, outputs));
 }
 
 } // namespace xanadu::vagent

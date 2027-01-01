@@ -227,6 +227,14 @@ struct Parameter {
   Type type;
   bool key{false};
   SourceLocation loc{};
+  // What code calls it, where that is not its name: a handler's head takes the
+  // fields of its event by their names, which its body does not know (§6.1).
+  // Empty for one that no code names.
+  std::optional<std::string> called{};
+
+  [[nodiscard]] const std::string &nameInCode() const {
+    return called ? *called : name;
+  }
 };
 
 // §5.1's CodeBody (design/vagent-metaprogramming.md) — the parsed inner

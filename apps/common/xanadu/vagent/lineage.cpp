@@ -123,10 +123,12 @@ seedProgramImage(Store &lineage, ArenaManifold &arena,
   // not every handle the arena holds.
   const auto slots =
       zigzag::vortex::abi::collectVouchList(arena, programRoot, extra);
-  auto promoted = zigzag::promote(
-      lineage, lineage.latest(), arena, programRoot,
-      zigzag::PromotionBudget{.keepsTexts = true, .relocatedHandles = slots},
-      extra);
+  auto promoted =
+      zigzag::promote(lineage, lineage.latest(), arena, programRoot,
+                      zigzag::PromotionBudget{.maxOps     = kProgramImageCells,
+                                              .keepsTexts = true,
+                                              .relocatedHandles = slots},
+                      extra);
   if (!promoted) {
     return std::unexpected("seedProgramImage: " +
                            zigzag::toString(promoted.error()));
