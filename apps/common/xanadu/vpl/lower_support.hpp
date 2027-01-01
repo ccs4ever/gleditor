@@ -10,6 +10,7 @@
 #ifndef COMMON_XANADU_VPL_LOWER_SUPPORT_HPP
 #define COMMON_XANADU_VPL_LOWER_SUPPORT_HPP
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -329,6 +330,100 @@ inline CellRef checkedWholeNumber(LowerContext &ctx, CellRef count,
   return emitDivide(ctx, one, value);
 }
 
+/// Whole numbers a double holds exactly end here (2^53). Past it a double has
+/// no fraction left.
+inline constexpr std::int64_t kLargestExactWhole = std::int64_t{1} << 53U;
+
+/// What @p by leaves of @p of, with the sign of @p by, as APL's residue: the
+/// rest of 2.5 by 2 is 0.5, of ¯3 by 7 is 4, and 0 leaves the whole of it. The
+/// VM's own Mod drops fractions and has the sign of @p of, so only two
+/// integers use it. Where the quotient of two doubles is past
+/// kLargestExactWhole the rest is 0: nothing is left that it could tell.
+/// foldedResidue is the same on values known as the program is compiled.
+[[nodiscard]] inline CellRef emitResidue(LowerContext &ctx, CellRef of,
+                                         CellRef by) {
+  using zigzag::vortex::OpcodeKind;
+  const auto rest = ctx.core().arena().makeCell();
+  const auto into = [&](const OpcodeKind opcode, const std::string_view label,
+                        const CellRef left, const CellRef right) {
+    const auto op = ctx.emitOp(opcode, label);
+    ctx.emitInput(op, left);
+    ctx.emitInput(op, right);
+    ctx.emitOutput(op, rest);
+  };
+  const auto quotient =
+      emitBinaryOp(ctx, OpcodeKind::Div, "#RESIDUE_QUOTIENT", of, by);
+  const auto clamp = ctx.emitOp(OpcodeKind::Clamp, "#RESIDUE_NEAR");
+  ctx.emitInput(clamp, quotient);
+  ctx.emitInputConstant(clamp, -kLargestExactWhole);
+  ctx.emitInputConstant(clamp, kLargestExactWhole);
+  const auto near = ctx.core().arena().makeCell();
+  ctx.emitOutput(clamp, near);
+  const auto whole = emitBinaryOp(ctx, OpcodeKind::Mod, "#RESIDUE_WHOLE", near,
+                                  std::numeric_limits<std::int64_t>::max());
+  // Eq compares the stored types too, so this asks whether the quotient is an
+  // integer. That of a division by zero is a double.
+  const auto integers =
+      emitBinaryOp(ctx, OpcodeKind::Eq, "#RESIDUE_OF_INTEGERS", near, whole);
+  const auto fractions = emit::mintLabel(ctx, "#RESIDUE_FRACTIONS");
+  const auto done      = emit::mintLabel(ctx, "#RESIDUE_DONE");
+  emit::branchIfFalse(ctx, integers, fractions, "#RESIDUE_IF_INTEGERS");
+  into(OpcodeKind::Mod, "#RESIDUE_MOD", of, by);
+  emit::branchAlways(ctx, done, "#RESIDUE_MADE");
+
+  emit::placeLabel(ctx, fractions);
+  into(OpcodeKind::Add, "#RESIDUE_ALL", of, ctx.emitConstant(kNoneYet));
+  const auto divides = emitBinaryOp(
+      ctx, OpcodeKind::Or, "#RESIDUE_DIVIDES",
+      emitBinaryOp(ctx, OpcodeKind::Lt, "#RESIDUE_BY_LESS", by, kNoneYet),
+      emitBinaryOp(ctx, OpcodeKind::Gt, "#RESIDUE_BY_MORE", by, kNoneYet));
+  emit::branchIfFalse(ctx, divides, done, "#RESIDUE_IF_DIVIDES");
+  // In doubles: two integers, a large by and the quotient of a fraction, could
+  // overflow here.
+  const auto realBy = emitBinaryOp(ctx, OpcodeKind::Add, "#RESIDUE_BY_REAL", by,
+                                   ctx.emitConstant(kZeroDouble));
+  into(OpcodeKind::Sub, "#RESIDUE_REST", of,
+       emitBinaryOp(ctx, OpcodeKind::Mul, "#RESIDUE_TAKEN", realBy, whole));
+  const auto isNear =
+      emitBinaryOp(ctx, OpcodeKind::Lt, "#RESIDUE_IS_NEAR",
+                   emitUnaryOp(ctx, OpcodeKind::Abs, "#RESIDUE_SIZE", quotient),
+                   kLargestExactWhole);
+  into(OpcodeKind::Mul, "#RESIDUE_OR_NONE", rest, isNear);
+  emit::placeLabel(ctx, done);
+
+  const auto against = [&](const OpcodeKind restIs, const OpcodeKind byIs) {
+    return emitBinaryOp(
+        ctx, OpcodeKind::And, "#RESIDUE_AGAINST",
+        emitBinaryOp(ctx, restIs, "#RESIDUE_REST_SIGN", rest, kNoneYet),
+        emitBinaryOp(ctx, byIs, "#RESIDUE_BY_SIGN", by, kNoneYet));
+  };
+  const auto wrong = emitBinaryOp(ctx, OpcodeKind::Or, "#RESIDUE_WRONG_SIGN",
+                                  against(OpcodeKind::Lt, OpcodeKind::Gt),
+                                  against(OpcodeKind::Gt, OpcodeKind::Lt));
+  return emitBinaryOp(
+      ctx, OpcodeKind::Add, "#RESIDUE", rest,
+      emitBinaryOp(ctx, OpcodeKind::Mul, "#RESIDUE_TURN", by, wrong));
+}
+
+/// emitResidue on two numbers of a type; nothing where the VM is to say that
+/// integers overflow.
+[[nodiscard]] inline std::optional<std::int64_t>
+foldedResidue(const std::int64_t of, const std::int64_t by) {
+  if (by == 0) return of;
+  if (of == std::numeric_limits<std::int64_t>::min() && by == -1)
+    return std::nullopt;
+  const auto rest = of % by;
+  return rest != 0 && (rest < 0) != (by < 0) ? rest + by : rest;
+}
+[[nodiscard]] inline double foldedResidue(const double of, const double by) {
+  if (by == 0.0) return of;
+  const auto quotient = of / by;
+  if (!(std::abs(quotient) < static_cast<double>(kLargestExactWhole)))
+    return 0.0;
+  const auto rest = of - by * std::trunc(quotient);
+  return rest != 0.0 && (rest < 0.0) != (by < 0.0) ? rest + by : rest;
+}
+
 /// True for the verbs that are arithmetic on numbers (text is no operand).
 [[nodiscard]] constexpr bool isArithmeticVerb(TokenKind verb) noexcept {
   switch (verb) {
@@ -351,8 +446,8 @@ inline CellRef checkedWholeNumber(LowerContext &ctx, CellRef count,
 }
 
 /// One application of the scalar dyadic `verb` to two cells: arithmetic
-/// refuses non-numbers at run time, `÷` divides as doubles, `=` and `≠`
-/// compare numbers by value. Every other verb is its VM opcode.
+/// refuses non-numbers at run time, `÷` divides as doubles, `|` is the residue,
+/// `=` and `≠` compare numbers by value. Every other verb is its VM opcode.
 [[nodiscard]] inline CellRef emitScalarDyadic(LowerContext &ctx, TokenKind verb,
                                               const ScalarVerb &scalar,
                                               CellRef left, CellRef right) {
@@ -363,6 +458,7 @@ inline CellRef checkedWholeNumber(LowerContext &ctx, CellRef count,
     assertNumeric(ctx, right, "#ARITH_RIGHT_NUMBER", message);
   }
   if (verb == TokenKind::Divide) return emitDivide(ctx, left, right);
+  if (verb == TokenKind::Magnitude) return emitResidue(ctx, left, right);
   if (verb == TokenKind::Equal) return emitEquals(ctx, left, right);
   if (verb == TokenKind::NotEqual) {
     return emitUnaryOp(ctx, OpcodeKind::Not, "#NEQ",

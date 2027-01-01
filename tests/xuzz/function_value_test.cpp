@@ -747,6 +747,11 @@ TEST_F(FunctionValueTest, VplWritesAFunctionInBraces) {
       {Frontend::Vpl, "2 {⍵ {⍵ {⍺ - ⍵} ⍺} ⍺} 3\n", "-1"},
       // A function is one thing, not the text of its name.
       {Frontend::Vpl, "f ← {⍵ + 1}\n≢ f\n", "1"},
+      // The verbs as functions work as the verbs do.
+      {Frontend::Vpl,
+       "import 'lib:big' (fold '(Int Int -> Int) Int [Int] -> Int')\n"
+       "fold[|; 7; ¯3 5]\n",
+       "2"},
       // Passed on, with the arguments the callee gives it.
       {Frontend::Vpl,
        "import 'lib:big' (map '(Int -> Int) [Int] -> [Int]')\nn ← 4\n"

@@ -146,6 +146,10 @@ private:
 
   Node function(const bool two, const int depth) {
     const auto before = names_;
+    // The arguments of a function around it are not its own.
+    std::erase_if(names_, [](const auto &name) {
+      return name.first == "⍵" || name.first == "⍺";
+    });
     names_.emplace_back("⍵", Shape{});
     if (two) names_.emplace_back("⍺", Shape{});
     Node body = value({}, depth);
@@ -537,7 +541,6 @@ private:
       const auto of = asBuilt("residue") ? x : y;
       const auto by = asBuilt("residue") ? y : x;
       if (by == 0) throw NoAnswer{"a residue of nothing"};
-      if (asBuilt("residue sign")) return made(std::fmod(of, by));
       return made(of - by * std::floor(of / by));
     }
     if (op == "=") return truth(x == y);
@@ -1001,8 +1004,8 @@ const Language &vpl() {
       .plainer = plainer,
       .found   = vplFound(),
       .missing = vplMissing(),
-      .copied  = {"residue", "residue sign"},
-      .aside = {"parts in brackets", "index", "empty array", "box", "fraction"},
+      .copied  = {"residue"},
+      .aside   = {},
       .comment = "⍝",
   };
   return kVpl;

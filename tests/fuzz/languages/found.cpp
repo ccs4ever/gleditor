@@ -393,11 +393,14 @@ std::span<const FoundFault> vplFound() {
                  "to the other way (vpl_lower_elementwise_test.cpp).",
                  "3 | 10\n", gives("[] 1")},
       FoundFault{"| of fractions drops the fraction",
-                 "Whichever side divides, 2 and 2.5 leave 0.5 or 2 and not 0.",
-                 "2.5 | 2\n", gives("[] 2")},
-      FoundFault{"| of a negative number",
-                 "The rest of ¯3 by 7 is 4, and the sign is the divisor's.",
-                 "7 | ¯3\n", gives("[] 4")},
+                 "Whichever side divides, 2 and 2.5 leave 0.5 or 2 and not 0. "
+                 "This has the right side divide, as the fault above does.",
+                 "2.5 | 2\n", gives("[] 0.5"), false},
+      FoundFault{
+          "| of a negative number",
+          "The rest of ¯3 by 7 is 4, and the sign is the divisor's. Here "
+          "too the right side divides.",
+          "¯3 | 7\n", gives("[] 4"), false},
       FoundFault{"enclosing an empty row", "It is to give an empty box.",
                  "⊃ ⊂ ⍳ 0\n", gives("[0]"), false},
       FoundFault{"braces in braces need too many slots",
