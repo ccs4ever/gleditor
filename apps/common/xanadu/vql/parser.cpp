@@ -89,11 +89,43 @@ Token Parser::consume(TokenKind kind, std::string_view errorMessage) {
 }
 
 bool Parser::isNextTokenComparisonOperand() {
-  Token tok = peekToken();
-  return tok.is(TokenKind::IntegerLiteral) || tok.is(TokenKind::FloatLiteral) ||
-         tok.is(TokenKind::StringLiteral) || tok.is(TokenKind::KwTrue) ||
-         tok.is(TokenKind::KwFalse) || tok.is(TokenKind::Variable) ||
-         tok.is(TokenKind::OpenParen) || tok.is(TokenKind::Identifier);
+  const Token next = peekToken();
+  // The anchors begin a statement too, so after a line's end `$x>` is a
+  // dereference and they are the next query.
+  const bool sameLine = next.loc.line == current_.loc.line;
+  const auto after    = [this] { return Lexer{lexer_}.nextToken(); };
+  switch (next.kind) {
+  case TokenKind::IntegerLiteral:
+  case TokenKind::FloatLiteral:
+  case TokenKind::StringLiteral:
+  case TokenKind::KwTrue:
+  case TokenKind::KwFalse:
+  case TokenKind::Variable:
+  case TokenKind::OpenParen:
+  case TokenKind::Identifier:
+    return true;
+  case TokenKind::Home:
+  case TokenKind::NamedStore:
+  case TokenKind::Root:
+  case TokenKind::Cursor:
+  case TokenKind::NamedCursor:
+  case TokenKind::AllCursors:
+  case TokenKind::AllNamedCursors:
+  case TokenKind::TypedVersionLiteral:
+    return sameLine;
+  case TokenKind::Dot:
+    // `$x>.[0, 1]` slices what was dereferenced.
+    return sameLine && !after().is(TokenKind::OpenBracket);
+  case TokenKind::Plus:
+  case TokenKind::Minus: {
+    // `. > +d.n` names a dimension; `$x> + d.n` adds.
+    const Token name = after();
+    return sameLine && name.is(TokenKind::Identifier) &&
+           name.loc.offset == next.loc.offset + next.text.size();
+  }
+  default:
+    return false;
+  }
 }
 
 QueryExpression parseFile(const std::string_view source) {

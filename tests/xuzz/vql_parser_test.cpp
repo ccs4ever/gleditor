@@ -962,4 +962,28 @@ TEST(VQLParserTest, APathOfNoTokensIsRefusedAndNotReadForEver) {
   }
 }
 
+TEST(VQLParserTest, GreaterThanComparesWithAnyOperand) {
+  for (const auto *const source :
+       {"$c[. > ##/+d.i]", "$c[. > .]", "$c[. > ./+d.n]", "$c[. > +d.n]",
+        "$c[. > -d.n]", "$c[. > ##other]", "$c[. > v\"2a9\"]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    const auto &path = std::get<PathExpression>(query.expr);
+    ASSERT_EQ(path.anchorPredicates.size(), 1U);
+    const auto &factor     = path.anchorPredicates[0].terms[0].factors[0];
+    const auto *comparison = std::get_if<ComparisonExpr>(&factor.test);
+    ASSERT_NE(comparison, nullptr);
+    EXPECT_EQ(comparison->op, CompOp::GreaterThan);
+  }
+}
+
+TEST(VQLParserTest, GreaterThanStillDereferences) {
+  for (const auto *const source :
+       {"$c>", "$c>/+d.n", "$c>.[0, 1]", "$c>\n##/+d.i", "$c>[. = 1]"}) {
+    SCOPED_TRACE(source);
+    const auto query = Parser{source}.parseQuery();
+    EXPECT_TRUE(std::get<PathExpression>(query.expr).anchor.derefMaster);
+  }
+}
+
 } // namespace
