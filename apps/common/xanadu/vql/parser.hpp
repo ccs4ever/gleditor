@@ -123,6 +123,7 @@ private:
   LambdaParam parseLambdaParam();
   std::vector<LambdaParam> parseLambdaParams();
   PathLambda parsePathLambda();
+  ScriptBody parseBlockBody();
   bool isBlockBody();
 
   // Token stream navigation

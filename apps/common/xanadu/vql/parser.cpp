@@ -12,6 +12,10 @@
 namespace xanadu::vql {
 
 namespace {
+constexpr auto holdsLet = [](const auto &binding) {
+  return std::holds_alternative<LetClause>(binding);
+};
+
 /// An unknown name is a ContextualTypeIdent, kept for the engine to refuse by
 /// name rather than misread here.
 BasicType::Kind basicTypeKind(std::string_view name) {
@@ -461,9 +465,7 @@ DefDeclaration Parser::parseDefDeclaration() {
   consume(TokenKind::Assign, "Expected ':=' after parameter list in 'def'");
 
   if (check(TokenKind::OpenBrace) && isBlockBody()) {
-    consume(TokenKind::OpenBrace, "Expected '{'");
-    ScriptBody body = parseScriptBody();
-    consume(TokenKind::CloseBrace, "Expected '}' after block body");
+    ScriptBody body = parseBlockBody();
     return DefDeclaration{
         .effect     = effect,
         .name       = std::string(nameTok.text),
@@ -1315,9 +1317,11 @@ ExecutionBlock Parser::parseExecutionBlock() {
   if (check(TokenKind::KwReturn) || check(TokenKind::KwWeave) ||
       check(TokenKind::KwIf)) {
     action = parseActionClause();
-  } else if (!bindings.empty() &&
+  } else if (!where && std::ranges::all_of(bindings, holdsLet) &&
              (check(TokenKind::Semicolon) || check(TokenKind::CloseBrace) ||
               check(TokenKind::EndOfFile))) {
+    // What a `let` names is there for the statements after it, and at the end
+    // of a query for the session's next ones.
     action = ActionClause{.clause = ReturnClause{}};
   } else {
     action = parseActionClause();
@@ -2172,15 +2176,30 @@ bool Parser::isBlockBody() {
   return false;
 }
 
+ScriptBody Parser::parseBlockBody() {
+  consume(TokenKind::OpenBrace, "Expected '{'");
+  ScriptBody body = parseScriptBody();
+  // Its names go with the call, so a last `let` is of no use to anything.
+  const auto *last = body.statements.empty()
+                         ? nullptr
+                         : std::get_if<ExecutionBlock>(&body.statements.back());
+  const auto *returned =
+      last ? std::get_if<ReturnClause>(&last->action.clause) : nullptr;
+  if (returned && returned->items.empty())
+    throw ParseError("Expected 'return', 'weave' or 'if' after the last 'let' "
+                     "of a block body",
+                     current_.loc);
+  consume(TokenKind::CloseBrace, "Expected '}' after block body");
+  return body;
+}
+
 PathLambda Parser::parsePathLambda() {
   consume(TokenKind::OpenParen, "Expected '(' after '\\'");
   std::vector<LambdaParam> params = parseLambdaParams();
   consume(TokenKind::CloseParen, "Expected ')' after lambda parameter list");
 
   if (check(TokenKind::OpenBrace) && isBlockBody()) {
-    consume(TokenKind::OpenBrace, "Expected '{'");
-    ScriptBody body = parseScriptBody();
-    consume(TokenKind::CloseBrace, "Expected '}' after block body");
+    ScriptBody body = parseBlockBody();
     return PathLambda{
         .params = std::move(params),
         .body   = std::make_shared<ScriptBody>(std::move(body)),

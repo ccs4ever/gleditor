@@ -529,8 +529,9 @@ std::span<const FoundFault> vqlFound() {
           "otherwise.",
           "##/-d.i%\"a\";\n##/-d.i\n", gives("a")},
       FoundFault{"clauses with nothing after them",
-                 "The grammar wants a return, a weave or an if.",
-                 "let $x := 1\n", rejected()},
+                 "The grammar wants a return, a weave or an if. A `let` alone "
+                 "is taken: a session keeps what it names.",
+                 "for $x in ##/+d.i\n", rejected(), false},
   };
   return kFound;
 }

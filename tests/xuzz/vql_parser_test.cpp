@@ -998,6 +998,22 @@ TEST(VQLParserTest, AConditionMayBeginWithANumberOrASign) {
   EXPECT_THROW(Parser{"##/+d.i[1, d.t]"}.parseQuery(), ParseError);
 }
 
+TEST(VQLParserTest, ClausesNeedAnActionAfterThem) {
+  for (const auto *const source :
+       {"for $x in ##/+d.i", "for $x in ##/+d.i;", "let $x := 1 where $x = 1",
+        "for $x in ##/+d.i let $y := $x", "def f() := { let $x := 1 }; f()",
+        "def f() := { let $x := 1; }; f()",
+        "let $f := \\($x) { let $y := $x };"
+        " return $f"}) {
+    SCOPED_TRACE(source);
+    EXPECT_THROW(Parser{source}.parseQuery(), ParseError);
+  }
+  // A `let` of the query itself names a value for what comes after it.
+  for (const auto *const source : {"let $x := 1", "let $x := 1; $x",
+                                   "def f() := { let $x := 1; $x }; f()"})
+    EXPECT_NO_THROW(Parser{source}.parseQuery()) << source;
+}
+
 TEST(VQLParserTest, GreaterThanStillDereferences) {
   for (const auto *const source :
        {"$c>", "$c>/+d.n", "$c>.[0, 1]", "$c>\n##/+d.i", "$c>[. = 1]"}) {
