@@ -921,13 +921,6 @@ private:
         if (k == "all-of" ? !all : any) break;
       }
       const bool found = k == "any-of" ? any : k == "all-of" ? all : !any;
-      // As built, every turn of a loop writes the same cell.
-      if (asBuilt("quantifier cell")) {
-        auto *&cell = shared_[&node];
-        if (cell == nullptr) cell = make(found);
-        cell->value = found;
-        return {cell};
-      }
       return {make(found)};
     }
     if (k == "apply") {
@@ -1121,7 +1114,6 @@ private:
   std::map<std::string, Cells> names_;
   std::map<std::string, const Node *> functions_;
   std::map<std::string, const Node *> lambdas_;
-  std::map<const Node *, Cell *> shared_;
   std::size_t steps_{0};
   int depth_{0};
 };
@@ -1204,7 +1196,7 @@ const Language &vql() {
       .plainer = plainer,
       .found   = vqlFound(),
       .missing = vqlMissing(),
-      .copied  = {"arrow moves on", "quantifier cell"},
+      .copied  = {"arrow moves on"},
       .aside   = {},
       .comment = "//",
   };

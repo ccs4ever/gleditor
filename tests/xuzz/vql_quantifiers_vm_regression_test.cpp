@@ -391,4 +391,27 @@ TEST(VQLQuantifiersVmRegression, ReexecutingOneGraphReadsChangedRankContents) {
   EXPECT_TRUE(h.boolResult(program));
 }
 
+// Each turn of a loop answers in a cell of its own, so a later turn leaves the
+// answers before it alone.
+TEST(VQLQuantifiersVmRegression, EveryTurnOfALoopKeepsItsOwnAnswer) {
+  Harness h;
+  static_cast<void>(h.rank("d.i", {"a", "b", "a"}));
+  const auto answers = [&h](const std::string &test) {
+    const auto program = h.compile("for $x in ##/+d.i return (" + test + ")");
+    EXPECT_TRUE(program.success) << program.errorMessage;
+    const auto ran = h.execute(program);
+    EXPECT_TRUE(ran.success) << ran.errorMessage;
+    std::vector<std::optional<bool>> out;
+    for (const CellRef cell : h.results(program))
+      out.push_back(h.arena.asBool(cell));
+    return out;
+  };
+  using Answers = std::vector<std::optional<bool>>;
+  EXPECT_EQ(answers("any($x, . = \"a\")"), (Answers{true, false, true}));
+  EXPECT_EQ(answers("all($x, . = \"a\")"), (Answers{true, false, true}));
+  EXPECT_EQ(answers("none($x, . = \"a\")"), (Answers{false, true, false}));
+  EXPECT_EQ(answers("same_cell($x, ##/+d.i[2])"),
+            (Answers{false, true, false}));
+}
+
 } // namespace

@@ -106,7 +106,7 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
     emitInput(op, right);
     const auto out = core_.arena().makeCell();
     emitOutput(op, out);
-    return {out};
+    return {emitBoxed(out)};
   }
 
   if (fn.name == "one" || fn.name == "optional_one" || fn.name == "first") {
@@ -376,7 +376,7 @@ std::vector<CellRef> VQLCompiler::compileSemanticQuantifierCall(
     emitInputConstant(repeat, false);
     emitInput(repeat, next);
     appendOpcode(end);
-    return {accumulator};
+    return {emitBoxed(accumulator)};
   }
 
   refuseSemanticBuiltin(fn.name);

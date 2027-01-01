@@ -421,6 +421,9 @@ private:
                              std::string_view label = {});
   zigzag::CellRef emitOp(zigzag::vortex::OpcodeKind kind,
                          std::string_view label = {});
+  /// The scalar in @p value, in a cell made anew each time this runs. A
+  /// result has to be one of these: a loop writes @p value itself over again.
+  zigzag::CellRef emitBoxed(zigzag::CellRef value);
   void emitInput(zigzag::CellRef op, zigzag::CellRef operand);
   void emitOutput(zigzag::CellRef op, zigzag::CellRef target);
   zigzag::CellRef

@@ -224,11 +224,7 @@ VQLCompiler::compileBuiltinInvocation(const FunctionInvocation &invocation,
   emitInput(op, input);
   const CellRef result = core_.arena().makeCell();
   emitOutput(op, result);
-  const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
-  emitInput(box, result);
-  const CellRef boxed = core_.arena().makeCell();
-  emitOutput(box, boxed);
-  return boxed;
+  return emitBoxed(result);
 }
 
 std::vector<CellRef>

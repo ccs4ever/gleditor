@@ -213,6 +213,14 @@ void VQLCompiler::emitOutput(CellRef op, CellRef target) {
   if (compilingFrameDefinition_) frameMutableSlots_.insert(target);
 }
 
+CellRef VQLCompiler::emitBoxed(const CellRef value) {
+  const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
+  emitInput(box, value);
+  const CellRef boxed = core_.arena().makeCell();
+  emitOutput(box, boxed);
+  return boxed;
+}
+
 CellRef VQLCompiler::emitConstant(const CellValue &val,
                                   std::optional<CellRef> designatedCell) {
   CellRef c = designatedCell ? *designatedCell : core_.arena().makeCell();
@@ -1465,11 +1473,7 @@ std::optional<CellRef> VQLCompiler::compileValueExpr(const ValueExpr &expr,
           emitInput(add, rightStream);
           const CellRef result = core_.arena().makeCell();
           emitOutput(add, result);
-          const CellRef box = emitOp(OpcodeKind::BoxScalar, "#BOX_SCALAR");
-          emitInput(box, result);
-          const CellRef boxed = core_.arena().makeCell();
-          emitOutput(box, boxed);
-          return boxed;
+          return emitBoxed(result);
         } else if constexpr (std::is_same_v<T, std::shared_ptr<BooleanExpr>>) {
           if (val) {
             return compileBooleanExpr(*val, ctxCell);

@@ -490,7 +490,7 @@ std::span<const FoundFault> vqlFound() {
                  "the last one was.",
                  "##/+d.i%\"a\"%\"b\";\n"
                  "for $x in ##/+d.i return (any($x, . = \"a\"))\n",
-                 gives("true\nfalse")},
+                 gives("true\nfalse"), false},
       FoundFault{"a keyword in braces takes all the memory",
                  "The parser never gets past `if`, and adds a rule for ever.",
                  "##{ if\n", rejected(), false},
