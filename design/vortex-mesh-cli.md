@@ -114,6 +114,7 @@ For a closed swarm, set `dht` to zero and configure reciprocal peer hints. All h
 result torrents. They do not bypass authenticated peer or signed-content verification.
 
 `timeout` is a request deadline in seconds, from 1 to 86400. The budget fields bound work, cells,
-solutions and output bytes. Source size, parser structure, queue sizes, manifests and downloads have
-additional engine limits. Distributed evaluation accepts immutable input and returns a sealed value;
-effects and unrestricted native callbacks are refused.
+solutions and output bytes. `cycles` is VM cycles, over the whole job and in every language. A VLACE
+list may be as long as the budget allows. Source size, parser structure, queue sizes, manifests and
+downloads have additional engine limits. Distributed evaluation accepts immutable input and returns
+a sealed value; effects and unrestricted native callbacks are refused.

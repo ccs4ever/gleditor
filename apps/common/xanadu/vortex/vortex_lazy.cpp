@@ -225,9 +225,15 @@ VortexVM::forceParts(LazyRun &run, const CellRef slot, const CellRef cursor) {
     const auto lazy = lazyCell(part.cell);
     auto answer     = demand(run, part.cell, slot, cursor);
     if (!answer) return std::unexpected(std::move(answer.error()));
-    if (!answer->ready) return false;
+    if (!answer->ready) {
+      // Its body runs now, so what it gives counts when the op goes on.
+      run.parts.back().lazy = true;
+      return false;
+    }
     run.parts.pop_back();
-    const bool counted = part.lazy || lazy;
+    // A part that was evaluated before was already there: it came out of no
+    // lazy value here, however it is held.
+    const bool counted = part.lazy || (lazy && !lazy->done());
     for (const CellRef value : answer->cells) {
       const CellRef root = arena.cloneMaster(value, dims.clone).value_or(value);
       if (!run.seen.insert(root).second) continue;

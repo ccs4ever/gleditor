@@ -69,6 +69,12 @@ registerOf(const std::optional<CellRef> cell) noexcept {
 /// its own step ends in the same words, which callers classify as a budget.
 inline constexpr std::string_view maxCyclesMessage = "Exceeded max cycles";
 
+/// The cycles a piece of work has left, a mesh job's or an agent's, over every
+/// run it takes and every VM it uses (VortexVM::setCycleAllowance).
+struct CycleAllowance {
+  std::uint64_t left;
+};
+
 // OpcodeKind is declared in opcode_kind.hpp; its descriptor table is in
 // opcode_table.hpp.
 
@@ -1117,6 +1123,23 @@ public:
   [[nodiscard]] std::uint64_t totalCycles() const noexcept {
     return totalCycles_;
   }
+  /// Every cycle this VM counts from now on is taken from @p allowance, whoever
+  /// starts the run it is in; a step it has none left for is refused with
+  /// maxCyclesMessage. The limit a run is given still holds beside it. Null
+  /// ends it. Several VMs may share one, on one thread. Chainable.
+  VortexVM *
+  setCycleAllowance(std::shared_ptr<CycleAllowance> allowance) noexcept {
+    cycleAllowance_ = std::move(allowance);
+    return this;
+  }
+  [[nodiscard]] const std::shared_ptr<CycleAllowance> &
+  cycleAllowance() const noexcept {
+    return cycleAllowance_;
+  }
+  /// Whether an allowance is set and used up.
+  [[nodiscard]] bool outOfCycles() const noexcept {
+    return cycleAllowance_ && cycleAllowance_->left == 0;
+  }
   [[nodiscard]] std::span<const ChoicePoint> choiceStack() const noexcept {
     return choiceStack_;
   }
@@ -1656,6 +1679,11 @@ private:
   /// One more VM cycle for the running step; false when run()'s budget cannot
   /// pay it, the same exhaustion run() ends in.
   [[nodiscard]] bool chargeCycle() noexcept;
+  /// Counts one cycle, which outOfCycles() has said there is.
+  void countCycle() noexcept {
+    ++totalCycles_;
+    if (cycleAllowance_ && cycleAllowance_->left != 0) --cycleAllowance_->left;
+  }
   ExecutionResult executeShapeHolds(CellRef opcode,
                                     std::vector<CellValue> &outputs);
   /// The body of ApplyShape (vortex_apply_shape.cpp), given its operand and
@@ -2093,6 +2121,7 @@ private:
   std::size_t oracleCursor_{0};
   bool deweyTracking_{false};
   std::uint64_t totalCycles_{0};
+  std::shared_ptr<CycleAllowance> cycleAllowance_;
   /// Cycles an opcode charged beyond the step's own, and how many more the
   /// running step may charge before run()'s budget is spent. run() sets the
   /// room and folds the surcharge into its count, so work an opcode does in

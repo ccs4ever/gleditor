@@ -2518,6 +2518,8 @@ as a design that has had one reader, not as a reviewed one.
   relies on it requires the new id. No row, no `kAbiVersion` or format change.
 - 2026-12-24: `ext.lazy` (§18): lazy values every front end can hold, pass and force, across a link
   as well as inside one language.
+- 2026-12-31: a host may ask for a lazy answer, hold it and force it (§18.8), and a finished lazy
+  value leaves the arena as its value (§18.9). No `kAbiVersion` or format change.
 
 ______________________________________________________________________
 
@@ -2629,7 +2631,8 @@ An image callee has no such input. The planner is told whether the call takes a 
 (`ImageLinkPlanner`), and a predicate's plan evaluates its open arguments fully when it does not.
 
 `Keep` ends laziness: what it holds is evaluated fully, and a term is copied so that it outlives the
-backtracking. What a host reads from a call is evaluated fully too.
+backtracking. What a host reads from a call is evaluated fully too, unless it asks for the answer as
+it is (§18.8).
 
 ### 18.6 Arguments
 
@@ -2670,3 +2673,51 @@ imported generator, do not build its list. They lower onto `Collect`, `LinkedCal
 so `take 20 (seqn 100000000)` asks the generator twenty times. `fold` keeps the answers and folds
 them afterwards, so it holds all of them while it runs. Where the program defines one of these names
 itself, its own is used.
+
+### 18.8 Lazy values at a host
+
+A host that calls a module may hold, pass and force a lazy value too. The surface is in
+`V/module_abi.hpp` and works in any context; a module that makes lazy values requires `ext.lazy` as
+before.
+
+- **Asking.** `CallRequest::answer` is `AnswerEvaluation::Full` by default, and the answer is
+  evaluated fully as before. With `AnswerEvaluation::Lazy` the call sets `callAnswerLazy` (§18.5),
+  and the answer comes evaluated to its outermost layer. A callee that makes no lazy values answers
+  the same under both.
+- **`LazyHandle`**, the last alternative of `Value` (`ValueClass::Lazy`), is a value that is not
+  evaluated. It is issued by the scope or the stream that issued the answer and lives exactly as
+  long as a `Reference` there would: to the end of the scope, or to the next `pull` or `close` of a
+  backtracking stream. It is `InvalidHandle` in another context, and `copyFor` refuses it.
+- **`Context::readTerm`** takes a term apart: its functor and its arguments, each a `Reference`, or
+  a `LazyHandle` where it is not evaluated. A list cell is `.` of its head and its tail, whichever
+  language made it. A host walks a list by reading a cell and forcing its tail.
+- **`Context::force`** evaluates a value to its outermost layer and **`forceDeep`** evaluates every
+  part, up to `vortex.lazy.max_deep_nodes`. Each is a run of its own: it takes a `BudgetLimit` and a
+  stop token and reports `Usage`, as a call does. A body that fails is `Failed{NoSolution}`, and one
+  that stops on its budget may be forced again.
+- **Whose code.** A body runs as the code of the module the answer came from. A handle keeps the
+  instance, the sandbox and the blame of the call that gave it, through every part read from it, so
+  a sandboxed module's quota also bounds what is forced later, and the checks of §18.4 apply.
+- **Arguments.** A `LazyHandle` is passed as it is to a formal that `vortex.lazy-formals` names. For
+  any other formal it is evaluated fully first, under the call's own budget. A `Reference` to a term
+  with an unevaluated part is treated the same way.
+- **Memos.** They are ordinary arena writes, so an entry that is rolled back takes the memos made
+  under it along, and the next force runs the body again.
+
+The new enumerators and alternatives are appended, so by §3.3 `kAbiVersion` stays and no `ModuleId`
+changes.
+
+### 18.9 A value that leaves the arena
+
+`collapseLazy` (`V/collapse_lazy.hpp`) makes a finished lazy value the value it came to: a scalar
+takes the cell over, and anything else is bound to it as to a variable. The `+d.thunk` edge and the
+memo go. It runs nothing, and leaves a value that is not evaluated alone.
+
+The mesh evaluator calls it on each cell of a result as it counts the graph, once the program has
+ended, so a published answer holds no `+d.thunk` edge, no memo and no closure that only a finished
+value named. A reader of the answer needs to know nothing of lazy values. A program that is still
+running keeps its memos: a choice point may yet take one back.
+
+`ForceDeep` counts a part against `vortex.lazy.max_deep_nodes` only when it evaluates something for
+it. A part that was evaluated before is walked and not counted, so a long value that a host forced
+step by step can still be forced deeply.

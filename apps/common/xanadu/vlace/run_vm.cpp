@@ -31,6 +31,8 @@ struct RunState {
 /// Every run is capped, even when the arena has its own work fuel: the arena
 /// is a second governor, not a replacement for the cycle cap.
 std::size_t cycleBudget(LowerContext &ctx) {
+  // An allowance bounds all runs together, and stops one by itself.
+  if (ctx.vm().cycleAllowance()) return std::numeric_limits<std::size_t>::max();
   const auto limit = ctx.state().cardState<RunState>(Card::Scalars).maxCycles;
   return std::min(limit.value_or(defaultMaxCycles), defaultMaxCycles);
 }

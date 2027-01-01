@@ -2,6 +2,7 @@
 
 #include "common/xanadu/bencode.hpp"
 #include "common/xanadu/provenance.hpp"
+#include "common/xanadu/vortex/collapse_lazy.hpp"
 
 #include <bit>
 #include <charconv>
@@ -491,8 +492,7 @@ void checkArithmetic(WorkerContext &context, CellRef instruction,
 }
 
 void executeProgram(ResultBuilder &builder, WorkerContext &context,
-                    const VortexProgram &program, CellRef &resultTail,
-                    EvaluationBudget budget) {
+                    const VortexProgram &program, CellRef &resultTail) {
   auto &arena = context.arena;
   std::map<std::string, DimRef> dimensions;
   const auto dimension = [&](const std::string &name) -> DimRef {
@@ -566,7 +566,6 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
     }
   }
   auto cursor = context.vm.spawnCursor(cells[program.entry], "mesh:artifact");
-  std::size_t cycles = 0;
   for (;;) {
     auto pc = context.vm.getCursorOpcode(cursor);
     if (!pc) break;
@@ -578,7 +577,7 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
       throw std::runtime_error(
           "Vortex artifact reached an invalid instruction");
     if (*opcode == OpcodeKind::Halt) break;
-    if (cycles++ >= budget.maxCycles)
+    if (context.vm.outOfCycles())
       throw std::runtime_error("Vortex artifact cycle budget exhausted");
     arena.consumeWork();
     checkArithmetic(context, *pc, *opcode);
@@ -617,6 +616,16 @@ void executeProgram(ResultBuilder &builder, WorkerContext &context,
 }
 
 } // namespace
+
+std::size_t arenaWork(const EvaluationBudget &budget) noexcept {
+  // A cycle does some units of work in a sealed artifact and some hundred in
+  // VLACE; a compiler works before the first of them.
+  constexpr std::size_t compiling = 10'000'000;
+  constexpr std::size_t perCycle  = 10'000;
+  constexpr auto most             = std::numeric_limits<std::size_t>::max();
+  if (budget.maxCycles > (most - compiling) / perCycle) return most;
+  return compiling + budget.maxCycles * perCycle;
+}
 
 SyntaxLimits syntaxLimitsFor(const RuntimeLimits &limits) {
   return {.artifactNodes = limits.meshMaxArtifactNodes};
@@ -732,8 +741,10 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
       return std::unexpected(
           "Evaluation budgets must be positive and representable");
     arena.setExecutionLimits(
-        static_cast<std::uint32_t>(genesis + budget.maxCells), budget.maxCycles,
-        arena.scratchBytes() + budget.maxOutputBytes);
+        static_cast<std::uint32_t>(genesis + budget.maxCells),
+        arenaWork(budget), arena.scratchBytes() + budget.maxOutputBytes);
+    context->vm.setCycleAllowance(
+        std::make_shared<CycleAllowance>(budget.maxCycles));
     auto root = arena.makeCell("mesh:result/v2");
     ResultBuilder builder{arena, root};
     CellRef tail = root;
@@ -742,7 +753,7 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
       artifactLimits.artifactNodes =
           std::min(artifactLimits.artifactNodes, budget.maxCells);
       auto program = decodeProgram(source, artifactLimits);
-      executeProgram(builder, *context, program, tail, budget);
+      executeProgram(builder, *context, program, tail);
     } else {
       routes.find(frontend)->evaluate(*context, builder, tail, source, budget);
     }
@@ -776,8 +787,10 @@ evaluate(const SourceRoutes &routes, Frontend frontend, std::string_view source,
           throw std::runtime_error("Result graph byte budget exhausted");
         bytes += static_cast<std::size_t>(span.length);
       }
-      if (auto target = arena.handleTarget(cell)) enqueue(*target);
       const bool library = given(cell);
+      // A lazy value the program evaluated leaves as the value it came to.
+      if (!library) collapseLazy(context->vm, cell);
+      if (auto target = arena.handleTarget(cell)) enqueue(*target);
       for (const auto &edge : arena.dimensionsOf(cell))
         for (const auto next :
              {present(edge.dim), present(edge.pos), present(edge.neg)})

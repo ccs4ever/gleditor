@@ -2,6 +2,7 @@
 
 #include <format>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -198,10 +199,16 @@ using LaceCells = std::unordered_map<CellRef, CellRef>;
 
 CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
                         vlace::ValuePtr raw, LaceCells &seen,
-                        std::size_t depth = 0) {
+                        std::size_t depth = 0);
+
+/// Copies out one constructor, or a value that is none. Its last argument is
+/// not copied but left in @p rest, with the record that waits for it in
+/// @p last, for the caller to go on with.
+CellRef materializeLayer(ResultBuilder &builder, vlace::Compiler &compiler,
+                         vlace::ValuePtr raw, LaceCells &seen,
+                         const std::size_t depth, vlace::ValuePtr &rest,
+                         std::optional<CellRef> &last) {
   builder.arena().consumeWork();
-  if (depth >= 512)
-    throw std::runtime_error("Vlace result nesting budget exhausted");
   auto forced = compiler.forceValue(std::move(raw));
   if (!forced) throw std::runtime_error(forced.error().detail);
   const auto &v = *forced;
@@ -239,6 +246,11 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
     for (const auto &arg : v->args) {
       auto record = builder.arena().makeCell();
       builder.link(tail, builder.arguments(), record);
+      if (&arg == &v->args.back()) {
+        rest = arg;
+        last = record;
+        break;
+      }
       builder.linkValue(
           record, materializeLace(builder, compiler, arg, seen, depth + 1));
       tail = record;
@@ -251,6 +263,42 @@ CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
   }
 }
 
+/// Copies a value out, evaluating what it holds. A constructor's last argument
+/// is the next turn of a loop, not a level of nesting: a list's tail is one, so
+/// the job's cycles and cells bound how long a list may be, and only what
+/// nests in the other arguments counts against the depth.
+CellRef materializeLace(ResultBuilder &builder, vlace::Compiler &compiler,
+                        vlace::ValuePtr raw, LaceCells &seen,
+                        const std::size_t depth) {
+  if (depth >= 512)
+    throw std::runtime_error("Vlace result nesting budget exhausted");
+  // Each record that waits, and the copy it waits for. They are linked last to
+  // first, as returning from a call for each would, so the cells of a result
+  // are numbered in one order however long it is.
+  std::vector<std::pair<CellRef, CellRef>> waiting;
+  std::optional<CellRef> first;
+  std::optional<CellRef> record;
+  while (raw) {
+    vlace::ValuePtr rest;
+    std::optional<CellRef> last;
+    const CellRef made = materializeLayer(builder, compiler, std::move(raw),
+                                          seen, depth, rest, last);
+    if (record)
+      waiting.emplace_back(*record, made);
+    else
+      first = made;
+    record = last;
+    raw    = std::move(rest);
+  }
+  if (!first) throw std::runtime_error("Empty Vlace result");
+  for (const auto &[from, to] : waiting | std::views::reverse)
+    builder.linkValue(from, to);
+  return *first;
+}
+
+/// The limit of one run where the job's allowance is what stops it.
+constexpr auto uncapped = std::numeric_limits<std::size_t>::max();
+
 class VplRoute final : public mesh::SourceFrontend {
 public:
   std::expected<void, std::string>
@@ -261,7 +309,7 @@ public:
                 std::string_view source,
                 EvaluationBudget budget) const override {
     vpl::Executor executor(context.core, context.vm);
-    auto execution = executor.execute(source, budget.maxCycles);
+    auto execution = executor.execute(source, uncapped);
     if (!execution) throw std::runtime_error(execution.error().message);
     if (auto value = vplCell(context, result, execution->view, result.root(),
                              budget.maxCells))
@@ -282,9 +330,9 @@ public:
                 std::string_view source,
                 EvaluationBudget budget) const override {
     vql::VQLEngine engine(context.core);
-    vql::QueryExecutor executor(engine, context.vm,
-                                {.mode      = vql::QueryExecutionMode::Vortex,
-                                 .maxCycles = budget.maxCycles});
+    vql::QueryExecutor executor(
+        engine, context.vm,
+        {.mode = vql::QueryExecutionMode::Vortex, .maxCycles = uncapped});
     const CellRef before = ephemeralBit | context.arena.cellCount();
     const auto execution = executor.execute(source);
     if (!execution) throw std::runtime_error(execution.error().message);
@@ -350,7 +398,7 @@ public:
       if (!clause.isQuery) continue;
       queried    = true;
       auto query = compiler.compileQuery(clause);
-      compiler.stdlib().setLogicCycleBudget(budget.maxCycles);
+      compiler.stdlib().setLogicCycleBudget(uncapped);
       compiler.eachSolution(
           query,
           [&](const LogicSolution &solution) {
@@ -396,7 +444,6 @@ public:
   void evaluate(WorkerContext &context, ResultBuilder &result, CellRef &tail,
                 std::string_view source,
                 EvaluationBudget /*budget*/) const override {
-    // The evaluator's arena limits bound VLACE; it takes no cycle budget.
     vlace::Parser parser(source);
     auto program = parser.parseProgram();
     if (!program) throw std::runtime_error(program.error().detail);
@@ -450,7 +497,6 @@ public:
         !owner || !vm.getCursorOpcode(*owner))
       vm.setStreamOwner(entry);
     vm.pushChoicePoint(entry, compiler.stdlib().goalSentinelOp().value());
-    std::size_t cycles = budget.maxCycles;
     std::vector<LogicValue> results;
     std::size_t captured = 0;
     // A term, or any cell the generator made, is gone once it is backtracked
@@ -481,17 +527,15 @@ public:
           return std::nullopt;
         });
     for (;;) {
-      const auto run = vm.run(entry, cycles);
+      const auto run = vm.run(entry, uncapped);
       if (!run.success)
         throw std::runtime_error(run.errorMessage.empty()
                                      ? "Vicon program faulted"
                                      : run.errorMessage);
-      cycles -= std::min<std::size_t>(cycles, run.steps);
       if (vm.getCursorOpcode(entry) != program->haltOp) break;
       if (results.size() >= budget.maxSolutions)
         throw std::runtime_error("Vicon result budget exhausted");
       results.push_back(capture(program->resultCell));
-      if (cycles == 0) throw std::runtime_error(std::string{maxCyclesMessage});
       vm.setCursorOpcode(entry, program->failOp);
     }
     vm.clearChoicePoints();
@@ -598,12 +642,19 @@ public:
         enable(runtime);
         runtime.setRevocations(revocations_);
       };
+    // Every agent takes its cycles from the job's.
+    const auto shareCycles =
+        [allowance = context.vm.cycleAllowance()](WorkerContext &agent) {
+          agent.vm.setCycleAllowance(allowance);
+        };
     auto run = vagent::runLocally(
         source,
         {.vmSetup =
              [](VortexVM &vm) { return vql::installContractExecutor(vm); },
+         .compileSetup    = shareCycles,
+         .contextSetup    = shareCycles,
          .imports         = std::move(imports),
-         .maxInstructions = budget.maxCycles,
+         .maxInstructions = zigzag::vortex::mesh::arenaWork(budget),
          .maxCells        = budget.maxCells,
          .maxOutputBytes  = budget.maxOutputBytes,
          .maxSolutions    = budget.maxSolutions,

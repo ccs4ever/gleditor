@@ -529,7 +529,8 @@ ExecutionResult VortexVM::stepScope(CellRef cursor) {
     auto &f = scopedFrames_.back();
     ScopeCodec codec(core_, f.limits, std::nullopt, f.budget);
     codec.charge();
-    ++totalCycles_;
+    require(!outOfCycles(), ScopedRefusal::ResourceLimit, "Cycle allowance");
+    countCycle();
     for (const auto &active : scopedFrames_) {
       codec.charge();
       require(active.steps < active.limits.instructions,

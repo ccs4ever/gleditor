@@ -1513,12 +1513,12 @@ logic stream for a `PredicateSet`; each symbol kind of §6.6 has exactly one ent
 ### 7.3 Values, references, absence, and scalars
 
 The ABI value is a projection of the existing `CellValue` (`V/vortex_core.hpp:56`: string, double,
-Int64, bool, `CellReference`, `Absent`) and adds the three runtime-object handles. It is not a new
-value model.
+Int64, bool, `CellReference`, `Absent`) and adds the runtime-object handles. It is not a new value
+model.
 
 ```cpp
 enum class ValueClass : std::uint8_t { // one numbering, shared with the ScalarKind opcode (§12)
-  Absent, Int64, Double, Bool, Text, Reference, Stream, Callable, View
+  Absent, Int64, Double, Bool, Text, Reference, Stream, Callable, View, Lazy
 };
 struct Absent {};
 // Non-owning, and only ever an input: valid for the call it is passed to. Nothing the ABI returns
@@ -1526,7 +1526,8 @@ struct Absent {};
 struct TextRef { std::string_view utf8; };
 struct Reference { CellHandle target; };          // a cell as a reference, never as an Int64
 using Value = std::variant<Absent, std::int64_t, double, bool, TextRef, Reference,
-                           StreamHandle, CallableHandle, ViewHandle>;
+                           StreamHandle, CallableHandle, ViewHandle,
+                           LazyHandle>; // ext.lazy: a value not evaluated yet
 // static_assert: Value::index() == static_cast<size_t>(ValueClass).
 
 class OwnedValue { // text copied into owned storage; handles released on destruction
@@ -1589,7 +1590,8 @@ Rules:
   (`V/logic_compile_core.cpp:952-975`). Its in-tree body recurses on every argument
   (`V/vortex_stdlib.cpp:2796-2889`), so PR-18 makes it iterative and the call's scratch budget
   bounds its output, and the `#<n>` it prints for a cell-valued term is display text, not stable
-  across a collection.
+  across a collection. `readTerm` takes a term apart instead: its functor, and each argument as a
+  `Reference`, or as a `LazyHandle` where it is not evaluated (extensions §18.8).
 
 **The conversion.** One function pair, `toCellValue` and `fromCellValue`, is the only place `Value`
 and `CellValue` meet. `CellReference{CellRef}` maps to `Reference{CellHandle}`; `Absent` to
@@ -1602,7 +1604,7 @@ values, and Vlog terms lower through it. It never maps a `CellRef` to an Int64.
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Scalar, text, `Absent`           | Copied by value.                                                                                                                                                                                                                                                       |
 | `Reference`                      | `NonPortable` if either the source or the target arena holds its own copy of the cell (`ArenaManifold::holdsOwn`, `Z/arena_manifold.hpp:761`: a shadowed base cell or an arena-born cell). Otherwise allowed only when both contexts came from the same `ContextBase`. |
-| `StreamHandle`, `CallableHandle` | `InvalidHandle` (a handle never crosses contexts).                                                                                                                                                                                                                     |
+| `StreamHandle`, `CallableHandle` | `InvalidHandle` (a handle never crosses contexts). So is a `LazyHandle`.                                                                                                                                                                                               |
 | `ViewHandle`                     | `NonPortable` in ABI 1.0.                                                                                                                                                                                                                                              |
 
 The shadowed case matters in both directions. A base cell one context has shadowed keeps the base's
@@ -1621,6 +1623,7 @@ Each handle kind names an existing structure; the ABI adds no second representat
 | `CallableHandle`              | `bind`: a (symbol, instance) pair in the registry, with no cell. `createCallable`: a closure value that `CreateClosure` mints in its scope's cell range (`V/vortex_closures.cpp:849`); there is no parallel closure type. | `bind`: the instance's unload. `createCallable`: the end of its scope                                                                                                     |
 | `StreamHandle`                | A registered cursor and the choice-stack depth at which it opened (§7.5).                                                                                                                                                 | `close`, or the end of the scope it sits above                                                                                                                            |
 | `ViewHandle`                  | A view or shape cell tree (`V/view_cells.hpp`).                                                                                                                                                                           | The end of the scope that produced it                                                                                                                                     |
+| `LazyHandle`                  | A cell that is a lazy value not evaluated yet, with its witness, and the instance whose code its body is (extensions §18.8).                                                                                              | As a `CellHandle` of the same answer                                                                                                                                      |
 | Module, set, symbol, instance | Registry entries of one context; not cells. An instance records `(cell, epochOfCell)` for its root cells.                                                                                                                 | Released, or `unload` for an instance                                                                                                                                     |
 
 **Epoch rule.** An epoch is per cell, not per arena. A `CellHandle` records
@@ -1824,6 +1827,7 @@ struct CallRequest {
   std::span<const NamedArg> named;
   BudgetLimit budget;                    // §7.8
   std::stop_token cancellation;
+  AnswerEvaluation answer;               // Full, or Lazy to its outermost layer (extensions §18.8)
 };
 struct RunRequest   { SymbolHandle entry; InstanceHandle instance; BudgetLimit budget; std::stop_token cancellation; };
 struct QueryRequest { SymbolHandle predicate; InstanceHandle instance;
@@ -2232,13 +2236,17 @@ Its fallback, which drops those dimensions from the §16.1 row, is in §14.
 **Actor admission** stays `ActorGrant` (§10). Its fields map to the same counters: `maxInstructions`
 is the actor's lifetime fuel (applied once at spawn, `V/mesh_actor.cpp:200-204,330-334`), `maxCells`
 the cell ceiling, `maxOutputBytes` the scratch bytes (and, capped at 32768, the largest result:
-`V/mesh_actor.cpp:163-168,622-624`). `EvaluationBudget` (`V/mesh_evaluator.hpp:24-29`) feeds both
-fuel and cycles from `maxCycles` (`V/mesh_evaluator.cpp:720-721`). The text of a module's code, put
-in the arena when an instance is made or a plain run's modules are made ready, counts against
-neither `maxOutputBytes`: it is held to `vortex.call.max_scratch_bytes` alone, and is left out of
-what a limit counts from then on (`ArenaManifold::exemptScratch`; amended 2026-12-25). What its
-initializers make still counts. `maxLiveCells` is declared and read nowhere (`V/mesh_actor.hpp:68`);
-this proposal does not rely on it.
+`V/mesh_actor.cpp:163-168,622-624`). A mesh job's `EvaluationBudget` (`V/mesh_evaluator.hpp`) counts
+VM cycles in every language and in a sealed artifact: `maxCycles` is a `CycleAllowance` that the
+job's VM draws on, over all its runs, and so does the VM of every agent a VAgent job starts
+(`VortexVM::setCycleAllowance`). Its fuel is only a stop for work between two cycles
+(`mesh::arenaWork`), since a cycle is about 5 units of it in a sealed artifact and about 115 in
+VLACE. The text of a module's code, put in the arena when an instance is made or a plain run's
+modules are made ready, counts against neither `maxOutputBytes`: it is held to
+`vortex.call.max_scratch_bytes` alone, and is left out of what a limit counts from then on
+(`ArenaManifold::exemptScratch`; amended 2026-12-25). What its initializers make still counts.
+`maxLiveCells` is declared and read nowhere (`V/mesh_actor.hpp:68`); this proposal does not rely on
+it.
 
 **Limits.** Every limit this design introduces or keeps is a documented default with a unit, a
 price, and a `system://settings` key, read at `Runtime::create` and never a compiled-in constant
