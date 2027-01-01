@@ -293,6 +293,10 @@ private:
   /// an import does not run: it reads a variable only they set.
   [[nodiscard]] std::expected<void, CompileFailure>
   checkStandsAlone(const Program &program) const;
+  /// Why a name that @p program reads can have no value, if so: nothing it can
+  /// see sets it.
+  [[nodiscard]] std::expected<void, CompileFailure>
+  checkNames(const Program &program) const;
   /// Whether @p name written alone is a function and no variable.
   [[nodiscard]] bool namesFunction(const std::string &name) const;
   /// emitDeliver for the value a call answered, which may be a term or lazy:

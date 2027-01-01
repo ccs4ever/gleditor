@@ -160,6 +160,18 @@ TEST(ViconControlTest, ARemainderKeepsItsFraction) {
   EXPECT_EQ(run("-7 % 3"), Results{"-1"});
 }
 
+TEST(ViconControlTest, ANameThatNothingSetsIsRefused) {
+  EXPECT_TRUE(failsWith("total := 5\nwrite(totl)", "2:7: nothing sets totl"));
+  // What another procedure sets is its own.
+  EXPECT_TRUE(failsWith("procedure p() t := 1 end\nprocedure q() t end\nq()",
+                        "nothing sets t"));
+  EXPECT_EQ(run("procedure p() q + 1 end\nq := 4\np()"), Results{"5"});
+  // One that is set somewhere is false until then, as a bare global is.
+  EXPECT_EQ(run("if 1 > 2 then x := 5\nx"), Results{"false"});
+  EXPECT_EQ(run("global n\nprocedure up() n := n + 1 end\nup()\nup()\nn"),
+            Results{"2"});
+}
+
 TEST(ViconControlTest, WhatCannotBeWorkedOutSaysSo) {
   EXPECT_TRUE(failsWith("5 / 0", "division by zero"));
   EXPECT_TRUE(failsWith("5 % 0", "division by zero"));

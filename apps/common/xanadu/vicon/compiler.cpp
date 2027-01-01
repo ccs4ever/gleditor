@@ -1357,6 +1357,8 @@ Compiler::compile(const Program &program) {
     if (statement) eachExpression(*statement, noteAssigned);
   for (const auto &decl : program.globals)
     if (decl.initial) eachExpression(*decl.initial, noteAssigned);
+  if (auto named = checkNames(program); !named)
+    return std::unexpected(named.error());
   if (exports_)
     if (auto alone = checkStandsAlone(program); !alone)
       return std::unexpected(alone.error());

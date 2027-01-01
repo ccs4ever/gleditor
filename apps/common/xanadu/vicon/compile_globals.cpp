@@ -216,4 +216,56 @@ Compiler::checkStandsAlone(const Program &program) const {
   return {};
 }
 
+std::expected<void, CompileFailure>
+Compiler::checkNames(const Program &program) const {
+  using Names         = std::unordered_set<std::string>;
+  const auto noteSets = [](const Expr &expr, Names &names) {
+    eachExpression(expr, [&](const Expr &inner) {
+      if (const auto *set = nameAssignment(inner))
+        names.insert(std::get<EIdent>(set->left->node).name);
+    });
+  };
+  // What every part of the file sees.
+  // `_` is no variable: a call passes it where the callee is to answer.
+  Names seen{"_"};
+  for (const auto &decl : program.globals) seen.insert(decl.name);
+  for (const auto &decl : program.procedures) seen.insert(decl.name);
+  for (const auto &entry : imports_) seen.insert(entry.first);
+  for (const auto &statement : program.statements)
+    if (statement) noteSets(*statement, seen);
+
+  std::optional<CompileFailure> found;
+  const auto check = [&](const Expr &expr, const Names &own) {
+    eachExpression(expr, [&](const Expr &inner) {
+      const auto *read = std::get_if<EIdent>(&inner.node);
+      if (found || read == nullptr || seen.contains(read->name) ||
+          own.contains(read->name))
+        return;
+      found = CompileFailure{.code   = CompileError::UnboundIdentifier,
+                             .detail = "nothing sets " + read->name +
+                                       ", which is read here",
+                             .loc = inner.loc};
+    });
+  };
+  for (const auto &statement : program.statements)
+    if (statement) check(*statement, {});
+  for (const auto &decl : program.procedures) {
+    Names own{decl.params.begin(), decl.params.end()};
+    if (decl.body) noteSets(*decl.body, own);
+    for (const auto &standard : decl.defaults)
+      if (standard) noteSets(*standard, own);
+    for (const auto &standard : decl.defaults)
+      if (standard) check(*standard, own);
+    if (decl.body) check(*decl.body, own);
+  }
+  for (const auto &decl : program.globals)
+    if (decl.initial) {
+      Names own;
+      noteSets(*decl.initial, own);
+      check(*decl.initial, own);
+    }
+  if (found) return std::unexpected(*std::move(found));
+  return {};
+}
+
 } // namespace xanadu::vicon

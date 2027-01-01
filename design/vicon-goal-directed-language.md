@@ -385,9 +385,10 @@ name, and neither sees the other's.
 A variable that a statement at the top of the file sets, without `global`, belongs to the file run
 as a program. Procedures see it there, and one that sets it sets its own, which goes when it
 returns; a `global` keeps what any procedure gave it. In a module no such statement runs, so a
-procedure that reads one it does not set itself is refused, with the `global` line to write. A
-module's variables are its own: neither its importer nor another module sees them, whatever they are
-called.
+procedure that reads one it does not set itself is refused, with the `global` line to write. A name
+that nothing its reader can see ever sets is refused anywhere, as a misspelt one is; one that is set
+only later is `false` until then, as a `global` is. A module's variables are its own: neither its
+importer nor another module sees them, whatever they are called.
 
 ______________________________________________________________________
 
