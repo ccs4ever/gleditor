@@ -8,7 +8,8 @@
  * without iterations, and multi-cell ranks accumulate with the appropriate
  * opcode. Labels #REDUCE_ADD, #SCAN_ADD etc. are preserved.
  *
- * Tally computes the length of runtime ranks via extentOf, or 1 for scalars.
+ * Tally computes the length of runtime ranks via extentOf, the length of a
+ * text, or 1 for any other scalar.
  */
 #include <array>
 #include <cstdint>
@@ -296,12 +297,29 @@ Maybe lowerTallyMonadic(LowerContext &ctx, const MonadicExpr &, CellRef rCell) {
     refuse(kEnclosed);
   }
 
+  // A text is one cell, whose tally is the length of what is in it (section
+  // 4.4); a number is one thing. So is another language's term, whose cell has
+  // its name for a text.
   if (!ctx.isRank(rCell)) {
     const auto count = ctx.core().arena().makeCell();
     const auto op    = ctx.emitOp(OpcodeKind::Add, "#TALLY_SCALAR");
     ctx.emitInputConstant(op, std::int64_t{1});
     ctx.emitInputConstant(op, std::int64_t{0});
     ctx.emitOutput(op, count);
+    if (isKnownNumber(ctx, rCell)) return count;
+    const auto done       = emit::mintLabel(ctx, "#TALLY_DONE");
+    const auto unlessDone = [&](const CellRef condition) {
+      emit::branchIfFalse(
+          ctx, emitUnaryOp(ctx, OpcodeKind::Not, "#TALLY_NOT", condition), done,
+          "#TALLY_IF_TEXT");
+    };
+    if (ctx.mayHoldTerms())
+      unlessDone(emit::namesCell(ctx, emit::heldTerm(ctx, rCell)));
+    unlessDone(emitIsNumeric(ctx, rCell));
+    const auto length = ctx.emitOp(OpcodeKind::StrLen, "#TALLY_TEXT");
+    ctx.emitInput(length, rCell);
+    ctx.emitOutput(length, count);
+    emit::placeLabel(ctx, done);
     return count;
   }
 

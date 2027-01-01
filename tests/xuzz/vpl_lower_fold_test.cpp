@@ -185,12 +185,18 @@ TEST_F(VplLowerFoldTest, TallyOverRanksAndScalars) {
     EXPECT_EQ(r.view.scalarInt(), 4);
   }
 
-  // Tally on scalar is 1
-  {
-    const auto r = run("≢ 42");
+  // Tally on a number is 1
+  for (const auto *source : {"≢ 42", "≢ 4.5", "≢ 1 = 2"}) {
+    const auto r = run(source);
     EXPECT_TRUE(r.view.isScalar());
-    EXPECT_EQ(r.view.scalarInt(), 1);
+    EXPECT_EQ(r.view.scalarInt(), 1) << source;
   }
+
+  // Tally on a text is its length, and on texts how many they are
+  EXPECT_EQ(run("≢ 'abc'").view.scalarInt(), 3);
+  EXPECT_EQ(run("≢ ''").view.scalarInt(), 0);
+  EXPECT_EQ(run("W ← 'ab' 'cdefg'; ≢ W[1]").view.scalarInt(), 5);
+  EXPECT_EQ(run("≢ W").view.scalarInt(), 2);
 }
 
 TEST_F(VplLowerFoldTest, RefusesUnsupportedOperands) {

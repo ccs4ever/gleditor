@@ -406,7 +406,7 @@ std::span<const FoundFault> vplFound() {
                  "2 {⍵ {⍵ {⍺ + ⍵} ⍺} ⍺} 3\n", gives("[] 5")},
       FoundFault{"≢ of a text is 1",
                  "Section 4.4: `≢` of a cell is the length of its content.",
-                 "≢ 'abc'\n", gives("[] 3")},
+                 "≢ 'abc'\n", gives("[] 3"), false},
       FoundFault{
           "not of a number that is no truth value",
           "`~` takes 0 and 1; 2 gives 0 where `⍸` says that it is wrong.",
