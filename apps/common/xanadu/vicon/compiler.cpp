@@ -271,6 +271,12 @@ Compiler::emitSequence(const std::vector<ExprPtr> &exprs) {
   return next;
 }
 
+CellRef Compiler::emitJump(const CellRef to) {
+  const CellRef jump = mintOp(OpcodeKind::Jump, "VICON_JUMP");
+  core_.bindInput(jump, opref(to));
+  return jump;
+}
+
 // -- Leaf fragments -----------------------------------------------------------
 
 std::expected<CellRef, CompileFailure>
@@ -422,6 +428,53 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
     spin(op, emitProduce(res));
     return entry;
   };
+  // Dividing by zero is a mistake in the program, which the VM's Div and Mod
+  // answer 0 for.
+  auto divideEntry = [&](OpcodeKind kind) -> CellRef {
+    const CellRef op              = mintOp(kind, "VICON_BIN");
+    const CellRef out             = emitProduce(res);
+    const CellRef guard           = mintOp(OpcodeKind::Nop, "VICON_DIVISOR");
+    const auto [right, afterLeft] = emitLook(*b.right, rC, guard);
+    const auto [left, entry]      = emitLook(*b.left, lC, afterLeft);
+    const CellRef divide =
+        kind == OpcodeKind::Mod ? emitRemainder(left, right, res, op, out) : op;
+    spin(guard, isNonZero(*b.right)
+                    ? divide
+                    : emitNonZero(right, "division by zero", divide));
+    core_.bindInput(op, left);
+    core_.bindInput(op, right);
+    core_.bindOutput(op, res);
+    spin(op, out);
+    return entry;
+  };
+  // Each side goes as its text, a number too.
+  auto joinEntry = [&]() -> CellRef {
+    const CellRef join            = mintOp(OpcodeKind::Add, "VICON_JOIN");
+    const CellRef first           = mintOp(OpcodeKind::Nop, "VICON_JOIN_TEXTS");
+    const auto [right, afterLeft] = emitLook(*b.right, rC, first);
+    const auto [left, entry]      = emitLook(*b.left, lC, afterLeft);
+    CellRef last                  = first;
+    for (const auto &[side, value] :
+         {std::pair{b.left.get(), left}, std::pair{b.right.get(), right}}) {
+      const auto *literal = std::get_if<ELiteral>(&side->node);
+      if (literal != nullptr && (literal->kind == ELiteral::Kind::Str ||
+                                 literal->kind == ELiteral::Kind::Cset)) {
+        core_.bindInput(join, value);
+        continue;
+      }
+      const CellRef text = core_.arena().makeCell();
+      const CellRef read = mintOp(OpcodeKind::ScalarToText, "VICON_TEXT");
+      core_.bindInput(read, value);
+      core_.bindOutput(read, text);
+      core_.bindInput(join, text);
+      spin(last, read);
+      last = read;
+    }
+    spin(last, join);
+    core_.bindOutput(join, res);
+    spin(join, emitProduce(res));
+    return entry;
+  };
   auto cmpEntry = [&](OpcodeKind kind) -> CellRef {
     // A comparison is a generator of its right operand: produce rC when the
     // test holds, else fall to #Fail (no booleans in the language).
@@ -443,8 +496,10 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
   std::optional<CellRef> opEntry;
   switch (b.op) {
   case EBinary::Op::Add:
-  case EBinary::Op::Concat: // || concatenates strings; Add does that already
     opEntry = arithEntry(OpcodeKind::Add);
+    break;
+  case EBinary::Op::Concat:
+    opEntry = joinEntry();
     break;
   case EBinary::Op::Sub:
     opEntry = arithEntry(OpcodeKind::Sub);
@@ -453,10 +508,10 @@ std::expected<CellRef, CompileFailure> Compiler::emitBinary(const EBinary &b) {
     opEntry = arithEntry(OpcodeKind::Mul);
     break;
   case EBinary::Op::Div:
-    opEntry = arithEntry(OpcodeKind::Div);
+    opEntry = divideEntry(OpcodeKind::Div);
     break;
   case EBinary::Op::Mod:
-    opEntry = arithEntry(OpcodeKind::Mod);
+    opEntry = divideEntry(OpcodeKind::Mod);
     break;
   case EBinary::Op::Lt:
   case EBinary::Op::StrLt:
@@ -573,7 +628,13 @@ std::expected<CellRef, CompileFailure> Compiler::emitTo(const ETo &to) {
   // Bounds evaluate in order lo, hi, by, each producing into its operand
   // cell and falling into the next stage; then the ops look at them.
   auto byLook = std::pair{plumbing().one, init};
-  if (to.by) byLook = emitLook(*to.by, byIn, init);
+  if (to.by) {
+    const CellRef start = mintOp(OpcodeKind::Nop, "VICON_TO_BY");
+    byLook              = emitLook(*to.by, byIn, start);
+    spin(start, isNonZero(*to.by)
+                    ? init
+                    : emitNonZero(byLook.first, "to by 0 never ends", init));
+  }
   const auto [byC, byEntry] = byLook;
   const auto [hiC, hiEntry] = emitLook(*to.hi, hiIn, byEntry);
   const auto [loC, looked]  = emitLook(*to.lo, loIn, hiEntry);

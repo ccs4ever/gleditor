@@ -382,6 +382,18 @@ private:
   /// into scratch and fall through to the next; the last produces outward.
   std::expected<zigzag::CellRef, CompileFailure>
   emitSequence(const std::vector<ExprPtr> &exprs);
+  zigzag::CellRef emitJump(zigzag::CellRef to);
+  /// Stops with @p message when @p cell holds zero, else goes to @p next.
+  zigzag::CellRef emitNonZero(zigzag::CellRef cell, std::string_view message,
+                              zigzag::CellRef next);
+  /// Puts the remainder of @p left by @p right into @p res and goes to @p next,
+  /// where either is a fraction; two whole numbers go to @p whole, the VM's own
+  /// Mod, which drops what comes after the point.
+  zigzag::CellRef emitRemainder(zigzag::CellRef left, zigzag::CellRef right,
+                                zigzag::CellRef res, zigzag::CellRef whole,
+                                zigzag::CellRef next);
+  /// Whether @p e is a number that is not zero, as it is written.
+  [[nodiscard]] static bool isNonZero(const Expr &e);
   /// The export stub of procedure @p decl: `p(a1, ..., an)` at top level
   /// over a Nop shell whose input wings are the actual cells (§11.4).
   zigzag::CellRef emitExportStub(const ProcDecl &decl);
