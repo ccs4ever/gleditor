@@ -316,6 +316,21 @@ TEST(VlaceParserTest, AGuardMayHoldALetAFunctionOrACase) {
             2U);
 }
 
+// One let or letrec binds a name once; a let inside may bind it again.
+TEST(VlaceParserTest, ALetBindsANameOnce) {
+  for (const auto *const source :
+       {"let x = 1 ; x = 2 in x", "letrec x = 1 ; y = 2 ; x = 3 in x",
+        "let (a, b) = (1, 2) ; b = 3 in b"}) {
+    const auto twice = Parser(source).parseExpressionOnly();
+    ASSERT_FALSE(twice.has_value()) << source;
+    EXPECT_EQ(twice.error().code, CompileError::DuplicateDefinition) << source;
+  }
+  for (const auto *const source :
+       {"let x = 1 in let x = 2 in x", "let _ = 1 ; _ = 2 in 3",
+        "let x = (let y = 1 in y) ; y = 2 in x + y"})
+    EXPECT_TRUE(Parser(source).parseExpressionOnly().has_value()) << source;
+}
+
 // A function is not written in clauses: the second would hide the first.
 TEST(VlaceParserTest, ANameIsDefinedOnce) {
   const auto twice =

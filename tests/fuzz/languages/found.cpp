@@ -326,6 +326,9 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"\\u in a text",
                  "The text held a u and the four digits, in silence.",
                  "\"caf\\u00e9\"\n", gives("caf\xC3\xA9"), false},
+      FoundFault{"one let binds a name twice",
+                 "The last binding won, in silence.",
+                 "let x = 1 ; x = 2 in x\n", rejected(), false},
   };
   return kFound;
 }

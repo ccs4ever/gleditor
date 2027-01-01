@@ -60,7 +60,6 @@ TEST(VlaceLowerKernelTest, LetShadowsAndNests) {
   EXPECT_EQ(run("let a = 1 + 1 ; b = a * 10 in b + a"), "22");
   // A `let` sees what is before it, never itself: that is `letrec` (§5.2).
   EXPECT_EQ(run("let x = 1 in let x = x + 1 in x"), "2");
-  EXPECT_EQ(run("let x = 1 ; x = x + 1 ; x = x * 5 in x"), "10");
   EXPECT_EQ(run("let f = fn x => x + 1 in let f = fn x => f (f x) in f 1"),
             "3");
 }

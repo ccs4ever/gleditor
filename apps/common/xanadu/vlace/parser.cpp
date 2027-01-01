@@ -3,10 +3,13 @@
  * @brief Implementation of the vlace parser (§5.1).
  */
 #include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vlace/names.hpp"
 #include "common/xanadu/vlace/strictness.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -1021,9 +1024,18 @@ std::expected<Expr, ParseError> Parser::parseLet(bool recursive) {
   advance(); // let / letrec
   ELet node;
   node.recursive = recursive;
+  std::set<std::string, std::less<>> names;
   for (;;) {
-    auto pat = parsePattern();
+    const SourceLocation at = cur_.loc;
+    auto pat                = parsePattern();
     if (!pat) return std::unexpected(pat.error());
+    for (const auto name : boundNames(**pat))
+      if (!names.emplace(name).second)
+        return err(CompileError::DuplicateDefinition,
+                   "'" + std::string{name} + "' is bound twice in one " +
+                       (recursive ? "letrec" : "let") +
+                       "; a let inside this one may bind it again",
+                   at);
     auto eq = expect(TokenKind::Equals, "= in binding");
     if (!eq) return std::unexpected(eq.error());
     auto val = parseExpr();
