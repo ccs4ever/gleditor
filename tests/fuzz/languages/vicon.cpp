@@ -356,16 +356,17 @@ private:
 
 /// How tightly each kind binds, by the table in vicon/parser.hpp.
 int tightness(const Node &node) {
-  if (node.kind == "set" || node.kind == "set back") return 1;
-  if (node.kind == "alt" || node.kind == "limit") return 2;
-  if (node.kind == "to") return 3;
-  if (node.kind == "and") return 5;
+  if (node.kind == "and") return 1;
+  if (node.kind == "set" || node.kind == "set back") return 3;
+  if (node.kind == "to") return 4;
+  if (node.kind == "alt") return 5;
   if (node.kind == "compare-op" || node.kind == "text-op") return 6;
   if (node.kind == "concat") return 7;
   if (node.kind == "arith-op")
     return node.name == "+" || node.name == "-" ? 8 : 9;
-  if (node.kind == "neg" || node.kind == "elements") return 10;
-  if (node.kind == "int" && node.number < 0) return 10;
+  if (node.kind == "limit") return 10;
+  if (node.kind == "neg" || node.kind == "elements") return 11;
+  if (node.kind == "int" && node.number < 0) return 11;
   if (node.kind == "if" || node.kind == "while" || node.kind == "until" ||
       node.kind == "every" || node.kind == "return")
     return 0;
@@ -421,14 +422,14 @@ std::string written(const Node &node) {
   if (k == "fail") return "&fail";
   if (k == "var") return node.name;
   // `--1` would be another word.
-  if (k == "neg") return "-" + kid(0, 11);
-  if (k == "elements") return "!" + kid(0, 11);
+  if (k == "neg") return "-" + kid(0, 12);
+  if (k == "elements") return "!" + kid(0, 12);
   if (k == "arith-op" || k == "compare-op" || k == "text-op")
     return infix(node.name, own, own + 1);
   if (k == "concat") return infix("||", own, own + 1);
   if (k == "and") return infix("&", own, own + 1);
   if (k == "alt") return infix("|", own + 1, own);
-  if (k == "limit") return infix("\\", own + 1, own + 1);
+  if (k == "limit") return infix("\\", own, own + 1);
   if (k == "to")
     return infix("to", own + 1, own + 1) +
            (node.kids.size() > 2 ? " by " + kid(2, own + 1) : "");
@@ -438,8 +439,8 @@ std::string written(const Node &node) {
   if (k == "while" || k == "until" || k == "every")
     return std::string{k} + " " + kid(0, 1) +
            (node.kids.size() > 1 ? " do " + kid(1, 1) : "");
-  if (k == "set") return node.name + " := " + kid(0, 1);
-  if (k == "set back") return node.name + " <- " + kid(0, 1);
+  if (k == "set") return node.name + " := " + kid(0, own);
+  if (k == "set back") return node.name + " <- " + kid(0, own);
   if (k == "call") return node.name + "(" + joined(node.kids, ", ") + ")";
   if (k == "return") return "return " + kid(0, 1);
   return std::string{k} + "(" + joined(node.kids, ", ") + ")";

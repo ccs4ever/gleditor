@@ -92,9 +92,8 @@ std::span<const FoundFault> viconFound() {
                  "procedure p() return 1 to 3 end\np()\n", gives("1"), false},
       FoundFault{"&, to and \\ bind otherwise than in Icon",
                  "Section 8.2 goes by Icon's table, where `&` binds loosest: "
-                 "this is (1 | 2) & 3. The parser says that it puts `&` above "
-                 "`?` on purpose, so the design or the code is wrong.",
-                 "1 | 2 & 3\n", gives("3\n3")},
+                 "this is (1 | 2) & 3.",
+                 "1 | 2 & 3\n", gives("3\n3"), false},
       FoundFault{
           "dividing by zero gives 0",
           "`/` and `%` by zero, of whole numbers and fractions, answer 0 "

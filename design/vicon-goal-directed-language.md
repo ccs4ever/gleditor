@@ -531,6 +531,12 @@ apps/vicon/main.cpp // the REPL/runner, mirroring apps/vprolog/main.cpp
 apps/viconc/main.cpp // the standalone compiler, mirroring apps/vqueryc and apps/vplc
 ```
 
+The operators bind as in Icon, the loosest first: `&`, `?`, `:=` and `<-`, `to` with `by`, `|`, the
+comparisons, `||`, `+` and `-`, `*` `/` and `%`, `\`, and the prefix operators. So `x := f() & x > 3`
+tests the `x` it has just set, `1 to 9 \ 2` is `1 to (9 \ 2)`, and a scan keeps a conjunction inside
+it with braces, `s ? { e1 & e2 }`. Only `^` differs: it binds tighter than the prefix operators, so
+that `-i ^ j` is `-(i ^ j)`.
+
 The compiler's public surface mirrors `vprolog::Compiler` and should return outcomes, not void:
 
 ```cpp

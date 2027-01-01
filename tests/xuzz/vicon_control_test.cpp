@@ -111,6 +111,26 @@ TEST(ViconControlTest, ALimitCoversWhatAProcedureGives) {
   EXPECT_EQ(run("((1 to 5) \\ 3) \\ 2"), (Results{"1", "2"}));
 }
 
+TEST(ViconControlTest, OperatorsBindAsInIcon) {
+  // `&` is the loosest: an assignment or an alternation is a side of it.
+  EXPECT_EQ(run("1 | 2 & 3"), (Results{"3", "3"}));
+  EXPECT_EQ(run("x := 1 & 2\nx"), Results{"1"});
+  EXPECT_EQ(run("x := 4 & x > 9 | x"), Results{"4"});
+  EXPECT_EQ(run("if x := 4 & y := 5 then x * 10 + y"), Results{"45"});
+  // `to` is looser than `|`, and `:=` than both.
+  EXPECT_EQ(run("1 | 2 to 2"), (Results{"1", "2", "2"}));
+  EXPECT_EQ(run("every x := 1 | 5 to 6 do write(x)\nx"),
+            (Results{"1", "2", "3", "4", "5", "6", "5", "6", "6"}));
+  // `\\` is tighter than arithmetic, looser than `-` and `!`, and groups to the
+  // left.
+  EXPECT_EQ(run("1 to 9 \\ 2"),
+            (Results{"1", "2", "3", "4", "5", "6", "7", "8", "9"}));
+  EXPECT_EQ(run("10 + (1 to 9) \\ 2"), (Results{"11", "12"}));
+  EXPECT_EQ(run("!\"abc\" \\ 2"), (Results{"a", "b"}));
+  EXPECT_EQ(run("(1 to 9) \\ 3 \\ 2"), (Results{"1", "2"}));
+  EXPECT_EQ(run("(5 | 6 | 7) \\ 1 | 9"), (Results{"5", "9"}));
+}
+
 TEST(ViconControlTest, AReturnIsTheLastThingAProcedureDoes) {
   EXPECT_EQ(run("procedure p() return 1 to 3 end\np()"), Results{"1"});
   EXPECT_EQ(run("procedure p() every i := 1 to 5 do return i; 9 end\np()"),
