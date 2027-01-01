@@ -5,12 +5,19 @@
 #include "user_permascroll.hpp" // IWYU pragma: associated
 
 #include <lmdb.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 #include <openssl/rand.h>
@@ -47,9 +54,57 @@ std::filesystem::path resolveDefaultStorageDir(std::string_view subDir) {
   return base / subDir;
 }
 
-// One LMDB handle per path per process; closing overlapping handles would
-// release the process locks of the other handle. Transactions also serialize
-// distinct processes opening the same author's state.
+std::string scrollSalt(const UserPermascroll::Config &config) {
+  return config.deviceId.empty() ? "permascroll"
+                                 : "permascroll/" + config.deviceId;
+}
+
+/// Lets one process at a time have the state's LMDB environment open.
+///
+/// The last process to close an environment destroys the mutexes in its lock
+/// file. One that opens it at that moment finds the file set up and the mutex
+/// gone, and its first transaction fails with EINVAL. So the whole time from
+/// opening to closing is held here. The kernel releases it if a process dies.
+class StateTurn {
+public:
+#if defined(__unix__) || defined(__APPLE__)
+  explicit StateTurn(const std::filesystem::path &directory)
+      : fd_(::open((directory / "turn.lock").c_str(),
+                   O_RDWR | O_CREAT | O_CLOEXEC, 0600)) {
+    if (fd_ < 0) fail();
+    while (::flock(fd_, LOCK_EX) != 0) {
+      if (errno == EINTR) continue;
+      const int why = errno;
+      ::close(fd_);
+      errno = why;
+      fail();
+    }
+  }
+  ~StateTurn() { ::close(fd_); }
+
+private:
+  [[noreturn]] static void fail() {
+    throw std::system_error(errno, std::generic_category(),
+                            "permascroll state lock");
+  }
+  int fd_;
+
+public:
+#else
+  // LMDB's locks there are named objects, which no process destroys.
+  explicit StateTurn(const std::filesystem::path &) {}
+#endif
+  StateTurn(const StateTurn &)            = delete;
+  StateTurn &operator=(const StateTurn &) = delete;
+};
+
+/// The state stored for the author and device of @p config, whose keys it
+/// fills in. Where there is none yet it is made, with new keys unless the
+/// caller gave some, in one transaction: of several processes that start
+/// together one makes it and the others find it. @p next replaces the scroll.
+///
+/// One LMDB handle per path per process; closing overlapping handles would
+/// release the process locks of the other handle.
 std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
                                        const Scroll *next = nullptr) {
   if (config.storageDir.empty()) return std::nullopt;
@@ -57,6 +112,8 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
   const std::scoped_lock lock(mutex);
   const auto directory = config.storageDir / "publication-state";
   std::filesystem::create_directories(directory);
+  // Before the environment, so that it outlives it.
+  const StateTurn turn(directory);
   const auto check = [](const int rc) {
     if (rc != MDB_SUCCESS)
       throw std::runtime_error("permascroll state: " +
@@ -117,9 +174,7 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
         throw PermascrollStateUnreadable(
             "permascroll state format 1: identity mismatch");
       const auto state = decodeSealState(seal->asString());
-      const auto salt  = config.deviceId.empty()
-                             ? "permascroll"
-                             : "permascroll/" + config.deviceId;
+      const auto salt  = scrollSalt(config);
       if (!state || state->opsAlreadySealed != 0 ||
           !state->opsSegments.empty() || !state->scroll.publisher ||
           *state->scroll.publisher != keys.publicKey ||
@@ -144,10 +199,16 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
     }
   } else if (found != MDB_NOTFOUND) {
     check(found);
+  } else if (!next) {
+    if (config.deviceKeys.publicKey.isZero())
+      config.deviceKeys = createMutableKeys();
+    restored.emplace();
+    restored->publisher = config.deviceKeys.publicKey;
+    restored->salt      = scrollSalt(config);
   }
-  if (next) {
+  if (next || found == MDB_NOTFOUND) {
     SealState state;
-    state.scroll = *next;
+    state.scroll = next ? *next : *restored;
     auto bytes =
         "XUP1" +
         bencode::Value::dict(
@@ -363,9 +424,7 @@ UserPermascroll::UserPermascroll(Config config) : config_(std::move(config)) {
     config_.deviceKeys = createMutableKeys();
 
   currentScroll_.publisher = config_.deviceKeys.publicKey;
-  currentScroll_.salt      = config_.deviceId.empty()
-                                 ? "permascroll"
-                                 : "permascroll/" + config_.deviceId;
+  currentScroll_.salt      = scrollSalt(config_);
 
   if (config_.readOnly) {
     if (config_.storageDir.empty()) {
@@ -396,15 +455,11 @@ UserPermascroll::UserPermascroll(Config config) : config_(std::move(config)) {
     }
 
     spool_.openActiveSegment(activePathToOpen);
-    if (restored) {
-      if (restored->length() > spool_.size())
-        throw PermascrollStateUnreadable(
-            "permascroll state format 1: sealed bytes exceed active primedia");
-      currentScroll_ = *restored;
-      sealedBytes_   = restored->length();
-    } else {
-      (void)permascrollState(config_, &currentScroll_);
-    }
+    if (restored->length() > spool_.size())
+      throw PermascrollStateUnreadable(
+          "permascroll state format 1: sealed bytes exceed active primedia");
+    currentScroll_ = *restored;
+    sealedBytes_   = restored->length();
   }
 }
 
