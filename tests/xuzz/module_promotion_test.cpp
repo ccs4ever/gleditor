@@ -140,6 +140,45 @@ TEST(ModulePromotionTest, ASecondExportOfOneIdWritesNothing) {
   EXPECT_EQ(modulePaths(store), std::vector<std::string>{"test:once"});
 }
 
+// A path is answered by its last module on the rank, so going back to code
+// that was exported before puts that module last, and keeps every other.
+TEST(ModulePromotionTest, ExportingAnEarlierGenerationAgainMakesItTheLast) {
+  Engine engine;
+  xanadu::Store store;
+  const auto send = [&](const std::string &path, const std::int64_t value) {
+    auto built = oneRoutine(engine, path, "f", value).build();
+    EXPECT_TRUE(built);
+    const auto sent = exportModule(engine.core, built->module, store, {});
+    EXPECT_TRUE(sent) << sent.error().message;
+    return *sent;
+  };
+  const auto ranked = [&store] {
+    const auto fold = store.rebuildManifold(store.primaryCurrentVersion());
+    std::vector<ModuleId> out;
+    for (const CellRef module : storeModuleRank(fold, store))
+      out.push_back(*storeModuleId(fold, store, module));
+    return out;
+  };
+  const auto one   = send("test:again", 1);
+  const auto other = send("test:other", 9);
+  const auto two   = send("test:again", 2);
+  EXPECT_EQ(ranked(), (std::vector{one.id, other.id, two.id}));
+
+  const auto back = send("test:again", 1);
+  EXPECT_TRUE(back.existing);
+  EXPECT_EQ(back.module, one.module);
+  EXPECT_EQ(ranked(), (std::vector{other.id, two.id, one.id}));
+  EXPECT_EQ(back.version, store.primaryCurrentVersion());
+
+  // And from the middle of the rank.
+  EXPECT_TRUE(send("test:again", 2).existing);
+  EXPECT_EQ(ranked(), (std::vector{other.id, one.id, two.id}));
+  const auto ops = store.opCount();
+  send("test:again", 2);
+  send("test:other", 9);
+  EXPECT_EQ(store.opCount(), ops) << "each is its path's last already";
+}
+
 // Cells written after the id was computed hash to another id: the export is
 // IdentityMismatch, naming the module, and the destination is untouched.
 TEST(ModulePromotionTest, CellsWrittenAfterTheIdAreIdentityMismatch) {
