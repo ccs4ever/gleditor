@@ -173,13 +173,10 @@ Compiler::checkStandsAlone(const Program &program) const {
   for (const auto &statement : program.statements)
     if (statement)
       eachExpression(*statement, [&](const Expr &expr) {
-        const auto *set = std::get_if<EBinary>(&expr.node);
-        if (set == nullptr || (set->op != EBinary::Op::Assign &&
-                               set->op != EBinary::Op::RevAssign))
-          return;
-        if (const auto *name = std::get_if<EIdent>(&set->left->node);
-            name != nullptr && !globals_.contains(name->name))
-          stated.insert(name->name);
+        const auto *set = nameAssignment(expr);
+        if (set == nullptr) return;
+        const auto &name = std::get<EIdent>(set->left->node).name;
+        if (!globals_.contains(name)) stated.insert(name);
       });
   if (stated.empty()) return {};
   std::optional<CompileFailure> found;

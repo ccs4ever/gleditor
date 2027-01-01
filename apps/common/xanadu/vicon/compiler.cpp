@@ -78,13 +78,6 @@ void collectProcedureCalls(const Expr &expr, std::vector<std::string> &calls) {
                [&](const Expr &child) { collectProcedureCalls(child, calls); });
 }
 
-/// The variable or function @p expr names, where it is a name or a call.
-std::optional<std::string> readName(const Expr &expr) {
-  if (const auto *name = std::get_if<EIdent>(&expr.node)) return name->name;
-  if (const auto *call = std::get_if<ECall>(&expr.node)) return call->name;
-  return std::nullopt;
-}
-
 std::optional<std::pair<std::string, SourceLocation>>
 recursiveProcedure(const Program &program) {
   std::unordered_set<std::string> declared;
@@ -104,24 +97,21 @@ recursiveProcedure(const Program &program) {
         graph[decl.name].push_back(std::move(name));
       }
     }
-    const auto reads = [&](const Expr &expr) {
-      if (const auto name = readName(expr);
-          name && globals.contains(*name) &&
-          !std::ranges::contains(decl.params, *name))
-        graph[decl.name].push_back(globalReader(*name));
+    const auto reads = [&](const std::string &name) {
+      if (globals.contains(name) && !std::ranges::contains(decl.params, name))
+        graph[decl.name].push_back(globalReader(name));
     };
-    if (decl.body) eachExpression(*decl.body, reads);
+    if (decl.body) eachReadName(*decl.body, reads);
     for (const auto &standard : decl.defaults)
-      if (standard) eachExpression(*standard, reads);
+      if (standard) eachReadName(*standard, reads);
   }
   for (const auto &decl : program.globals)
     if (decl.initial)
-      eachExpression(*decl.initial, [&](const Expr &expr) {
-        const auto name = readName(expr);
-        if (name && globals.contains(*name))
-          graph[globalReader(decl.name)].push_back(globalReader(*name));
-        else if (name && declared.contains(*name))
-          graph[globalReader(decl.name)].push_back(*name);
+      eachReadName(*decl.initial, [&](const std::string &name) {
+        if (globals.contains(name))
+          graph[globalReader(decl.name)].push_back(globalReader(name));
+        else if (declared.contains(name))
+          graph[globalReader(decl.name)].push_back(name);
       });
 
   enum class Visit : std::uint8_t { Active, Complete };
@@ -1574,11 +1564,8 @@ Compiler::compile(const Program &program) {
   if (auto resolved = resolveImports(program); !resolved)
     return std::unexpected(resolved.error());
   const auto noteAssigned = [&](const Expr &expr) {
-    if (const auto *op = std::get_if<EBinary>(&expr.node);
-        op != nullptr &&
-        (op->op == EBinary::Op::Assign || op->op == EBinary::Op::RevAssign))
-      if (const auto *name = std::get_if<EIdent>(&op->left->node))
-        variables_.insert(name->name);
+    if (const auto *set = nameAssignment(expr))
+      variables_.insert(std::get<EIdent>(set->left->node).name);
   };
   for (const auto &decl : program.procedures) {
     variables_.insert(decl.params.begin(), decl.params.end());
