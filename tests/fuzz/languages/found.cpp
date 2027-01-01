@@ -183,7 +183,7 @@ std::span<const FoundFault> vprologFound() {
       FoundFault{"= is read as associative",
                  "`=` is xfx, so this is a syntax error; it is read as an "
                  "equation of an equation and gives false.",
-                 "?- a = b = c.\n", rejected()},
+                 "?- a = b = c.\n", rejected(), false},
       FoundFault{"// takes fractions",
                  "`//` is of whole numbers; 7.5 is cut to 7.",
                  "?- X is 7.5 // 2.\n", fails("type error")},

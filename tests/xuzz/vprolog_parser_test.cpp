@@ -55,6 +55,27 @@ TEST(VPrologParserTest, LexerNumbersAndStrings) {
   EXPECT_EQ(tokens[4].stringValue, "quoted string");
 }
 
+// An xfx operator takes neither side of its own priority, xfy and yfx take one,
+// and a term in brackets fits anywhere.
+TEST(VPrologParserTest, AnOperatorTakesOnlyTheSidesItsTypeAllows) {
+  for (const auto *const source :
+       {"a = b = c", "1 < 2 < 3", "a = b == c", "X is Y is 1", "2 ** 3 ** 4",
+        "a :- b :- c", R"(\+ a = b = c)"})
+    EXPECT_THROW((void)Parser(source).parseTerm(), ParseError) << source;
+  const auto same = [](const std::string_view one, const std::string_view two) {
+    EXPECT_EQ(Parser(one).parseTerm(), Parser(two).parseTerm()) << one;
+  };
+  same("1 - 2 - 3", "(1 - 2) - 3");
+  same("2 ^ 3 ^ 4", "2 ^ (3 ^ 4)");
+  same("a , b , c", "a , (b , c)");
+  same("a -> b ; c -> d ; e", "(a -> b) ; ((c -> d) ; e)");
+  same(R"(\+ a = b , c)", R"((\+ (a = b)) , c)");
+  same("-(a) ^ 2", "(-(a)) ^ 2");
+  same("X = 1 - 2 , Y", "(X = (1 - 2)) , Y");
+  EXPECT_NO_THROW((void)Parser("(a = b) = c").parseTerm());
+  EXPECT_NO_THROW((void)Parser("a = (b = c)").parseTerm());
+}
+
 TEST(VPrologParserTest, LexerComments) {
   std::string src = R"(
     % This is a line comment

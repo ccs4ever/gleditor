@@ -242,11 +242,13 @@ Term Parser::parseTerm(int maxPrecedence) {
   // Prefix operator check
   auto prefOp = getPrefixOp(tok.kind);
   Term left;
+  int priority = 0;
   if (prefOp && prefOp->prec <= maxPrecedence) {
     advance();
     if (endsTerm(peek().kind)) return Term(Atom{std::string(prefOp->name)});
     int rightPrec =
         (prefOp->assoc == Assoc::FY) ? prefOp->prec : prefOp->prec - 1;
+    priority = prefOp->prec;
     Term operand;
     if ((tok.is(TokenKind::Minus) || tok.is(TokenKind::Plus)) &&
         peek().is(TokenKind::OpenParen) &&
@@ -258,8 +260,9 @@ Term Parser::parseTerm(int maxPrecedence) {
       if (args.size() != 1)
         return parseInfix(Term(Compound{.functor = std::string(prefOp->name),
                                         .args    = std::move(args)}),
-                          maxPrecedence);
-      operand = std::move(args.front());
+                          0, maxPrecedence);
+      operand  = std::move(args.front());
+      priority = 0;
     } else {
       operand = parseTerm(rightPrec);
     }
@@ -268,8 +271,9 @@ Term Parser::parseTerm(int maxPrecedence) {
     // bound to it (classify(-42, C), N < 0) would never compare.
     if (const auto *const literal = operand.asNumber();
         literal != nullptr && prefOp->name == "-") {
-      left = Term(literal->isFloat() ? Number{.value = -literal->asFloat()}
-                                     : Number{.value = -literal->asInt()});
+      left     = Term(literal->isFloat() ? Number{.value = -literal->asFloat()}
+                                         : Number{.value = -literal->asInt()});
+      priority = 0;
     } else {
       left = Term(
           Compound{.functor = std::string(prefOp->name), .args = {operand}});
@@ -278,16 +282,23 @@ Term Parser::parseTerm(int maxPrecedence) {
     left = parsePrimary();
   }
 
-  return parseInfix(std::move(left), maxPrecedence);
+  return parseInfix(std::move(left), priority, maxPrecedence);
 }
 
-Term Parser::parseInfix(Term left, const int maxPrecedence) {
+Term Parser::parseInfix(Term left, int priority, const int maxPrecedence) {
   while (true) {
     Token nextTok = peek();
     auto infOp    = getInfixOp(nextTok.kind);
     if (!infOp || infOp->prec > maxPrecedence) {
       break;
     }
+    // No operator further out can take it either: its left side would hold
+    // this one.
+    if (priority > (infOp->assoc == Assoc::YFX ? infOp->prec : infOp->prec - 1))
+      throw ParseError("'" + std::string(infOp->name) +
+                           "' cannot follow an operator of its own priority "
+                           "or a wider one; put brackets around one side",
+                       nextTok.loc);
 
     advance(); // Consume operator
 
@@ -301,6 +312,7 @@ Term Parser::parseInfix(Term left, const int maxPrecedence) {
     Term right = parseTerm(rightPrec);
     left       = Term(
         Compound{.functor = std::string(infOp->name), .args = {left, right}});
+    priority = infOp->prec;
   }
 
   return left;

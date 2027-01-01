@@ -43,8 +43,10 @@ public:
   [[nodiscard]] bool isAtEnd();
 
 private:
-  /// The operators after @p left, of at most @p maxPrecedence.
-  Term parseInfix(Term left, int maxPrecedence);
+  /// The operators after @p left, of at most @p maxPrecedence. @p priority is
+  /// that of the operator @p left was made with, 0 for a term of none: an
+  /// operator takes a left side only up to its own (xfx and xfy: below it).
+  Term parseInfix(Term left, int priority, int maxPrecedence);
   Term parsePrimary();
   Term parseList();
   Term parseParenthesized();
