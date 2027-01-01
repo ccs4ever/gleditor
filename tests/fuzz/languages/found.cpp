@@ -333,6 +333,14 @@ std::span<const FoundFault> vlaceFound() {
                  "Section 5.5 has the checker refuse a pattern that does not "
                  "fit every value; it failed when it ran.",
                  "f 0 = 1 ;\nf 0\n", rejected(), false},
+      FoundFault{"a fold of a long list stops at 512 calls",
+                 "Each sum waits for the one before it, and reading the last "
+                 "takes a frame for each.",
+                 "import \"std:fun\" (foldl) ;\n"
+                 "letrec up = fn n xs => if n == 0 then xs else "
+                 "up (n - 1) (n : xs) in foldl (fn a b => a + b) 0 "
+                 "(up 1000 [])\n",
+                 gives("500500"), false},
   };
   return kFound;
 }

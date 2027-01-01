@@ -1341,7 +1341,9 @@ ______________________________________________________________________
 
 - **Tail calls are constant-space (resolved, §6.7), but deep non-tail recursion is not.** v1.1 makes
   a tail `#Call` reuse the `d.stack` frame (§6.7), so tail-recursive loops run in bounded space —
-  the gap v1.0 left silent. Non-tail recursion still builds a call chain; the usual accumulator-
+  the gap v1.0 left silent. Non-tail recursion still builds a call chain, and so does a lazy
+  accumulator whose function the compiler cannot see, as in `foldl`. A run lets 10,000 frames nest,
+  or what the setting `vortex.frame.max_depth` says if that is more. Beyond it the usual accumulator-
   passing and strictness (`!`/`seq`) tools apply, and a lazy accumulator remains a space-leak hazard
   (above).
 

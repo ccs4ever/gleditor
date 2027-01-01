@@ -43,12 +43,13 @@ namespace xanadu::vlace::lower {
 template <class T> using Lowered = std::expected<T, EvalError>;
 
 /// How deeply frames may nest during evaluation before the run is refused as
-/// over budget. The VM's default FrameLimits.maxDepth is 128, which a plain
-/// non-tail recursion such as `loop x = loop x` reaches quickly; the evaluator
-/// this lowering replaced allowed 512 and programs rely on that headroom.
-/// Card L1 must call `vm.setFrameLimits` with this value when it builds the
-/// run loop (the VM does not read this constant itself).
-inline constexpr std::size_t evaluationNestingBudget = 512;
+/// over budget. Laziness nests where other languages loop: summing a list with
+/// `foldl` leaves a sum waiting for each element, and reading the last of them
+/// takes a frame for each, as `length` and `foldr` do. So a run gets far more
+/// than the VM's default of 128. Frames nest in the arena and not on the host's
+/// stack; a recursion that never ends is stopped here in about a second. The
+/// setting `vortex.frame.max_depth` can raise it (run_vm.cpp).
+inline constexpr std::size_t evaluationNestingBudget = 10'000;
 
 /// The most cells (opcodes, constants, registers, labels) one LowerContext may
 /// mint. VQL bounds its lowering the same way (maxGeneratedOpcodes); without a

@@ -281,17 +281,19 @@ TEST(VlaceLowerKernelTest, RecursionDeeperThanTheFrameBudgetIsRefusedCleanly) {
   auto deep = rig.eval("count 100000");
   ASSERT_FALSE(deep.has_value());
   EXPECT_EQ(deep.error().code, CompileError::BudgetExhausted);
+  // A list of some thousands is no deep recursion to who writes it.
+  EXPECT_EQ(rig.show("count 5000"), "5000");
 }
 
 // -- tail calls (ext.tail-call, design/vortex-module-abi-extensions.md §8.8)
 // ----------------------------------------------------------------------------
 
-// Beyond the frame-depth budget (512) by about an order of magnitude: enough
+// Beyond the frame-depth budget (10,000): enough
 // to prove the depth stays bounded, without every test below costing a full
 // 100,000-iteration VM run (the VM-level TailCallVmTest suite pins the
 // million-iteration cases; ATailRecursiveLoopRunsFarBeyondTheFrameBudget
 // below pins the 100,000 case the card calls for directly).
-constexpr std::string_view farBeyondFrameBudget = "5000";
+constexpr std::string_view farBeyondFrameBudget = "12000";
 
 TEST(VlaceLowerKernelTest, ATailRecursiveLoopRunsFarBeyondTheFrameBudget) {
   Rig rig;
@@ -325,14 +327,14 @@ TEST(VlaceLowerKernelTest, ACarriedSumRunsFarBeyondTheFrameBudget) {
   EXPECT_EQ(run("letrec loop = fn n acc => if n == 0 then acc else "
                 "loop (n - 1) (acc + n) in loop " +
                 times + " 0"),
-            "12502500");
+            "72006000");
   // Through a definition, a case, a guard, a let, `$` and a second function.
   EXPECT_EQ(run("sum n acc = case n of 0 => acc ; "
                 "m if m > 0 => let next = acc + m in other next $ m - 1 ; "
                 "_ => acc ; "
                 "other acc n = sum n acc ; sum " +
                 times + " 0"),
-            "12502500");
+            "72006000");
 }
 
 TEST(VlaceLowerKernelTest, AnArgumentThatMayGoUnreadStillWaits) {
