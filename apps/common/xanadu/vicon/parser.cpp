@@ -500,14 +500,15 @@ std::expected<ExprPtr, ParseFailure> Parser::parseExpr(int minPrec) {
       break;
     }
     case TokenKind::Ampersand: {
-      // `e1 & e2` is conjunction: e1 is bounded and the result is e2's —
-      // exactly the semantics ESequence encodes.
+      // `e1 & e2` is conjunction: when e2 has no more results, e1 is asked for
+      // its next.
       auto rhs = parseExpr(info->prec + 1);
       if (!rhs) return std::unexpected(rhs.error());
       ESequence seq;
       seq.exprs.push_back(std::move(*left));
       seq.exprs.push_back(std::move(*rhs));
-      left = mkExpr(std::move(seq), opLoc);
+      seq.conjunction = true;
+      left            = mkExpr(std::move(seq), opLoc);
       break;
     }
     case TokenKind::Scan: {

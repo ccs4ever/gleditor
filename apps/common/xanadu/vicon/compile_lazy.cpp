@@ -224,13 +224,15 @@ Compiler::emitDelay(const Expr &e, const SourceLocation loc) {
 
   Delay *const outer = delay_;
   const auto res     = std::exchange(procRes_, std::nullopt);
-  const auto guards  = std::exchange(killGuards_, {});
+  const auto depth   = std::exchange(callDepth_, std::nullopt);
+  const auto slots   = std::exchange(slots_, {});
   const auto loops   = std::exchange(loopStack_, {});
   delay_             = made.get();
   auto body          = emitInto(e, raw, force);
   delay_             = outer;
   procRes_           = res;
-  killGuards_        = guards;
+  callDepth_         = depth;
+  slots_             = slots;
   loopStack_         = loops;
   if (!body) return body;
   // The body writes the content of its cells, which a frame gives no cell to
@@ -331,6 +333,8 @@ Compiler::cellsWritten(const std::pair<std::size_t, std::size_t> ops) const {
     std::ranges::copy(core_.outputsOf(op), std::back_inserter(out.all));
     if (vm_.getOpcodeKind(op) != OpcodeKind::Value || inputs.size() < 4)
       continue;
+    // The register of a variable names the cell its call bound.
+    if (slotRegisters_.contains(inputs.front())) continue;
     // A global is the module's, not the call's.
     if (std::ranges::any_of(globalCells_, [&](const auto &global) {
           return inputs.front() == global.second.value ||
@@ -542,7 +546,7 @@ CellRef Compiler::emitCharacters(const CellRef value) {
   core_.bindOutput(step, at);
   core_.bindInput(again, opref(head));
   spin(step, again);
-  op(OpcodeKind::Choice, "VICON_BANG_CHOICE", {opref(guardedAlt(step))}, {});
+  op(OpcodeKind::Choice, "VICON_BANG_CHOICE", {opref(step)}, {});
   const CellRef slice =
       op(OpcodeKind::StrSlice, "VICON_BANG_ITEM", {text, at, to}, {item});
   spin(slice, emitDeliver(item));
@@ -595,7 +599,7 @@ std::expected<CellRef, CompileFailure> Compiler::emitElements(const EUnary &e) {
   const CellRef next =
       op(OpcodeKind::Link, "VICON_BANG_NEXT", {field, step, one}, {field});
   const CellRef take =
-      op(OpcodeKind::Choice, "VICON_BANG_CHOICE", {opref(guardedAlt(resume))}, {});
+      op(OpcodeKind::Choice, "VICON_BANG_CHOICE", {opref(resume)}, {});
   const CellRef look = op(OpcodeKind::Force, "VICON_BANG_ITEM",
                           {field, mintScalar(kHeld)}, {item});
   const CellRef enter =

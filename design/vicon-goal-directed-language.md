@@ -60,7 +60,7 @@ ______________________________________________________________________
   - [7.2 Generators, outcomes, and scanning built in Vortex][toc-07]
   - [7.3 What is reused, unchanged, from `std:logic` and the seven core modules][toc-08]
 - [8. What the C++ core actually has to gain](#8-what-the-c-core-actually-has-to-gain)
-  - [8.1 Nothing in the VM or the arena](#81-nothing-in-the-vm-or-the-arena)
+  - [8.1 Next to nothing in the VM, nothing in the arena](#81-next-to-nothing-in-the-vm-nothing-in-the-arena)
   - [8.2 A front end: lexer, parser, compiler, driver](#82-a-front-end-lexer-parser-compiler-driver)
   - [8.3 Coding standards the front end is held to](#83-coding-standards-the-front-end-is-held-to)
 - [9. Worked examples](#9-worked-examples)
@@ -248,8 +248,8 @@ Icon's **reversible assignment** `x <- e` undoes the assignment to `x` if contro
 it. That is a write to a cell older than the enclosing generator's `Mark`, which Vlog §5.3's
 condition says is exactly the write that gets trailed. So reversible assignment is free — it is an
 ordinary `value()` write, and the arena's existing trail undoes it on `release` with no new
-mechanism. Irreversible assignment `x := e` is the same write performed *below* no live mark, or
-with the mark discarded, so truncation never reaches it.
+mechanism. Irreversible assignment `x := e` is the same write with one flag more, which has the VM make it
+again on the arena that a `release` leaves.
 
 ### 4.4 Bounded versus unbounded expressions
 
@@ -493,7 +493,7 @@ ______________________________________________________________________
 
 ## 8. What the C++ core actually has to gain
 
-### 8.1 Nothing in the VM or the arena
+### 8.1 Next to nothing in the VM, nothing in the arena
 
 This is the whole argument, and it is Vlog's argument a second time. The eight logic opcodes
 (`#Unify`, `#MakeVar`, `#IsVar`, `#MakeTerm`, `#Deref`, `#Choice`, `#Fail`, `#Cut` — verified in
@@ -502,6 +502,11 @@ This is the whole argument, and it is Vlog's argument a second time. The eight l
 for generators and `#Cut` for `break`/`next`; it never touches `#Unify`/`#MakeTerm` unless a program
 also uses Vlog's logic layer, which is allowed and composes. **No ninth opcode. No new `ChoicePoint`
 field. No change to the trail or the mark.**
+
+One thing did have to be added, as `:=` is not undone: a `#Value` with the flag `copyStands` notes
+its write on the cursor, and a `ChoicePoint` holds how many such writes there were when it was
+pushed, so that the VM makes the later ones again after a `release` (§4.3). The trail and the mark
+are as they were.
 
 The one dimension vicon mints, `d.scan`, is minted at genesis the way `d.clause` is (Vlog §8.1,
 `VortexCore::initGenesis()` mints it on the `d.dims` rank), which the C++ core already supports for

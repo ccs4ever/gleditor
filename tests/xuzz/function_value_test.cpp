@@ -285,7 +285,7 @@ TEST_F(FunctionValueTest, AVlaceFunctionMayAnswerOneOfSeveralArguments) {
   add("host.icn", "procedure use(make) g := make(1)\ng(2, 3) end\n"
                   "procedure run(f) f() + 1 end\n"
                   "procedure seven() 7 end\n"
-                  "procedure each(make) g := make(1)\ng(2) end\n"
+                  "procedure each(make) (g := make(1)) & g(2) end\n"
                   "procedure inc(x) x + 1 end\nprocedure dbl(x) x * 2 end\n"
                   "procedure both(n) inc | dbl end\n0\n");
   ASSERT_NO_FATAL_FAILURE(file("lib:host"));

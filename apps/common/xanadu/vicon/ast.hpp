@@ -116,9 +116,13 @@ struct ESlice {
 };
 
 /// An explicit `{ e1; e2; ... }` sequence or a statement list: the
-/// expression's results are the last element's; earlier elements are bounded.
+/// expression's results are the last element's. An earlier element is bounded:
+/// it gives one result at most, and the next one runs whether it gave one or
+/// not (section 4.4).
 struct ESequence {
   std::vector<ExprPtr> exprs;
+  /// `e1 & e2`: a result of e2 for each of e1, and none where e1 has none.
+  bool conjunction{false};
 };
 
 /// `if c then t [else f]`.

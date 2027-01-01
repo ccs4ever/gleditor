@@ -10,8 +10,8 @@
  *
  * Any other variable is a binding of the call that sets it, and goes when the
  * call returns. A global is a cell of the module, which every procedure reads
- * and writes. Backtracking takes back what it was given since, its first value
- * too, which the next read then works out again.
+ * and writes. Backtracking leaves what `:=` gave it, and its first value, and
+ * takes back a `<-`.
  */
 #include "common/xanadu/vicon/compiler.hpp"
 
@@ -68,12 +68,13 @@ std::optional<CellRef> Compiler::heldName(const std::string &name) const {
 }
 
 CellRef Compiler::emitHeldSet(const CellRef held, const CellRef value,
-                              const CellRef next) {
+                              const CellRef next, const bool stays) {
   const CellRef set = mintOp(OpcodeKind::Value, "VICON_HELD_SET");
   core_.bindInput(set, held);
   core_.bindInput(set, plumbing().zero);
   core_.bindInput(set, plumbing().negOne);
   core_.bindInput(set, value);
+  if (stays) core_.bindInput(set, mintScalar(zigzag::vortex::copyStands));
   spin(set, next);
   return set;
 }
@@ -102,9 +103,10 @@ CellRef Compiler::emitEnsured(const std::string &name, const CellRef next) {
   return *call;
 }
 
-CellRef Compiler::emitSettled(const std::string &name, const CellRef next) {
+CellRef Compiler::emitSettled(const std::string &name, const CellRef next,
+                              const bool stays) {
   if (!startsLater(name)) return next;
-  return emitHeldSet(globalCells_.at(name).given, plumbing().one, next);
+  return emitHeldSet(globalCells_.at(name).given, plumbing().one, next, stays);
 }
 
 std::expected<void, CompileFailure>
@@ -138,7 +140,9 @@ Compiler::emitGlobal(const GlobalDecl &decl) {
     core_.bindOutput(start, depth);
     core_.bindInput(cut, depth);
     core_.bindInput(done, opref(read));
-    const auto initial = emitBounded(*decl.initial, value, cut);
+    const auto initial = emitScoped({decl.initial.get()}, [&] {
+      return emitBounded(*decl.initial, value, cut);
+    });
     if (!initial) return std::unexpected(initial.error());
     spin(skip, start);
     spin(start, *initial);

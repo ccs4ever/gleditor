@@ -85,6 +85,20 @@ TEST(ViconLazyTest, AParameterDefaultIsComputedWhenItIsUsed) {
   EXPECT_EQ(run("procedure p(x, y := 5) x + y end\np(8)"), Results{"13"});
 }
 
+TEST(ViconLazyTest, ItIsEvaluatedAnewOnEachTurnAndInEachCall) {
+  // The cell that an operator looks at its value in held a number before.
+  EXPECT_EQ(run("i := 0\nwhile i < 3 do { i := i + 1; write(delay 7) }"),
+            (Results{"7", "7", "7", ""}));
+  EXPECT_EQ(run("procedure p(a) a + 0 end\np(1)\np(delay 7)"), Results{"7"});
+  EXPECT_EQ(run("procedure p(a := 3 + 4) a + 0 end\np()\np() | p()"),
+            (Results{"7", "7"}));
+}
+
+TEST(ViconLazyTest, AVariableKeepsAValueWhoseEvaluationFailed) {
+  EXPECT_EQ(run("every x := delay (0 > 1) do x\nx | 5"), Results{"5"});
+  EXPECT_EQ(run("every x := delay (3 + 4)\nx"), Results{"7"});
+}
+
 TEST(ViconLazyTest, ItMayNotWrite) {
   EXPECT_NE(run("x := delay write(1)\nx").front().find("may not write"),
             std::string::npos);
@@ -95,8 +109,7 @@ TEST(ViconLazyTest, ItMayNotWrite) {
 }
 
 TEST(ViconLazyTest, ElementsOfWhatIsNoListAreRefused) {
-  // The driver gives a program that faults no results.
-  EXPECT_EQ(run("!5"), Results{});
+  EXPECT_TRUE(run("!5").front().contains("vicon: run: "));
 }
 
 } // namespace

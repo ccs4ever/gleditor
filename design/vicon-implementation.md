@@ -52,10 +52,22 @@ keeps them. Restarting the VIcon driver closes its previous cursor before assemb
 Mutable resume state cannot yet be transferred through mesh artifacts or OR-parallel sparks, which
 refuse it explicitly. Recursive procedure calls also refuse until genuine call frames exist.
 
-`limit` and `if` flags use these registers rather than relying on scalar writes escaping an arena
-mark. Limit counts at or below zero yield nothing. An `if` condition uses its first success; later
-condition alternatives cannot re-enter the then branch or fire the else branch. The then branch
-keeps its own generator alternatives.
+`e \ n` keeps how many results are left in such a register, since an ordinary scalar write goes back
+with its arena mark. Counts at or below zero yield nothing.
+
+### Assignment: a write that stands
+
+`x := e` stays when control backtracks past it, and `x <- e` does not. Both are one `#Value` that
+writes the variable's cell through a reference to it; the fifth operand of `:=` adds `copyStands`
+(`vortex/origin.hpp`), which has the VM note the write on the cursor. When `backtrack()` releases to
+a choice point, it makes the standing writes noted since then again, in order, on the restored
+arena. `Cut` hands them to the choice point that is left. A caller that backtracks past a whole call
+of another language's function, or past a delayed expression, still undoes what was written inside
+it.
+
+A name a program or a procedure assigns is bound once, on entry, to what it is outside: the caller's
+argument, or the program's variable. Assigning never binds, so a loop's body writes the same cell on
+each turn.
 
 ### The retry idiom — one `altOp` reused per generator
 
@@ -91,61 +103,47 @@ CONT:
 e1's inner `#Fail` pops ALT only when e1 is fully exhausted; a later outer resume pops e2's CPs the
 same way. Ordering is the choice stack's LIFO order, which is Icon's resumption order for free.
 
-### `e \ n` limitation — kill flag
+### Bounded evaluation — `ChoiceDepth` and `Cut` (§4.4)
 
-A resume cannot be intercepted once a CP is on the stack, so instead of intercepting, stale CPs are
-*poisoned*: every generator emitted inside the limited `e` checks a per-activation `kill` resume
-register at the head of its resume path (`altOp` = `Branch kill -> KILL; ...` where `KILL` is a
-`#Fail` cell).
+A bounded expression takes its first result and commits. The depth of the choice stack is read
+before the expression begins, and `Cut` back to that depth drops every choice made since, those of a
+procedure or an import it called too. `Cut` releases nothing, so what the expression did stays.
 
 ```
-entry:   Choice  EXIT            // catches natural exhaustion
+entry:   ChoiceDepth -> depth
+         Choice  FAILED          // only where a failure is met and not passed on
          Jump    E_ENTRY
-GATE:    cnt--
-         Eq      cnt, 0 -> t
-         Branch  t -> SETKILL
-         Jump    DELIVER
-SETKILL: kill := 1
-DELIVER: out := eResult
-         Jump    CONT
-KILL:    Fail
-EXIT:    Fail                    // propagates limit's failure outward
+HELD:    Cut     depth           // e gave a result: FAILED goes too
+         Jump    THEN
 ```
 
-When `cnt` hits 0 the flag is set; each remaining live e-CP pops exactly once, sees the flag, and
-fails through — `O(live CPs)` cheap pops, so `\` on an infinite generator (`repeat`) terminates.
+- **`if e1 then e2 else e3`**: `THEN` is `e2` and `FAILED` is `e3`. Without an `else` there is no
+  `Choice`, and the failure of `e1` is that of the `if`.
+- **A statement** that is not the last of its block has the next statement for both `THEN` and
+  `FAILED`. A block, an `if` or a loop is bounded part by part, so that a failing part takes back
+  nothing that the parts before it did.
+- **`while e1 do e2`**: `THEN` is `e2`, as a statement, and then `entry` again; `FAILED` is what
+  follows the loop. **`until`** has the two the other way round.
+- **`every e1 do e2`**: `Choice DONE`, then `e1` unbounded, then `e2`, then `Fail`. The alternatives
+  of `e2` drain into the resumption of `e1`, last in and first out, which is Icon's nested order.
+- **`return e`** and **`fail`** cut to the depth read where the procedure's body begins, `return`
+  once before `e` and once after it. Nothing of the call is left but its one result, or its failure.
+- **`break`** and **`next`** are refused for now. They are the same cut, to the depth read where the
+  loop or its turn began.
 
-### Bounded evaluation — flag + drain (§4.4)
-
-A bounded expression must take its first result and commit. `discard(mark)` drops the arena mark but
-leaves the choice stack; the stale CPs are removed by an explicit drain whose produce side effects
-are idempotent:
+### `e \ n` limitation
 
 ```
-entry:   ok := 0; flag := 0
-         Choice  GRAB
-         [e code]               // produce path: out := res; flag := 1;
-                                 //              ok   := 1; Jump DRAIN
-DRAIN:   Fail                   // pops each stale CP; its altOp sees
-                                 // flag=1 and Falls through to the next
-GRAB:    Branch  ok -> CONT     // e produced at least once
-         Fail                   // e produced nothing -> propagate failure
+entry:   n's own code
+         ChoiceDepth -> depth
+         ResumeInit  n -> left
+         Gt  n, 0;  Branch -> E_ENTRY;  Fail
+GATE:    left := left - 1        // ResumeSet
+         if left <= 0:  Cut depth
+         out := e's result;  Jump CONT
 ```
 
-Fresh-evaluation loops (`while`, `until`) reset `flag := 0` at the loop head: the drain that ran
-after the previous produce already *physically removed* the stale CPs, so resetting cannot revive
-anything.
-
-### Loops
-
-- **`every e1 do e2`** — `Choice EXIT(altOp=DONE)`; unbounded `e1`; body `e2`; closing `#Fail`. e2's
-  alternatives drain into e1's resumption (LIFO), which is Icon's nested-exhaustion order.
-- **`while e1 do e2`** — e1 is re-entered each iteration under the bounded-eval idiom (flag reset
-  per iteration); e1's exhaustion pops `EXIT(altOp=DONE)`.
-- **`until e1 do e2`** — `while` with the sense inverted: body runs while the condition fails.
-- **`break` / `next`** — flags consulted on every produce path inside the loop's dynamic extent:
-  `bflag` jumps to the after-loop continuation (writing `break e`'s result first), `nflag` jumps to
-  the loop head. The compiler threads a loop context (`bflag`, `nflag`, exit op) through emission.
+The last result is given with every choice of `e` dropped, so `\` on a generator without end ends.
 
 ### Comparison is a generator of its right operand
 
@@ -172,7 +170,7 @@ Exports (entry opcodes, dual-wing operand cells, `routineBindings_` registered):
 | `to`                                                                         | in: lo,hi,step,out,cont — retry-idiom generator      |
 | `bang`                                                                       | in: rank-head,out,cont — one `#Choice` per axis step |
 | `alt`                                                                        | in: e1Entry,e2Entry — two-arm choice                 |
-| `limit`                                                                      | in: eEntry,n,out,cont — kill-flag counter            |
+| `limit`                                                                      | in: eEntry,n,out,cont — counts, then cuts            |
 | `cmp`                                                                        | in: op,left,right,out,cont — produce right or fail   |
 | `fail`                                                                       | `#Fail` alone; `succeed` produces `&null` once       |
 | `if`                                                                         | in: condition,then,[else], functions of no arguments |
