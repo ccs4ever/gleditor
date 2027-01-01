@@ -95,8 +95,8 @@ struct CekRecord {
 class LMDBContentCache {
 public:
   explicit LMDBContentCache(const std::filesystem::path &cache_dir,
-                            std::size_t map_size_bytes = 1024ULL * 1024 * 1024)
-      : directory_(cache_dir) {
+                            std::size_t map_size_bytes = 1024ULL * 1024 *
+                                                         1024) {
     // This holds Content Encryption Keys bought with real micropayments, and
     // the plaintext they unlock. Owner-only, both on the directory and on the
     // files LMDB creates inside it: 0644 would hand another local account
@@ -108,30 +108,22 @@ public:
                                    std::filesystem::perm_options::replace, ec);
     }
 
-    if (const int rc = mdb_env_create(&env_); rc != MDB_SUCCESS) {
-      throw std::runtime_error("mdb_env_create failed: " +
-                               std::string(mdb_strerror(rc)));
-    }
-
-    mdb_env_set_maxdbs(env_, 8);
-    mdb_env_set_mapsize(env_, map_size_bytes);
-
-    const unsigned int env_flags = MDB_NOTLS | MDB_NOSYNC | MDB_NOMETASYNC;
-
-    if (const int rc = openLmdb(env_, cache_dir, env_flags);
-        rc != MDB_SUCCESS) {
-      closeLmdb(env_, directory_);
-      env_ = nullptr;
+    auto opened =
+        openLmdb(cache_dir, {.mapSize        = map_size_bytes,
+                             .namedDatabases = 8,
+                             .flags = MDB_NOTLS | MDB_NOSYNC | MDB_NOMETASYNC});
+    if (!opened) {
       throw std::runtime_error("mdb_env_open failed: " +
-                               std::string(mdb_strerror(rc)));
+                               std::string(mdb_strerror(opened.error())));
     }
-
+    env_ = opened->get();
     open_databases();
+    (void)opened->release();
   }
 
   ~LMDBContentCache() {
     if (env_) {
-      closeLmdb(env_, directory_);
+      LmdbCloser{}(env_);
       env_ = nullptr;
     }
   }
@@ -139,17 +131,16 @@ public:
   LMDBContentCache(const LMDBContentCache &)            = delete;
   LMDBContentCache &operator=(const LMDBContentCache &) = delete;
   LMDBContentCache(LMDBContentCache &&other) noexcept
-      : directory_(std::move(other.directory_)), env_(other.env_),
-        dbi_pieces_(other.dbi_pieces_), dbi_vspans_(other.dbi_vspans_),
-        dbi_ext_spans_(other.dbi_ext_spans_), dbi_ceks_(other.dbi_ceks_) {
+      : env_(other.env_), dbi_pieces_(other.dbi_pieces_),
+        dbi_vspans_(other.dbi_vspans_), dbi_ext_spans_(other.dbi_ext_spans_),
+        dbi_ceks_(other.dbi_ceks_) {
     other.env_ = nullptr;
   }
   LMDBContentCache &operator=(LMDBContentCache &&other) noexcept {
     if (this != &other) {
       if (env_) {
-        closeLmdb(env_, directory_);
+        LmdbCloser{}(env_);
       }
-      directory_     = std::move(other.directory_);
       env_           = other.env_;
       dbi_pieces_    = other.dbi_pieces_;
       dbi_vspans_    = other.dbi_vspans_;
@@ -861,7 +852,6 @@ private:
     mdb_txn_commit(txn);
   }
 
-  std::filesystem::path directory_;
   MDB_env *env_{nullptr};
   MDB_dbi dbi_pieces_{0};
   MDB_dbi dbi_vspans_{0};

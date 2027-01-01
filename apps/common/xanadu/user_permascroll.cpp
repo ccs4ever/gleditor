@@ -72,10 +72,9 @@ std::optional<Scroll> permascrollState(UserPermascroll::Config &config,
       throw std::runtime_error("permascroll state: " +
                                std::string(mdb_strerror(rc)));
   };
-  MDB_env *rawEnv = nullptr;
-  check(mdb_env_create(&rawEnv));
-  const LmdbEnvironment env(rawEnv, LmdbCloser{directory});
-  check(openLmdb(env.get(), directory));
+  auto opened = openLmdb(directory);
+  if (!opened) check(opened.error());
+  const auto env  = std::move(*opened);
   MDB_txn *rawTxn = nullptr;
   check(mdb_txn_begin(env.get(), nullptr, 0, &rawTxn));
   std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(rawTxn, mdb_txn_abort);

@@ -96,13 +96,11 @@ struct CatalogDb {
     if (directory.empty())
       throw std::invalid_argument("Author catalog directory is required");
     std::filesystem::create_directories(directory);
-    MDB_env *raw{};
-    checkDb(mdb_env_create(&raw));
-    env = LmdbEnvironment(raw, LmdbCloser{directory});
-    checkDb(mdb_env_set_mapsize(raw, 64ULL * 1024 * 1024));
-    checkDb(openLmdb(raw, directory));
+    auto opened = openLmdb(directory, {.mapSize = 64ULL * 1024 * 1024});
+    if (!opened) checkDb(opened.error());
+    env = std::move(*opened);
     MDB_txn *transaction{};
-    checkDb(mdb_txn_begin(raw, nullptr, 0, &transaction));
+    checkDb(mdb_txn_begin(env.get(), nullptr, 0, &transaction));
     txn.reset(transaction);
     checkDb(mdb_dbi_open(transaction, nullptr, 0, &db));
   }

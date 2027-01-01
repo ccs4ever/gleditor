@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -65,12 +67,9 @@ bool together(const int processes, const std::function<void()> &work) {
 }
 
 xanadu::LmdbEnvironment opened(const fs::path &directory) {
-  MDB_env *raw = nullptr;
-  if (mdb_env_create(&raw) != MDB_SUCCESS) throw std::runtime_error("create");
-  xanadu::LmdbEnvironment env(raw, xanadu::LmdbCloser{directory});
-  if (const int code = xanadu::openLmdb(raw, directory); code != MDB_SUCCESS)
-    throw std::runtime_error(mdb_strerror(code));
-  return env;
+  auto env = xanadu::openLmdb(directory);
+  if (!env) throw std::runtime_error(mdb_strerror(env.error()));
+  return std::move(*env);
 }
 
 void write(MDB_env *const env) {
@@ -112,6 +111,52 @@ TEST_F(LmdbEnvironmentTest, OneThatStaysOpenKeepsNobodyWaiting) {
   }));
   EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::seconds{20});
   write(held.get());
+}
+
+// The file locks that say who closes last belong to the process, so closing one
+// of two environments destroyed the mutexes of the other.
+TEST_F(LmdbEnvironmentTest, OneOfTwoThatClosesLeavesTheOther) {
+  const auto kept = opened(root);
+  for (int i = 0; i < 3; ++i) {
+    write(opened(root).get());
+    write(kept.get());
+  }
+  EXPECT_TRUE(together(2, [&] { write(opened(root).get()); }));
+  write(kept.get());
+}
+
+TEST_F(LmdbEnvironmentTest, AnEnvironmentMadeAgainIsAnother) {
+  const auto gone = opened(root);
+  fs::remove_all(root);
+  fs::create_directories(root);
+  const auto made = opened(root);
+  EXPECT_NE(gone.get(), made.get());
+  write(made.get());
+}
+
+TEST_F(LmdbEnvironmentTest, AFailedOpenIsAnError) {
+  const auto missing = xanadu::openLmdb(root, {.flags = MDB_RDONLY});
+  ASSERT_FALSE(missing.has_value());
+  EXPECT_EQ(missing.error(), ENOENT);
+}
+
+TEST_F(LmdbEnvironmentTest, ThreadsOpenAndCloseOne) {
+  std::vector<std::jthread> threads;
+  for (int i = 0; i < 4; ++i)
+    threads.emplace_back([&] {
+      for (int turn = 0; turn < 200; ++turn)
+        EXPECT_NO_THROW(write(opened(root).get()));
+    });
+}
+
+// Each open document has a cache of its own over the one directory.
+TEST_F(LmdbEnvironmentTest, ACacheOutlivesAnother) {
+  const xanadu::InfoHash hash{};
+  xanadu::LMDBContentCache kept(root, 1 << 20);
+  {
+    xanadu::LMDBContentCache closed(root, 1 << 20);
+  }
+  EXPECT_TRUE(kept.put_piece(hash, 0, "a piece"));
 }
 
 TEST_F(LmdbEnvironmentTest, NoTwoProcessesReserveOneSequenceNumber) {

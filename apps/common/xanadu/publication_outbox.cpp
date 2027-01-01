@@ -413,10 +413,9 @@ struct PublicationOutbox::Impl {
     if (options.directory.empty() || options.retryInterval.count() <= 0)
       throw std::invalid_argument("invalid publication outbox options");
     std::filesystem::create_directories(options.directory);
-    MDB_env *raw = nullptr;
-    dbCheck(mdb_env_create(&raw));
-    env = LmdbEnvironment(raw, LmdbCloser{options.directory});
-    dbCheck(openLmdb(env.get(), options.directory));
+    auto opened = openLmdb(options.directory);
+    if (!opened) dbCheck(opened.error());
+    env             = std::move(*opened);
     MDB_txn *rawTxn = nullptr;
     dbCheck(mdb_txn_begin(env.get(), nullptr, MDB_RDONLY, &rawTxn));
     const std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(rawTxn,

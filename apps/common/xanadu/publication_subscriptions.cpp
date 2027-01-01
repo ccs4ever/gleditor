@@ -223,13 +223,11 @@ struct PublicationSubscriptions::Impl {
         !options.maximumSubscriptions || !options.maximumNotices)
       throw std::invalid_argument("Invalid publication subscription options");
     std::filesystem::create_directories(options.directory);
-    MDB_env *raw{};
-    dbCheck(mdb_env_create(&raw));
-    env = LmdbEnvironment(raw, LmdbCloser{options.directory});
-    dbCheck(mdb_env_set_mapsize(raw, 64ULL * 1024 * 1024));
-    dbCheck(openLmdb(raw, options.directory));
+    auto opened = openLmdb(options.directory, {.mapSize = 64ULL * 1024 * 1024});
+    if (!opened) dbCheck(opened.error());
+    env = std::move(*opened);
     MDB_txn *transaction{};
-    dbCheck(mdb_txn_begin(raw, nullptr, 0, &transaction));
+    dbCheck(mdb_txn_begin(env.get(), nullptr, 0, &transaction));
     std::unique_ptr<MDB_txn, decltype(&mdb_txn_abort)> txn(transaction,
                                                            mdb_txn_abort);
     dbCheck(mdb_dbi_open(transaction, nullptr, 0, &db));
