@@ -547,6 +547,13 @@ private:
       return &found->second;
     return nullptr;
   }
+  /// Every name as it is now, which a delayed expression sees from here on.
+  std::shared_ptr<Names> seenFrom(const Frame &frame) const {
+    auto seen = std::make_shared<Names>(*frame.names);
+    seen->insert(globals_.begin(), globals_.end());
+    seen->insert(top_->begin(), top_->end());
+    return seen;
+  }
   void set(const std::string &name, const Value &value, const Frame &frame) {
     if (!frame.names->contains(name) && globals_.contains(name))
       globals_[name] = value;
@@ -618,8 +625,8 @@ private:
         if (j < given.size())
           (*own.names)[param.name] = given[j];
         else if (!param.kids.empty())
-          (*own.names)[param.name] =
-              std::make_shared<Later>(Later{&param.kids[0], own.names, true});
+          (*own.names)[param.name] = std::make_shared<Later>(
+              Later{&param.kids[0], seenFrom(own), true});
         else
           throw NoAnswer{"an argument is missing"};
       }
@@ -789,8 +796,7 @@ private:
     if (k == "delay") {
       if (writes(node)) throw NoAnswer{"a delayed write"};
       return take(std::make_shared<Later>(
-          Later{&kid(node, 0), std::make_shared<Names>(*frame.names),
-                frame.inProcedure}));
+          Later{&kid(node, 0), seenFrom(frame), frame.inProcedure}));
     }
     if (k == "return") {
       if (!frame.inProcedure) throw NoAnswer{"a return outside a procedure"};
