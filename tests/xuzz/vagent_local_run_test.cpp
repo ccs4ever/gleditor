@@ -19,14 +19,17 @@
 namespace xanadu::vagent {
 namespace {
 
+using testing::Contains;
 using testing::ElementsAre;
 using testing::HasSubstr;
 using testing::IsEmpty;
+using testing::Not;
 using zigzag::vortex::CellValue;
 
 /// What one run said.
 struct Ran {
   std::vector<LocalVar> vars;
+  std::vector<std::string> events;
   std::vector<std::string> errors;
   std::vector<std::string> failedTurns;
   std::vector<std::string> failedBodies;
@@ -50,10 +53,12 @@ Ran run(const std::string_view source,
     out.failedBodies.emplace_back(what);
   };
   auto ran = runLocally(source, options);
-  if (ran)
-    out.vars = std::move(ran->vars);
-  else
+  if (ran) {
+    out.vars   = std::move(ran->vars);
+    out.events = std::move(ran->seen);
+  } else {
     for (const auto &error : ran.error()) out.errors.push_back(error.detail);
+  }
   return out;
 }
 
@@ -188,6 +193,124 @@ TEST(VagentLocalRunTest, AHandlerLoopsWhileAConditionHolds) {
   expectGot(agent("while got > 0 do got := got + 1"), std::int64_t{0});
 }
 
+/// An agent that uses a skill's `adjust`, which gives 2 for each 1, with
+/// @p members and what its Initialize handler does.
+std::string scaling(const std::string_view body,
+                    const std::string_view members = "") {
+  return "capacity Scale { def adjust(value: Int): Int requires value >= 1 }\n"
+         "skill Double implements Scale {\n"
+         "  var factor: Int := 2\n"
+         "  def times(value: Int): Int { value * factor }\n"
+         "  def adjust(value: Int): Int { times(value) }\n"
+         "}\n" +
+         agent(body,
+               std::format("  uses Scale\n  install Double()\n{}", members));
+}
+
+TEST(VagentLocalRunTest, ASkillsMethodIsCalledByItsOwnName) {
+  expectGot(scaling("got := adjust(3)"), std::int64_t{6});
+  expectGot(scaling("got := Scale.adjust(3)"), std::int64_t{6});
+  expectGot(scaling("got := adjust(adjust(1) + 1) * 10 + adjust(1)"),
+            std::int64_t{62});
+  expectGot(scaling("if adjust(3) == 6 then got := 1"), std::int64_t{1});
+  expectGot(scaling("for n in [1, 2] do got := got + adjust(n)"),
+            std::int64_t{6});
+  expectGot(scaling("while adjust(got + 1) < 10 do got := got + 1"),
+            std::int64_t{4});
+  expectGot(
+      scaling("got := more(2)", "  def more(n: Int): Int { adjust(n) + 1 }\n"),
+      std::int64_t{5});
+}
+
+TEST(VagentLocalRunTest, AMethodOfNoInstalledSkillFailsTheHandler) {
+  const auto ran = run("capacity Scale { def adjust(value: Int): Int }\n" +
+                       agent("got := 1\n    got := adjust(3)", "  uses Scale"));
+  EXPECT_THAT(ran.errors, IsEmpty());
+  EXPECT_THAT(ran.failedTurns, IsEmpty());
+  EXPECT_THAT(ran.failedBodies, ElementsAre(HasSubstr("on:Initialize failed")));
+  EXPECT_EQ(ran.var("got"), std::optional<CellValue>{std::int64_t{0}});
+}
+
+TEST(VagentLocalRunTest, ADefCallsItself) {
+  expectGot(agent("got := fib(10)",
+                  "  def fib(n: Int): Int {\n"
+                  "    if n < 2 then n else fib(n - 1) + fib(n - 2)\n  }"),
+            std::int64_t{55});
+  expectGot(
+      agent("text := bar(3)",
+            "  def bar(n: Int): Str {\n"
+            "    if n == 0 then \"|\" else bar(n - 1) ++ \"-\" ++ bar(n - 1)"
+            "\n  }"),
+      std::string{"|-|-|-|-|-|-|-|"}, "text");
+  // With a list, and in the middle of a loop.
+  expectGot(agent("got := down(3)[1] * 10 + down(3)[2]",
+                  "  def down(n: Int): List<Int> {\n"
+                  "    let rest := if n == 0 then [0] else down(n - 1)\n"
+                  "    [n, rest[1]]\n  }"),
+            std::int64_t{32});
+  expectGot(agent("each(2)", "  def each(n: Int): Int {\n"
+                             "    for x in [1, 2] do {\n"
+                             "      got := got + n + x\n"
+                             "      if n > 0 then each(n - 1) else 0\n"
+                             "      got := got + x\n    }\n    n\n  }"),
+            std::int64_t{50});
+  expectGot(agent("got := deep(400)",
+                  "  def deep(n: Int): Int {\n"
+                  "    if n == 0 then 0 else 1 + deep(n - 1)\n  }"),
+            std::int64_t{400});
+}
+
+TEST(VagentLocalRunTest, AnEventSaysWhichOfItsSendersItIs) {
+  const std::string_view source =
+      "event Go\nevent Out\nagent A {\n"
+      "  var got: Int := 0\n  var host: Int := 0\n"
+      "  on Go {\n    emit Out{}\n    emit Out{}\n    emit Out{}\n  }\n"
+      "  on Out as it { got := got * 10 + it.ordinal }\n"
+      "  on Out { host := host + occurrence.ordinal }\n"
+      "}\n";
+  const auto ran = run(source, {{.name = "Go", .fields = {}}});
+  EXPECT_THAT(ran.errors, IsEmpty());
+  EXPECT_THAT(ran.failedBodies, IsEmpty());
+  EXPECT_EQ(ran.var("got"), std::optional<CellValue>{std::int64_t{12}});
+  EXPECT_EQ(ran.var("host"), std::optional<CellValue>{std::int64_t{3}});
+}
+
+TEST(VagentLocalRunTest, AHandlerOfEventHearsEveryEvent) {
+  const auto ran = run("event Go\nevent Out\nagent A {\n"
+                       "  var got: Int := 0\n"
+                       "  on Go { emit Out{} }\n"
+                       "  on Event { got := got + 1 }\n}\n",
+                       {{.name = "Go", .fields = {}}});
+  EXPECT_THAT(ran.errors, IsEmpty());
+  EXPECT_THAT(ran.events, testing::IsSupersetOf({"Initialize", "Go", "Out"}));
+  EXPECT_EQ(ran.var("got"), std::optional<CellValue>{
+                                static_cast<std::int64_t>(ran.events.size())});
+}
+
+// Each was once taken, and the program then did something else.
+TEST(VagentLocalRunTest, WhatHasNoMeaningHereIsRefused) {
+  const auto refused = [](const std::string_view source,
+                          const std::string_view place,
+                          const std::string_view why) {
+    SCOPED_TRACE(source);
+    EXPECT_THAT(run(source).errors,
+                Contains(testing::AllOf(testing::StartsWith(std::string{place}),
+                                        HasSubstr(std::string{why}))));
+  };
+  refused("record P { x: Int }\n" +
+              agent("if P{x: 1} == P{x: 1} then got := 1"),
+          "7:", "records do not support comparison");
+  refused("event Go\nagent A {\n  var got: Int := 0\n"
+          "  on Go as g { if g.space == g.space then got := 1 }\n}\n",
+          "4:", "'space'");
+  refused("behavior B {\n  var done: Int := 0\n"
+          "  goal Rest() achieve { succeed when done == 1 }\n}\n"
+          "behavior C {\n  var done: Int := 0\n"
+          "  goal Rest() achieve { succeed when done == 2 }\n}\n"
+          "agent A {\n  behavior B()\n  behavior C()\n}\n",
+          "7:", "the goal 'Rest' is declared twice");
+}
+
 TEST(VagentLocalRunTest, AFieldStartsAtTheNumberItIsWrittenAs) {
   expectGot("agent A {\n  var got: Int := -4\n}\n", std::int64_t{-4});
   expectGot("agent A {\n  var got: Int := 1_000\n}\n", std::int64_t{1000});
@@ -197,31 +320,46 @@ TEST(VagentLocalRunTest, AFieldStartsAtTheNumberItIsWrittenAs) {
 
 // A body that cannot be compiled was once replaced by one that does nothing.
 TEST(VagentLocalRunTest, ABodyThatCannotRunIsRefusedWithItsPlace) {
-  const auto ran = run("capacity Scale { def adjust(value: Int): Int }\n"
-                       "skill Double implements Scale {\n"
-                       "  def adjust(value: Int): Int { value * 2 }\n}\n"
-                       "agent A {\n  uses Scale\n  install Double()\n"
+  const auto ran = run("event Go { at: Int }\nagent A {\n"
                        "  var got: Int := 0\n"
-                       "  on Initialize { got := adjust(3) }\n}\n");
+                       "  on Go as g { if g.time > g.time then got := 1 }\n"
+                       "}\n");
   EXPECT_THAT(ran.errors,
-              ElementsAre(testing::AllOf(HasSubstr("9:"), HasSubstr("adjust"),
+              ElementsAre(testing::AllOf(HasSubstr("4:"), HasSubstr("'time'"),
                                          HasSubstr("cannot be run yet"))));
   EXPECT_THAT(run("agent A { var xs: List<Int> := [1] }").errors,
               ElementsAre(HasSubstr("the field 'xs'")));
 }
 
 TEST(VagentLocalRunTest, AStepThatCannotRunIsRefusedWithItsPlace) {
-  // A capacity's def is not compiled into a step yet.
-  const auto ran = run("capacity Scale { def adjust(value: Int): Int }\n"
-                       "skill Double implements Scale {\n"
-                       "  def adjust(value: Int): Int { value * 2 }\n}\n"
-                       "event Done { n: Int }\nagent A {\n"
-                       "  uses Scale\n  install Double()\n"
-                       "  on Initialize { emit Done{n: adjust(3)} }\n}\n");
+  const auto ran = run("event Go { at: Int }\nevent Done { when: Time }\n"
+                       "agent A {\n"
+                       "  on Go as g { emit Done{when: g.time} }\n}\n");
   EXPECT_THAT(ran.errors, testing::Not(IsEmpty()));
   EXPECT_THAT(ran.errors,
-              testing::Each(testing::AllOf(HasSubstr("9:"),
+              testing::Each(testing::AllOf(HasSubstr("4:"),
                                            HasSubstr("cannot be run yet"))));
+}
+
+TEST(VagentLocalRunTest, ASkillsMethodIsCalledInWhatAnEventSays) {
+  expectGot("capacity Scale { def adjust(value: Int): Int }\n"
+            "skill Double implements Scale {\n"
+            "  def adjust(value: Int): Int { value * 2 }\n}\n"
+            "event Done { n: Int }\nagent A {\n"
+            "  uses Scale\n  install Double()\n"
+            "  var got: Int := 0\n"
+            "  on Initialize { emit Done{n: adjust(3)} }\n"
+            "  on Done as it { got := it.n }\n}\n",
+            std::int64_t{6});
+}
+
+// An image once held what a store holds unless told otherwise.
+TEST(VagentLocalRunTest, ALongProgramRuns) {
+  std::string body = "got := 1";
+  for (int i = 0; i < 60; ++i)
+    body +=
+        std::format("\n    let v{0} := got + {0}\n    got := v{0} - {0}", i);
+  expectGot(agent(body), std::int64_t{1});
 }
 
 TEST(VagentLocalRunTest, AHandlerThatFailsIsToldOf) {
@@ -239,9 +377,9 @@ TEST(VagentLocalRunTest, AStepThatFailsIsToldOf) {
                        "    got := [5, 6][9]\n  }\n}\n");
   EXPECT_THAT(ran.errors, IsEmpty());
   EXPECT_THAT(ran.failedBodies,
-              ElementsAre("a step of on:Initialize failed, and what it did is "
-                          "undone"));
-  EXPECT_EQ(ran.var("got"), std::optional{CellValue{std::int64_t{4}}});
+              ElementsAre("on:Initialize failed, and what it did is undone"));
+  EXPECT_EQ(ran.var("got"), std::optional{CellValue{std::int64_t{0}}});
+  EXPECT_THAT(ran.events, Not(Contains("Done")));
 }
 
 TEST(VagentLocalRunTest, ATurnThatFailsSaysWhy) {
@@ -372,6 +510,32 @@ TEST_F(VagentJobTest, AnAgentLoopsOverTheCellsOfAView) {
                 "    if all[1] == all[1] then got := got + 100\n"
                 "  }\n}\n")),
       testing::StartsWith("111"));
+}
+
+// The field is made by the agent as it starts, which an import does not do.
+TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotImported) {
+  add("late.vagent", "module lib:late\n"
+                     "capacity Scale { def adjust(value: Int): Int }\n"
+                     "skill Double implements Scale {\n"
+                     "  def adjust(value: Int): Int { value * 2 }\n}\n"
+                     "agent A {\n  uses Scale\n  install Double()\n"
+                     "  var start: Int := adjust(3)\n"
+                     "  def begun(n: Int): Int { start + n }\n}\n");
+  auto host = xanadu::ModuleHost::open(
+      {.files = {}, .libraries = {library_.string()}, .grants = {}}, {});
+  ASSERT_TRUE(host) << host.error();
+  EXPECT_FALSE((*host)->provide(xanadu::ModuleLanguage::Vicon,
+                                "import \"lib:late\" (begun)\nbegun(1)\n"));
+}
+
+TEST_F(VagentJobTest, AnotherLanguageCallsADefThatCallsItself) {
+  add("fact.vagent", "module lib:fact\nagent A {\n"
+                     "  def factorial(n: Int): Int {\n"
+                     "    if n < 2 then 1 else n * factorial(n - 1)\n  }\n}\n");
+  file("lib:fact");
+  EXPECT_THAT(plain(ask(Frontend::Vicon, "import \"lib:fact\" (factorial)\n"
+                                         "factorial(5)\n")),
+              testing::StartsWith("120"));
 }
 
 TEST_F(VagentJobTest, ADefThatCannotRunIsNotImported) {

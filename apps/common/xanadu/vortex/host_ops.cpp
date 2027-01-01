@@ -423,6 +423,32 @@ VortexStdLib::serviceHostOp(CellRef fnOp, const std::vector<CellValue> &args) {
     }
     return {items[pos]};
   }
+  if (opName == "#RANK_COPY") {
+    // A list of its own with the elements of a rank whose cells the code that
+    // fills them uses again each time it runs. The copy has the rank's shape:
+    // a head whose first element is grabward and the rest stepward.
+    auto &arena      = core_.arena();
+    const auto &dims = core_.dims();
+    const auto from  = cellArg(args, 0);
+    if (!from) return {noneValue()};
+    const auto head = arena.makeCell();
+    CellRef tail    = head;
+    auto along      = dims.grab;
+    for (auto element = arena.linked(*from, dims.grab, zigzag::Posward);
+         element;
+         element = arena.linked(*element, dims.step, zigzag::Posward)) {
+      arena.consumeWork();
+      const auto copy = arena.makeCell();
+      core_.writeValue(copy, 0, std::nullopt,
+                       core_.render(*element).value_or(CellValue{}));
+      if (const auto origin = core_.originOf(*element))
+        core_.setOrigin(copy, *origin);
+      zigzag::expectWritten(arena.link(tail, along, zigzag::Posward, copy));
+      tail  = copy;
+      along = dims.step;
+    }
+    return {CellValue{CellReference{head}}};
+  }
   if (opName == "#RANK_TAIL") {
     // `[p…, ...rest]` — the tail is a fresh list of the elements after
     // position `skip` (a 0-based drop count). Rebuilt through createTermList so

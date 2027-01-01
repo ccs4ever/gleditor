@@ -103,6 +103,9 @@ TEST(VagentArityTest, TheBoundTablesCarryTheRowsArityStrideAndImpurity) {
     if (row.kind == OpcodeKind::Nop)
       for (std::size_t n = 0; n <= xanadu::vagent::kHostCallMaxInputs; ++n)
         arity.insert(arity.end(), {ordinal, static_cast<std::int64_t>(n), 1});
+    // A BIND or RESOLVE of a whole register has one operand more.
+    if (row.kind == OpcodeKind::Bind || row.kind == OpcodeKind::Resolve)
+      arity.insert(arity.end(), {ordinal, in.fixed + 1, 1});
     if (in.variadic())
       strides.insert(
           strides.end(),
@@ -163,7 +166,10 @@ TEST(VagentArityTest, TheBoundTablesMatchTheCaptureTakenBeforeOaf2) {
       Triple{OpcodeKind::Nop, 3, 1},
       Triple{OpcodeKind::Nop, 4, 1},
       Triple{OpcodeKind::Bind, 2, 1},
+      // Of a whole register, around a call.
+      Triple{OpcodeKind::Bind, 3, 1},
       Triple{OpcodeKind::Resolve, 1, 1},
+      Triple{OpcodeKind::Resolve, 2, 1},
       Triple{OpcodeKind::Assert, 1, 0},
       Triple{OpcodeKind::Abs, 1, 1},
       Triple{OpcodeKind::Min, 2, 1},

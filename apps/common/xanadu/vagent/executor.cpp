@@ -4,6 +4,7 @@
 #include "../vortex/vortex_vm.hpp"
 #include "../zigzag/arena_manifold.hpp"
 #include "bootstrap.hpp"
+#include "desugar.hpp"
 #include "host_compile.hpp"
 #include "kept_values.hpp"
 #include "meta.hpp"
@@ -15,6 +16,7 @@
 #include <charconv>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <unordered_set>
 
 namespace xanadu::vagent {
@@ -34,8 +36,9 @@ using zigzag::vortex::WorkerContext;
 using zigzag::vortex::mesh::ActorError;
 using zigzag::vortex::mesh::ActorExecution;
 
-/// What a note calls a part of a body that runs in steps.
-constexpr std::string_view kStepOf = "a step of ";
+/// What became of a body: it ran through, it failed and its changes go, or the
+/// turn cannot go on.
+enum class Ran : std::uint8_t { Through, Failed, Fault };
 
 /// The dims the turn walks — every one resolved *before* the base CP:
 /// a mint under a live mark is the P17 desync the pre-mark block exists
@@ -57,6 +60,7 @@ struct ExecutorDims {
   DimRef skill;
   DimRef capacity;
   DimRef behavior;
+  DimRef extends;
   DimRef fragmentParam;
 };
 
@@ -164,7 +168,7 @@ moduleSymbolNamed(zigzag::ArenaManifold &arena,
 [[nodiscard]] std::optional<xanadu::identity::ActorPid>
 memberPidKey(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
              CellRef member) {
-  const auto rec = varsRecord(arena, core, member, "pid", false);
+  const auto rec = varsRecord(arena, core, member, "$pid", false);
   return rec ? readPid(arena, core, *rec) : std::nullopt;
 }
 
@@ -306,6 +310,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   dims.skill         = core.findOrMintDimension("d.skill");
   dims.capacity      = core.findOrMintDimension("d.capacity");
   dims.behavior      = core.findOrMintDimension("d.behavior");
+  dims.extends       = core.findOrMintDimension("d.extends");
   dims.fragmentParam = core.findOrMintDimension(fragmentParamDimensionName);
 
   MetaBindSet binds;
@@ -323,10 +328,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   }
 
   const CellRef failOp = vm.mintOpcode(OpcodeKind::Fail, "fail_step");
-  // Plan-arm bodies spawn a fresh cursor per attempt (Track 4B); the
-  // spawn entry is overwritten by runFragment before the first step,
-  // so a Halt placeholder is enough.
-  const CellRef armHalt = vm.mintOpcode(OpcodeKind::Halt, "plan_arm");
   // §3.2 order (review r3): the base CP is pushed *before* m0, so its
   // mark sits below m0 and release(m0) is unconditionally well-nested —
   // no zero-write gap to rely on.
@@ -490,6 +491,15 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     const auto id = std::format("{}:{}:{}", std::hash<std::string>{}(sender),
                                 turn, position);
     outField("id", arena.makeCell(id));
+    // §5.5: an event says how many its emitter had sent before it.
+    if (kind == "emit") {
+      const auto rec   = varsRecord(arena, core, agent, "$emitted", true);
+      const auto held  = arena.linked(*rec, core.dims().values, DimVector::POS);
+      const auto count = held ? arena.asInt64(*held).value_or(0) : 0;
+      zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
+                                       arena.makeScalarCell(count + 1)));
+      outField("ordinal", arena.makeScalarCell(count));
+    }
     // An achieve's own id is its durable correlation token — the
     // remote delegate's refuse/outcome replies echo it through
     // `__correlation`, and the parked intention's `correlation`
@@ -498,6 +508,18 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (kind == "achieve" && correlation.empty())
       outField("correlation", arena.makeCell(id));
     return id;
+  };
+
+  // How many of a predicate's arguments, from the first, are its key.
+  const auto keysOf = [&](std::string_view predicate) -> std::size_t {
+    const auto symbol = eventSymbolNamed(arena, core, programRoot, predicate);
+    const auto rec =
+        symbol ? varsRecord(arena, core, *symbol, "keys", false) : std::nullopt;
+    const auto count =
+        rec ? arena.linked(*rec, core.dims().values, DimVector::POS)
+            : std::nullopt;
+    return count ? static_cast<std::size_t>(arena.asInt64(*count).value_or(0))
+                 : 0;
   };
 
   // A record field's text — the string channel delegatorCorrelation,
@@ -514,7 +536,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // (genesis notes remote members; intentions never carry one).
   const auto remoteMemberRef = [&](std::optional<CellRef> cell) {
     return cell.has_value() &&
-           varsRecord(arena, core, *cell, "pid", false).has_value();
+           varsRecord(arena, core, *cell, "$pid", false).has_value();
   };
   // A payload term's labelled argument — the wire payload's
   // `status`/`cause` fields.
@@ -584,6 +606,20 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 correlation, "cancel", {}, false, {}, peer);
   };
 
+  // The behavior or skill frame whose body runs, none for the agent's own.
+  std::optional<CellRef> bodyOwner;
+  // The cells of the `let`s of the spine whose step runs now (§5.2).
+  std::vector<CellRef> spineLets;
+  // The record of the variable @p name where that body stands: its owner's
+  // field, or else the agent's.
+  const auto variable = [&](std::string_view name,
+                            const bool mint) -> std::optional<CellRef> {
+    if (bodyOwner)
+      if (const auto own = varsRecord(arena, core, *bodyOwner, name, false))
+        return own;
+    return varsRecord(arena, core, agent, name, mint);
+  };
+
   // A marshaled peer/target name cell → the directory member name the
   // outbox should carry: `self` resolves to the running agent's
   // member, a bound vars name resolves through the handle the hoist
@@ -595,7 +631,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     std::optional<CellRef> holder;
     if (want == "self") {
       holder = agent;
-    } else if (const auto rec = varsRecord(arena, core, agent, want, false)) {
+    } else if (const auto rec = variable(want, false)) {
       if (const auto v = arena.linked(*rec, core.dims().values, DimVector::POS))
         if (const auto ref = referentOf(arena, *v)) holder = *ref;
     }
@@ -821,25 +857,20 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // written to the record; dispatch resets it on entry so a consume
   // inside a plan body can't leak into the next event.
   bool eventConsumed = false;
-  // runSpine sits behind std::function so a host step (install runs
+  // runBody sits behind std::function so a host step (install runs
   // `on install`, which is itself a clause spine) can reach it —
   // lambdas can't forward-reference, and the indirection also lets a
   // lifecycle body's own host verbs recurse through runHostStep.
-  // `tailOut`, when non-null, receives the last scalar segment's produced
-  // value and the fragment head that produced it — the spine's return for
-  // a value-position member call. The head's descriptor result type is
-  // what `refTypedResult` reads to tell an int64 *cell position* from an
-  // int64 literal, so a ref-typed `def` result binds through `storeVarRef`
-  // and keeps its relocation mark. It stays disengaged when no scalar
-  // segment produced one. Per-invocation (each member:call passes its own
-  // slot) so nested spine calls don't clobber an outer tail.
-  struct SpineTail {
-    CellValue value;
-    CellRef head;
-  };
-  std::function<bool(CellRef, const std::vector<CellValue> &,
-                     std::optional<SpineTail> *)>
-      runSpine;
+  // It is given the behavior or skill frame that the body belongs to, if any.
+  // `tailOut`, when it is given, receives the value of the last scalar
+  // segment, which is what a member call that gives a value binds. It stays
+  // empty when no segment gave one. Each call passes its own.
+  std::function<Ran(CellRef, const std::vector<CellValue> &,
+                    std::optional<CellRef>, std::optional<CellValue> *)>
+      runBody;
+  // A statement that waited has failed with a cause: its `else` runs, or the
+  // plan has failed.
+  std::function<void(CellRef, std::string_view)> waitFailed;
   // §3.8 host step: +d.verb names the MetaRuntime entry, +d.vars holds
   // the marshaled args. Peer and turn are implicit — a belief an agent
   // asserts is asserted by that agent on that turn.
@@ -853,6 +884,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto rec = varsRecord(arena, core, step, name, false))
         return arena.linked(*rec, core.dims().values, DimVector::POS);
       return std::nullopt;
+    };
+    // What the step's own fragments are given: what its body was.
+    const auto stepArgs = [&] {
+      return intentionOpt
+                 ? withOwner(intentionArgs(*intentionOpt), *intentionOpt)
+                 : spineArgs;
     };
     // The text a step field holds; empty when the field is absent.
     const auto fieldCellText = [&](std::string_view name) -> std::string {
@@ -868,6 +905,25 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             .linked(step, core.findOrMintDimension("d.stateagent"),
                     DimVector::POS)
             .value_or(agent);
+    // The record that a step's result goes to: a field of the behavior or the
+    // skill whose body runs, a `let` of a behavior's, or the agent's own.
+    const auto boundRecord =
+        [&](std::string_view name) -> std::optional<CellRef> {
+      if (bodyOwner)
+        if (const auto own = varsRecord(arena, core, *bodyOwner, name, false))
+          return own;
+      if (bindAgent != agent)
+        if (const auto held = varsRecord(arena, core, bindAgent, name, false))
+          return held;
+      return varsRecord(arena, core, agent, name, true);
+    };
+    // A step may keep its result in a cell of its own, a `let`'s.
+    const auto storeSlot = [&](const CellValue &value) {
+      const auto slot = field("slot");
+      const auto cell = slot ? referentOf(arena, *slot) : std::nullopt;
+      if (cell) core.writeValue(*cell, 0, std::nullopt, value);
+      return cell.has_value();
+    };
     // The step's `else` head marshals as a reference cell; the park
     // re-mints it — an edge to the marshaled cell is the same
     // single-inbound-slot hazard awaitEvent's payload dodge covers.
@@ -896,6 +952,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     };
     if (verb == HostVerb::Meta) {
       const std::string metaVerb{fieldCellText("verb")};
+      // An argument whose expression fails, and with it the call.
+      bool argumentFailed = false;
       const std::function<CellValue(std::optional<CellRef>)> evalMetaArg =
           [&](std::optional<CellRef> argOpt) -> CellValue {
         if (!argOpt) return CellValue{std::int64_t{0}};
@@ -905,17 +963,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   arena.linked(*rec, core.dims().values, DimVector::POS)) {
             const auto kindStr = arena.textOf(*v);
             if (kindStr == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
-                const auto outcome = meta.runFragment(
-                    static_cast<CellRef>(*headRef),
-                    intentionOpt
-                        ? withOwner(intentionArgs(*intentionOpt), *intentionOpt)
-                        : spineArgs,
-                    exec.cursor, maxCycles);
+              if (const auto headRef = referentOf(arena, argCell)) {
+                const auto outcome = meta.runFragment(*headRef, stepArgs(),
+                                                      exec.cursor, maxCycles);
                 if (outcome.refusal == MetaRunOutcome::Refusal::None &&
                     outcome.produced && outcome.result) {
                   return *outcome.result;
                 }
+                argumentFailed = true;
               }
             } else if (kindStr == "ident") {
               const auto varName = arena.textOf(argCell);
@@ -1050,6 +1105,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           metaArgs.push_back(evalMetaArg(argCell));
         }
       }
+      if (argumentFailed) return false;
 
       std::optional<CellValue> resVal;
       if (metaVerb == "reify") {
@@ -1414,6 +1470,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
 
       auto boundVarCell = field("out");
       if (!boundVarCell) boundVarCell = field("result");
+      if (resVal && storeSlot(*resVal)) return true;
       if (boundVarCell && resVal) {
         const auto varName = arena.textOf(*boundVarCell);
         const auto bindVal = [&](CellRef target, const CellValue &val) {
@@ -1438,14 +1495,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             }
           }
         }
-        bindVal(bindAgent, *resVal);
+        if (const auto rec = boundRecord(varName)) storeVar(*rec, *resVal);
       }
       return true;
     }
     // §5.2: a member `def`/`answer` whose body holds a host verb lowers
     // as a +d.step spine — `sym +d.values` names the spine root instead
     // of a +d.entry fragment head. member:call resolves the symbol to
-    // that root and runSpine's it with the marshalled argument values:
+    // that root and runBody's it with the marshalled argument values:
     // the executor-owned invocation channel RunCall can't provide,
     // since host steps need runHostStep's context. `target` carries the
     // symbol cell ref so forward references resolve at run.
@@ -1454,92 +1511,102 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // the same marshaling the argument heads use below — so two
       // member:call steps can name the same method without contending for
       // the symbol's single -d.values reciprocal slot.
-      const auto targetCell = field("target");
-      const auto symNum     = targetCell ? arena.asInt64(*targetCell)
-                                         : std::optional<std::int64_t>{};
-      if (!symNum) return false;
-      const auto symCell = static_cast<CellRef>(*symNum);
-      const auto methodCell =
-          arena.linked(symCell, core.dims().values, DimVector::POS);
+      std::optional<CellRef> methodCell;
+      auto owner = bodyOwner;
+      if (const auto slot = field("method")) {
+        // A capacity's method and the frame it belongs to are what `install`
+        // left in the agent's cells.
+        const auto left = [&](const std::optional<CellRef> at) {
+          const auto cell = at ? referentOf(arena, *at) : std::nullopt;
+          return cell ? arena.handleTarget(*cell) : std::nullopt;
+        };
+        methodCell = left(slot);
+        owner      = left(field("frame"));
+        if (!methodCell || !owner) return false;
+      } else {
+        const auto targetCell = field("target");
+        const auto symbol =
+            targetCell ? referentOf(arena, *targetCell) : std::nullopt;
+        if (!symbol) return false;
+        methodCell = arena.linked(*symbol, core.dims().values, DimVector::POS);
+      }
       if (!methodCell || !arena.contains(*methodCell)) return false;
-      const auto evalMemberArg = [&](CellRef argCell) -> CellValue {
+      // None if the argument's own expression fails, and with it the call.
+      const auto evalMemberArg =
+          [&](CellRef argCell) -> std::optional<CellValue> {
         if (const auto rec = varsRecord(arena, core, argCell, "kind", false)) {
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS)) {
             const auto kind = arena.textOf(*v);
-            if (kind == "slot") {
+            const auto of   = referentOf(arena, argCell);
+            if (kind == "slot" && of) {
               // A state-side/spine-frame name marshaled as its stable
               // slot cell — factValue reads the name's current value,
               // the same live-value channel event fields use.
-              if (const auto slotRef = arena.asInt64(argCell))
-                return meta.factValue(static_cast<CellRef>(*slotRef));
-            } else if (kind == "subfrag") {
-              if (const auto headRef = arena.asInt64(argCell)) {
-                const auto outcome = meta.runFragment(
-                    static_cast<CellRef>(*headRef),
-                    intentionOpt
-                        ? withOwner(intentionArgs(*intentionOpt), *intentionOpt)
-                        : spineArgs,
-                    exec.cursor, maxCycles);
-                if (outcome.refusal == MetaRunOutcome::Refusal::None &&
-                    outcome.produced && outcome.result) {
-                  return *outcome.result;
-                }
-              }
+              return meta.factValue(*of);
+            }
+            if (kind == "subfrag" && of) {
+              const auto outcome =
+                  meta.runFragment(*of, stepArgs(), exec.cursor, maxCycles);
+              return outcome.refusal == MetaRunOutcome::Refusal::None &&
+                             outcome.produced
+                         ? outcome.result
+                         : std::nullopt;
             }
           }
         }
-        if (const auto n = arena.asInt64(argCell)) return CellValue{*n};
-        if (const auto d = arena.asDouble(argCell)) return CellValue{*d};
-        if (const auto b = arena.asBool(argCell)) return CellValue{*b};
-        return CellValue{std::string{arena.textOf(argCell)}};
+        return meta.factValue(argCell);
       };
       std::vector<CellValue> callArgs;
       if (const auto payload = field("payload"))
         for (const CellRef argCell :
-             zigzag::rankAfter(arena, *payload, core.dims().step))
-          callArgs.push_back(evalMemberArg(argCell));
-      // A skill/behavior member's spine declares a trailing `$owner`
-      // Cell param — the spine root's needsOwner record marks it, and
-      // the running agent stands in for the owner cell.
-      if (const auto rec =
-              varsRecord(arena, core, *methodCell, "needsOwner", false))
-        if (const auto v =
-                arena.linked(*rec, core.dims().values, DimVector::POS))
-          if (const auto owner = arena.asBool(*v); owner && *owner)
-            callArgs.push_back(CellValue{CellReference{agent}});
+             zigzag::rankAfter(arena, *payload, core.dims().step)) {
+          auto value = evalMemberArg(argCell);
+          if (!value) return false;
+          callArgs.push_back(*std::move(value));
+        }
+      // A skill/behavior member's spine declares a trailing `$owner` Cell
+      // param — the spine root's needsOwner record marks it. Its caller is a
+      // member of the same one, whose frame or instance it takes.
+      // Another skill of the capacity may have a method that is a fragment,
+      // with the same param.
+      const bool fragment =
+          arena
+              .linked(*methodCell, core.findOrMintDimension("d.entry"), Posward)
+              .has_value();
+      if (fragment || varsRecord(arena, core, *methodCell, "needsOwner", false))
+        callArgs.emplace_back(CellReference{owner.value_or(agent)});
       // Value-position member call: `x := helper()` mints this step with
-      // `result`/`out` naming the bound var. The spine's scalar tail is
-      // the return value; bind it like a meta-verb result so it lands on
-      // the agent's vars record (and the intention/frame when present).
-      std::optional<SpineTail> tail;
-      const bool spineOk = runSpine(*methodCell, callArgs, &tail);
-      if (!spineOk) return false;
+      // the place that takes the value, the spine's scalar tail.
+      std::optional<CellValue> tail;
+      if (fragment) {
+        const auto outcome =
+            meta.runFragment(*methodCell, callArgs, exec.cursor, maxCycles);
+        if (outcome.refusal != MetaRunOutcome::Refusal::None ||
+            !outcome.produced)
+          return false;
+        tail = outcome.result;
+      } else {
+        // The callee may be the caller again, on the same cells.
+        std::vector<std::pair<CellRef, CellValue>> saved;
+        for (const CellRef cell : spineLets)
+          if (const auto value = core.render(cell))
+            saved.emplace_back(cell, *value);
+        const auto lets = std::exchange(spineLets, {});
+        const auto ran  = runBody(*methodCell, callArgs, owner, &tail);
+        spineLets       = lets;
+        for (const auto &[cell, value] : saved)
+          core.writeValue(cell, 0, std::nullopt, value);
+        if (ran != Ran::Through) return false;
+      }
+      if (tail && storeSlot(*tail)) return true;
       auto boundVarCell = field("out");
       if (!boundVarCell) boundVarCell = field("result");
-      if (!boundVarCell || !tail) return true;
-      const auto varName = arena.textOf(*boundVarCell);
       // A reference result arrives as a CellReference value (an integer is
       // never a cell), so the tail stores as it is.
-      const auto bindVal = [&](CellRef target, const CellValue &val) {
-        if (const auto rec = varsRecord(arena, core, target, varName, true))
-          storeVar(*rec, val);
-      };
-      if (intentionOpt) {
-        bindVal(*intentionOpt, tail->value);
-        if (const auto rec =
-                varsRecord(arena, core, *intentionOpt, "frame", false)) {
-          if (const auto v =
-                  arena.linked(*rec, core.dims().values, DimVector::POS)) {
-            if (const auto f = arena.asInt64(*v)) {
-              if (*f != 0 && arena.contains(static_cast<CellRef>(*f))) {
-                bindVal(static_cast<CellRef>(*f), tail->value);
-              }
-            }
-          }
-        }
-      }
-      bindVal(bindAgent, tail->value);
+      if (boundVarCell && tail)
+        if (const auto rec = boundRecord(arena.textOf(*boundVarCell)))
+          storeVar(*rec, *tail);
       return true;
     }
     if (verb == HostVerb::Consume) {
@@ -1569,13 +1636,24 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // child's record ref on the agent's vars under the bound name —
       // the Intention-typed handle drop reads back.
       if (const auto bound = field("result"))
-        if (const auto rec =
-                varsRecord(arena, core, agent, arena.textOf(*bound), true))
+        if (const auto rec = variable(arena.textOf(*bound), true))
           storeVarRef(*rec, *child);
       return true;
     }
     if (verb == HostVerb::Emit) {
-      const auto payload = field("payload");
+      auto payload = field("payload");
+      if (const auto value = field("value")) {
+        const auto head = referentOf(arena, *value);
+        if (!head) return false;
+        const auto held =
+            meta.runFragment(*head, stepArgs(), exec.cursor, maxCycles);
+        if (held.refusal != MetaRunOutcome::Refusal::None || !held.produced ||
+            !held.result)
+          return false;
+        payload = producedReference(*held.result);
+      } else if (payload) {
+        payload = settledTerm(core, *payload);
+      }
       if (!payload) return false;
       // in names the scope, for the recipients; an untargeted emit
       // keeps the schema's 0 — the adapter reads a text target as a
@@ -1599,9 +1677,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // Same staging as emit: the peer name rides target, the fact
       // rides payload — the receiver-side assert is the adapter's
       // delivery work, not the turn's.
-      const auto peer    = field("peer");
-      const auto payload = field("payload");
-      if (!peer || !payload) return false;
+      const auto peer = field("peer");
+      const auto fact = field("payload");
+      if (!peer || !fact) return false;
+      const auto payload = settledTerm(core, *fact);
+      if (!payload) return false;
       stageOutbox(hostVerbName(verb), payload, resolvePeer(peer),
                   std::string_view{}, std::nullopt, {}, {}, {}, false, {},
                   resolvePeerMember(peer));
@@ -1622,7 +1702,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       } else {
         // A bound member var names its cell directly — resolvePeer
         // runs the same var-then-name order for delivery targets.
-        if (const auto rec = varsRecord(arena, core, agent, want, false))
+        if (const auto rec = variable(want, false))
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS))
             if (const auto ref = referentOf(arena, *v)) targetOpt = *ref;
@@ -1661,8 +1741,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                       {}, false, {}, target);
           return true;
         }
-      if (flagged("stopped") || flagged("destroying")) return true;
-      if (const auto rec = varsRecord(arena, core, target, "destroying", true))
+      if (flagged("$stopped") || flagged("$destroying")) return true;
+      if (const auto rec = varsRecord(arena, core, target, "$destroying", true))
         zigzag::expectWritten(
             arena.link(*rec, core.dims().values, DimVector::POS,
                        arena.makeScalarCell(std::int64_t{1})));
@@ -1701,8 +1781,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // any delegator, the same notification a dropped subgoal sends.
       const auto handle = field("handle");
       if (!handle) return false;
-      const auto rec =
-          varsRecord(arena, core, agent, arena.textOf(*handle), false);
+      const auto rec    = variable(arena.textOf(*handle), false);
       const auto refOpt = [&]() -> std::optional<CellRef> {
         if (!rec) return std::nullopt;
         if (const auto v =
@@ -1716,8 +1795,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (remoteMemberRef(zigzag::present(static_cast<CellRef>(delegator)))) {
         stageOutcome(ref, "dropped");
       } else if (delegator != 0) {
-        meta.setIntentionField(static_cast<CellRef>(delegator), "delegated", 0);
-        faultIntention(static_cast<CellRef>(delegator), "dropped");
+        waitFailed(static_cast<CellRef>(delegator), "dropped");
       }
       stageCancel(ref);
       raise("GoalDropped", {{"intention", refCell(arena, core, ref)},
@@ -1781,8 +1859,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // as the request's durable correlation.
       stageOutbox("spawn", child, {});
       if (const auto bound = field("result"))
-        if (const auto rec =
-                varsRecord(arena, core, agent, arena.textOf(*bound), true))
+        if (const auto rec = variable(arena.textOf(*bound), true))
           storeVarRef(*rec, child);
       return true;
     }
@@ -1795,9 +1872,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (!intentionOpt) return false;
       const CellRef intention = *intentionOpt;
       const auto peer         = field("peer");
-      const auto payload      = field("payload");
+      const auto question     = field("payload");
       const auto deadline     = field("deadline");
-      if (!peer || !payload || !deadline) return false;
+      if (!peer || !question || !deadline) return false;
+      const auto payload = settledTerm(core, *question);
+      if (!payload) return false;
       const auto turns = arena.asInt64(*deadline);
       if (!turns) return false;
       // The staged entry's id is the request's correlation token: the
@@ -1867,7 +1946,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto sym = moduleSymbolNamed(arena, core, programRoot,
                                              ownModule, arena.textOf(event)))
         beliefForm = StepMarks::has(arena, *sym, marks.predicate);
-      if (beliefForm && meta.believes(arena.textOf(event), event)) return true;
+      // With a guard, the wake below tests the facts there are.
+      if (beliefForm && !field("guard") &&
+          meta.believes(arena.textOf(event), event))
+        return true;
       if (const auto rec =
               varsRecord(arena, core, intention, "awaitEvent", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
@@ -1921,7 +2003,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // delegated-deadline rung in the settle.
       if (!intentionOpt) return false;
       const CellRef intention = *intentionOpt;
-      const auto goalNameOpt  = field("goal");
+      const auto goalField    = field("goal");
+      const auto goalNameOpt =
+          goalField ? settledTerm(core, *goalField) : std::nullopt;
       if (!goalNameOpt) return false;
       const CellRef goalName = *goalNameOpt;
       if (const auto peer = field("peer")) {
@@ -1993,21 +2077,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         verb == HostVerb::Revise) {
       // The belief family shares the `term` field — gating here, not
       // before the verb ladder, keeps a term-free verb (install,
-      // capcall, …) from being refused on a field it never claimed.
+      // adopt, …) from being refused on a field it never claimed.
       const auto termField_ = field("term");
       if (!termField_) return false;
       const CellRef term = *termField_;
       const auto pred    = arena.textOf(term);
-      if (verb == HostVerb::Believe)
-        return meta.believe(pred, term, agent, turn).has_value();
       if (verb == HostVerb::Forget) {
         // forget is infallible — zero matches is a legal no-op.
-        (void)meta.forget(pred, term, turn);
+        meta.retractFact(pred, term, agent, turn);
         return true;
       }
-      // The language's revise takes one term: the predicate's bank
-      // becomes exactly that fact — retire what was there, then assert.
-      return meta.reviseBank(pred, term, agent, turn).has_value();
+      const auto fact = settledTerm(core, term);
+      if (!fact) return false;
+      return meta
+          .assertFact(pred, *fact, agent, turn, keysOf(pred),
+                      verb == HostVerb::Revise)
+          .has_value();
     }
     if (verb == HostVerb::EffectCall) {
       // V6: an effect never runs inside the turn — the staged entry is
@@ -2017,9 +2102,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // arriving later as an EffectFailed percept.
       const auto cap      = field("capacity");
       const auto method   = field("method");
-      const auto payload  = field("payload");
+      const auto call     = field("payload");
       const auto deadline = field("deadline");
-      if (!cap || !method || !payload || !deadline) return false;
+      if (!cap || !method || !call || !deadline) return false;
+      const auto payload = settledTerm(core, *call);
+      if (!payload) return false;
       const auto turns = arena.asInt64(*deadline);
       if (!turns) return false;
       // The honest provider gate: the capacity names an installed
@@ -2075,16 +2162,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       return true;
     }
     if (verb == HostVerb::Install || verb == HostVerb::Uninstall ||
-        verb == HostVerb::CapCall || verb == HostVerb::Mount ||
-        verb == HostVerb::Unmount) {
+        verb == HostVerb::Mount || verb == HostVerb::Unmount) {
       // §5.3's frame+instance structure: `install` mints a clone
       // master and one instance per capacity the skill implements —
       // inherited ones count, so the descriptor's +d.capacity rank is
       // already closed — and a skill sharing any capacity goes whole
       // first. `uninstall` runs `on uninstall`, splices the instances
-      // off both ranks, and orphans the frame. `capcall` walks the
-      // agent's instances for the one whose +d.capacity name matches
-      // the qualifier and runs its frame's qualified method. `mount`
+      // off both ranks, and orphans the frame. Both write the cells the
+      // calls of a capacity's methods read (kInstallSlots). `mount`
       // mints a behavior instance onto +d.behavior and seeds its
       // fields the same way; `unmount` splices it off the rank —
       // §5.7's merge then skips its clauses for later triggers.
@@ -2099,24 +2184,57 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             return *v;
         return std::nullopt;
       };
+      // Fills the cells that calls of what @p capacities names read: with
+      // @p frame and the heads of its skill's methods, or with nothing.
+      const auto fillSlots = [&](const std::set<std::string> &capacities,
+                                 const std::optional<CellRef> frame) {
+        const auto rec = ownModule ? varsRecord(arena, core, *ownModule,
+                                                kInstallSlots, false)
+                                   : std::nullopt;
+        const auto list =
+            rec ? arena.linked(*rec, core.dims().values, DimVector::POS)
+                : std::nullopt;
+        if (!list) return;
+        for (const CellRef slot :
+             zigzag::rankAfter(arena, *list, core.dims().step)) {
+          const auto name = std::string{arena.textOf(slot)};
+          const auto dot  = name.find('.');
+          const auto holder =
+              arena.linked(slot, core.dims().values, DimVector::POS);
+          if (!holder || !capacities.contains(name.substr(0, dot))) continue;
+          std::optional<CellRef> held;
+          if (frame && dot == std::string::npos) {
+            held = frame;
+          } else if (frame) {
+            const auto symbol = moduleSymbolNamed(
+                arena, core, programRoot, ownModule,
+                std::format("{}{}", arena.textOf(*frame), name.substr(dot)));
+            if (symbol)
+              held = arena.linked(*symbol, core.dims().values, DimVector::POS);
+          }
+          core.writeValue(*holder, 0, std::nullopt,
+                          held ? CellValue{CellReference{*held}}
+                               : CellValue{zigzag::vortex::Absent{}});
+        }
+      };
       // A lifecycle clause runs like a handler body: the +d.step
       // spine when the body carried host verbs, the +d.spin head
       // otherwise. The owner ref rides the trailing `$owner` slot —
       // `on install { speed := … }` writes the frame's own field.
+      // Whether it ran through; the step that runs it fails otherwise.
       const auto runLifecycle = [&](CellRef clause, std::vector<CellValue> args,
                                     CellRef owner) {
         // Built in place: gcc's -Wmaybe-uninitialized misreads moving a
         // temporary CellValue as reading its string alternative.
         args.emplace_back(CellReference{owner});
-        if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
-          (void)runSpine(clause, args, nullptr);
-          return;
-        }
-        if (const auto spin =
-                arena.linked(clause, core.dims().spin, DimVector::POS))
-          (void)meta.runFragment(*spin, args, exec.cursor, maxCycles);
+        return runBody(clause, args, owner, nullptr) == Ran::Through;
       };
       const auto uninstallFrame = [&](CellRef frame) {
+        std::set<std::string> provided;
+        for (const CellRef inst :
+             zigzag::rankAfter(arena, frame, core.dims().clone))
+          if (const auto cn = arena.linked(inst, dims.capacity, DimVector::POS))
+            provided.emplace(arena.textOf(*cn));
         // `on uninstall` replays the marshaled install args the frame
         // kept — lifecycle bodies take the skill's parameters.
         if (const auto rec = varsRecord(arena, core, frame, "skill", false))
@@ -2130,14 +2248,15 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                         arena.linked(*h, core.dims().values, DimVector::POS)) {
                   std::optional<CellRef> argCell;
                   if (const auto p =
-                          varsRecord(arena, core, frame, "params", false))
+                          varsRecord(arena, core, frame, "$params", false))
                     if (const auto pv = arena.linked(*p, core.dims().values,
                                                      DimVector::POS))
-                      argCell = *pv;
-                  runLifecycle(*clause,
-                               argCell ? argValuesOf(*argCell)
-                                       : std::vector<CellValue>{},
-                               frame);
+                      argCell = referentOf(arena, *pv);
+                  if (!runLifecycle(*clause,
+                                    argCell ? argValuesOf(*argCell)
+                                            : std::vector<CellValue>{},
+                                    frame))
+                    return false;
                 }
             }
         for (const CellRef inst :
@@ -2149,6 +2268,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 arena.unlink(inst, dims.capacity, DimVector::POS));
           unlinkRank(arena, inst, core.dims().clone);
         }
+        fillSlots(provided, std::nullopt);
+        return true;
       };
       if (verb == HostVerb::Uninstall) {
         const auto name = field("name");
@@ -2157,56 +2278,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                                       std::ranges::to<std::vector>()) {
           const auto frame = frameOf(inst);
           if (frame && arena.textOf(*frame) == arena.textOf(*name)) {
-            uninstallFrame(*frame);
-            return true;
+            return uninstallFrame(*frame);
           }
         }
         // Removing a skill that isn't installed is an honest no.
-        return false;
-      }
-      if (verb == HostVerb::CapCall) {
-        const auto cap     = field("capacity");
-        const auto method  = field("method");
-        const auto payload = field("payload");
-        if (!cap || !method || !payload) return false;
-        // §5.3: the call names the *capacity* — the agent's +d.skill
-        // instances yield the one whose +d.capacity matches, and the
-        // frame's skill name + method name pick the method head.
-        for (const CellRef inst : zigzag::rankAfter(arena, agent, dims.skill)) {
-          const auto cn = arena.linked(inst, dims.capacity, DimVector::POS);
-          if (!cn || arena.textOf(*cn) != arena.textOf(*cap)) continue;
-          const auto frameOpt = frameOf(inst);
-          if (!frameOpt) return false;
-          const CellRef frame = *frameOpt;
-          const auto sym      = moduleSymbolNamed(
-              arena, core, programRoot, ownModule,
-              std::format("{}.{}", arena.textOf(frame), arena.textOf(*method)));
-          if (!sym) return false;
-          const auto head =
-              arena.linked(*sym, core.dims().values, DimVector::POS);
-          if (!head) return false;
-          // §5.8: the method head's trailing `$owner` binds the frame —
-          // `speed` inside `Walker.goto` resolves on it, not the agent.
-          auto callArgs = argValuesOf(*payload);
-          callArgs.push_back(CellValue{CellReference{frame}});
-          const auto outcome =
-              meta.runFragment(*head, callArgs, exec.cursor, maxCycles);
-          if (outcome.refusal != MetaRunOutcome::Refusal::None ||
-              !outcome.produced || !outcome.result)
-            return false;
-          // `x := Cap.m(...)` — the produced value lands on the
-          // agent's vars under the bound name, the adopt convention.
-          if (const auto bound = field("result"))
-            if (const auto rec = varsRecord(arena, core, agent,
-                                            arena.textOf(*bound), true)) {
-              if (const auto produced = producedReference(*outcome.result))
-                storeVarRef(*rec, *produced);
-              else
-                storeVar(*rec, *outcome.result);
-            }
-          return true;
-        }
-        // Nothing installed provides the capacity — an honest refuse.
         return false;
       }
       // A descriptor's "fields" term: each slot's init head runs
@@ -2218,6 +2293,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // while the vars record keeps the spec's inspectable layout. Init heads
       // take the trailing $owner too (a later field may read an earlier one),
       // so the args gain the owner ref.
+      // Whether each field got its value; the step fails otherwise.
       const auto seedFields = [&](CellRef owner, CellRef descriptor,
                                   std::vector<CellValue> args) {
         args.emplace_back(CellReference{owner});
@@ -2234,18 +2310,18 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               zigzag::expectWritten(arena.link(*frec, core.dims().values,
                                                DimVector::POS, holder));
               appendField(core, owner, holder, fieldName);
+              marks.markVarSlot(arena, holder);
               const auto head =
                   arena.linked(slot, core.dims().values, DimVector::POS);
               if (!head) continue;
               const auto outcome =
                   meta.runFragment(*head, args, exec.cursor, maxCycles);
-              // A refused or empty init leaves the slot standing —
-              // the same honesty rule as an uninitialised agent var.
-              if (outcome.refusal == MetaRunOutcome::Refusal::None &&
-                  outcome.produced && outcome.result) {
-                core.writeValue(holder, 0, std::nullopt, *outcome.result);
-              }
+              if (outcome.refusal != MetaRunOutcome::Refusal::None ||
+                  !outcome.produced || !outcome.result)
+                return false;
+              core.writeValue(holder, 0, std::nullopt, *outcome.result);
             }
+        return true;
       };
       if (verb == HostVerb::Unmount) {
         const auto name = field("name");
@@ -2262,7 +2338,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       }
       const auto payloadField = field("payload");
       if (!payloadField) return false;
-      const CellRef payload = *payloadField;
+      const auto call = settledTerm(core, *payloadField);
+      if (!call) return false;
+      const CellRef payload = *call;
       if (verb == HostVerb::Mount) {
         const auto descOpt = skillRecord(payload);
         if (!descOpt) return false;
@@ -2274,7 +2352,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                            DimVector::POS,
                                            refCell(arena, core, desc)));
-        seedFields(inst, desc, argValuesOf(payload));
+        if (!seedFields(inst, desc, argValuesOf(payload))) return false;
         zigzag::expectWritten(
             arena.link(zigzag::rankTail(arena, agent, dims.behavior),
                        dims.behavior, DimVector::POS, inst));
@@ -2302,19 +2380,22 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           }
         }
       }
-      for (const CellRef f : evict) uninstallFrame(f);
+      for (const CellRef f : evict)
+        if (!uninstallFrame(f)) return false;
       const auto frame = arena.makeCell(arena.textOf(payload));
       if (const auto rec = varsRecord(arena, core, frame, "skill", true))
         zigzag::expectWritten(arena.link(*rec, core.dims().values,
                                          DimVector::POS,
                                          refCell(arena, core, skillRec)));
       // The marshaled call term stays on the frame — `on uninstall`
-      // replays it for its own parameter binding.
-      if (const auto rec = varsRecord(arena, core, frame, "params", true))
-        zigzag::expectWritten(
-            arena.link(*rec, core.dims().values, DimVector::POS, payload));
+      // replays it for its own parameter binding. By reference: the step holds
+      // the term itself, for the next time it runs.
+      if (const auto rec = varsRecord(arena, core, frame, "$params", true))
+        zigzag::expectWritten(arena.link(*rec, core.dims().values,
+                                         DimVector::POS,
+                                         refCell(arena, core, payload)));
       const auto args = argValuesOf(payload);
-      seedFields(frame, skillRec, args);
+      if (!seedFields(frame, skillRec, args)) return false;
       for (const CellRef cn : capNames) {
         const auto inst = arena.makeCell(arena.textOf(cn));
         zigzag::expectWritten(
@@ -2326,130 +2407,123 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         zigzag::expectWritten(arena.link(inst, dims.capacity, DimVector::POS,
                                          arena.makeCell(arena.textOf(cn))));
       }
+      fillSlots(caps, frame);
       if (const auto rec = varsRecord(arena, core, skillRec, "install", false))
         if (const auto clause =
                 arena.linked(*rec, core.dims().values, DimVector::POS))
-          runLifecycle(*clause, args, frame);
+          return runLifecycle(*clause, args, frame);
       return true;
     }
     return false;
   };
 
-  // A clause carrying +d.step members runs its §3.5 segment spine:
-  // fragment members through runFragment, host-step cells through the
-  // verb table — in order, inside m0. `args` are the host call's
-  // bound values — empty for `on` dispatch, the intention's for plans.
   const auto clauseName = [&](const CellRef clause) {
     const auto name = arena.linked(clause, core.dims().name, DimVector::POS);
-    return name ? std::string{arena.textOf(*name)} : std::string{};
+    return name ? std::string{arena.textOf(*name)}
+                : std::string{"the agent's creation"};
   };
-  // Whether the body of @p clause ran, or the step of it that @p part names,
-  // which is not to say that it succeeded: one that failed was undone, and the
-  // turn goes on.
-  const auto bodyRan = [&](const CellRef clause, const MetaRunOutcome &outcome,
-                           const std::string_view part = "") {
+  const auto ranFragment = [&](const CellRef clause,
+                               const MetaRunOutcome &outcome) {
     if (outcome.refusal != MetaRunOutcome::Refusal::None) {
       fault_ = std::format("{}: {}", clauseName(clause), outcome.detail);
-      return false;
+      return Ran::Fault;
     }
-    if (!outcome.produced)
-      notes_.push_back(std::format("{}{} failed, and what it did is undone",
-                                   part, clauseName(clause)));
-    return true;
+    return outcome.produced ? Ran::Through : Ran::Failed;
   };
-  // The same for a plan, whose fault stops the plan and not the turn.
-  const auto planRan = [&](const CellRef plan, const MetaRunOutcome &outcome,
-                           const std::string_view part = "") {
-    if (bodyRan(plan, outcome, part)) return true;
-    notes_.push_back(std::exchange(fault_, {}));
-    return false;
+  // §5.2: the cells of the `let`s that later segments of a spine read.
+  const auto letsOf = [&](const CellRef clause) {
+    std::vector<CellRef> cells;
+    if (const auto rec = varsRecord(arena, core, clause, "lets", false))
+      if (const auto chain =
+              arena.linked(*rec, core.dims().values, DimVector::POS))
+        for (const CellRef each :
+             zigzag::rankAfter(arena, *chain, core.dims().step))
+          if (const auto cell = referentOf(arena, each)) cells.push_back(*cell);
+    return cells;
   };
-  runSpine = [&](CellRef clause, const std::vector<CellValue> &args,
-                 std::optional<SpineTail> *tailOut) -> bool {
+  // §5.2 conditional steps: a member under `if cond then` carries a `guard`
+  // record, whose chain of heads must each succeed. The heads lower `not not
+  // cond`, or `not cond` for an else branch, so success alone is the verdict.
+  // Failed skips the member, a host step or a scalar segment alike.
+  const auto ranGuards = [&](const CellRef clause, const CellRef member,
+                             const std::vector<CellValue> &args) {
+    const auto rec = varsRecord(arena, core, member, "guard", false);
+    const auto chain =
+        rec ? arena.linked(*rec, core.dims().values, DimVector::POS)
+            : std::nullopt;
+    if (!chain) return Ran::Through;
+    for (const CellRef each :
+         zigzag::rankAfter(arena, *chain, core.dims().step)) {
+      const auto head = referentOf(arena, each);
+      if (!head) continue;
+      if (const auto ran = ranFragment(
+              clause, meta.runFragment(*head, args, exec.cursor, maxCycles));
+          ran != Ran::Through)
+        return ran;
+    }
+    return Ran::Through;
+  };
+  // The body of a clause, whole or not at all (§6.6): the segment spine of a
+  // clause with +d.step members (§3.5), fragments and host steps in order, or
+  // its +d.spin head. `args` are the host call's bound values. What makes it
+  // fail is said; the caller goes on after a body that failed.
+  runBody = [&](CellRef clause, const std::vector<CellValue> &args,
+                const std::optional<CellRef> owner,
+                std::optional<CellValue> *tailOut) {
+    const auto before = arena.mark();
+    const auto outer  = std::exchange(bodyOwner, owner);
     std::optional<CellValue> tail;
-    std::optional<CellRef> tailHead;
-    // §5.2 caller-save: emitSpine publishes the clause's exported
-    // spine-let cells as Int64 refs in a +d.values chain under `lets`.
-    // A member:call re-enters runSpine on those same shared cells, so
-    // without a save each recursive activation would read the deepest
-    // write — snapshot them around the call and restore on return.
-    std::vector<CellRef> letCells;
-    if (const auto lrec = varsRecord(arena, core, clause, "lets", false))
-      if (const auto lchain =
-              arena.linked(*lrec, core.dims().values, DimVector::POS))
-        for (const CellRef lv :
-             zigzag::rankAfter(arena, *lchain, core.dims().step))
-          if (const auto idx = arena.asInt64(lv))
-            letCells.push_back(static_cast<CellRef>(*idx));
-    for (const CellRef member :
-         zigzag::rankAfter(arena, clause, core.dims().step)) {
-      // §5.2 conditional steps: a member lowered under `if cond then`
-      // carries a `guard` vars record whose chain of Int64 head refs
-      // each must succeed — any failing head skips the member, host
-      // step or scalar segment alike. A refusing guard faults the
-      // spine the way a refusing segment does.
-      if (const auto grec = varsRecord(arena, core, member, "guard", false)) {
-        if (const auto gchain =
-                arena.linked(*grec, core.dims().values, DimVector::POS)) {
-          bool skip = false;
-          for (const CellRef gv :
-               zigzag::rankAfter(arena, *gchain, core.dims().step)) {
-            const auto head = arena.asInt64(gv);
-            if (!head) continue;
-            const auto outcome = meta.runFragment(static_cast<CellRef>(*head),
-                                                  args, exec.cursor, maxCycles);
-            if (outcome.refusal != MetaRunOutcome::Refusal::None) {
-              fault_ =
-                  std::format("{}: {}", clauseName(clause), outcome.detail);
-              return false;
-            }
-            // The guard head lowers `not not cond` (or `not cond` for an
-            // else branch): success alone is the verdict.
-            const bool pass = outcome.produced;
-            if (!pass) {
-              skip = true;
-              break;
-            }
-          }
-          if (skip) continue;
+    std::string why;
+    const auto ran = [&] {
+      const auto spine = zigzag::rankAfter(arena, clause, core.dims().step) |
+                         std::ranges::to<std::vector>();
+      if (spine.empty()) {
+        const auto spin =
+            arena.linked(clause, core.dims().spin, DimVector::POS);
+        if (!spin) return Ran::Through;
+        auto outcome = meta.runFragment(*spin, args, exec.cursor, maxCycles);
+        if (outcome.refusal == MetaRunOutcome::Refusal::NotAHead ||
+            outcome.refusal == MetaRunOutcome::Refusal::NoDescriptor) {
+          if (const auto head = meta.bodyOf(clause))
+            outcome = meta.runFragment(*head, args, exec.cursor, maxCycles);
         }
+        return ranFragment(clause, outcome);
       }
-      if (const auto hostVerb = marks.verbOf(arena, member)) {
-        // member:call is the only host step that re-enters runSpine, so
-        // it is the only one that can clobber this activation's let
-        // cells — save/restore them around the nested call. emit and
-        // the meta verbs never re-enter runSpine and need no save.
-        const bool memberCall = *hostVerb == HostVerb::MemberCall;
-        std::vector<std::pair<CellRef, CellValue>> saved;
-        if (memberCall)
-          for (const CellRef lc : letCells)
-            if (const auto v = core.render(lc)) saved.emplace_back(lc, *v);
-        const bool ok = runHostStep(member, std::nullopt, args);
-        if (memberCall)
-          for (const auto &[lc, v] : saved)
-            core.writeValue(lc, 0, std::nullopt, v);
-        if (!ok) {
-          if (fault_.empty())
-            fault_ = std::format("{}: its '{}' was refused", clauseName(clause),
-                                 hostVerbName(*hostVerb));
-          return false;
+      spineLets = letsOf(clause);
+      for (const CellRef member : spine) {
+        if (const auto held = ranGuards(clause, member, args);
+            held == Ran::Fault)
+          return held;
+        else if (held == Ran::Failed)
+          continue;
+        if (const auto verb = marks.verbOf(arena, member)) {
+          const bool taken = runHostStep(member, std::nullopt, args);
+          if (taken) continue;
+          // A body that it ran could not go on, so neither can this one.
+          if (!fault_.empty()) return Ran::Fault;
+          why = std::format(": its '{}' was refused", hostVerbName(*verb));
+          return Ran::Failed;
         }
-      } else {
         const auto outcome =
             meta.runFragment(member, args, exec.cursor, maxCycles);
-        if (!bodyRan(clause, outcome, kStepOf)) return false;
-        // The last scalar segment's produced value is the spine's tail —
-        // a `def`'s return for a value-position member call. Host steps
-        // produce no fragment value, so they never overwrite it. The
-        // member head rides along so the caller can read its result type.
-        if (outcome.produced && outcome.result) {
-          tail     = *outcome.result;
-          tailHead = member;
-        }
+        if (const auto part = ranFragment(clause, outcome);
+            part != Ran::Through)
+          return part;
+        if (member == spine.back()) tail = outcome.result;
       }
+      return Ran::Through;
+    }();
+    bodyOwner = outer;
+    if (ran == Ran::Through) {
+      zigzag::expectMarkOrder(arena.discard(before));
+      if (tailOut) *tailOut = std::move(tail);
+      return ran;
     }
-    if (tailOut && tail) *tailOut = SpineTail{*tail, *tailHead};
-    return true;
+    zigzag::expectMarkOrder(arena.release(before));
+    if (ran == Ran::Failed)
+      notes_.push_back(std::format("{} failed, and what it did is undone{}",
+                                   clauseName(clause), why));
+    return ran;
   };
 
   // `seen` is the percept's journal record — its `grab` scalar ref
@@ -2457,12 +2531,41 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // supplies no payload; a param'd handler can't bind its declared
   // fields then, and its guard arity-refuses — which reads as a
   // failed `where`, not a turn fault.
+  // The names that a handler or an `await` of the event @p name is written for:
+  // its own, those it extends, and Event, which every event is.
+  const auto eventNames = [&](std::string_view name) {
+    std::vector<std::string> out{std::string{name}};
+    if (const auto symbol =
+            moduleSymbolNamed(arena, core, programRoot, ownModule, name))
+      for (const CellRef base : zigzag::rankAfter(arena, *symbol, dims.extends))
+        out.emplace_back(arena.textOf(base));
+    if (!std::ranges::contains(out, "Event")) out.emplace_back("Event");
+    return out;
+  };
+  // §5.5: what an event says that its declaration does not, off its journal
+  // record. Its source is left out where there is none.
+  const auto eventDetails = [&](const std::optional<CellRef> seen) {
+    TermBuilder details{core, "details"};
+    const auto held = [&](std::string_view name) -> std::optional<CellRef> {
+      const auto rec =
+          seen ? varsRecord(arena, core, *seen, name, false) : std::nullopt;
+      return rec ? arena.linked(*rec, core.dims().values, DimVector::POS)
+                 : std::nullopt;
+    };
+    if (const auto source = held("source"))
+      if (const auto cell = referentOf(arena, *source))
+        details.field("source", refCell(arena, core, *cell));
+    const auto ordinal = held("ordinal");
+    details.field("ordinal", arena.makeScalarCell(
+                                 ordinal ? arena.asInt64(*ordinal).value_or(0)
+                                         : std::int64_t{0}));
+    return details.build();
+  };
+
   auto dispatchEvent = [&](std::string_view name,
                            std::optional<CellRef> seen) -> bool {
-    const auto eventSyms =
-        eventSymbolsNamed(arena, core, programRoot, agent, name);
-    if (eventSyms.empty()) return true;
-    eventConsumed = false;
+    const auto names = eventNames(name);
+    eventConsumed    = false;
     std::optional<CellRef> payload;
     if (seen)
       if (const auto rec = varsRecord(arena, core, *seen, "grab", false))
@@ -2498,6 +2601,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (arena.textOf(*pname) == "$owner") {
           if (!owner) return args;
           args.emplace_back(CellReference{*owner});
+          continue;
+        }
+        if (arena.textOf(*pname) == kEventDetails) {
+          args.emplace_back(CellReference{eventDetails(seen)});
           continue;
         }
         if (const auto field =
@@ -2540,21 +2647,23 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // cell — the declared member itself resolves to itself.
     const auto receiverType =
         agentTypeCellOf(arena, core, dims.dirs, dims.agents, agent);
-    for (const CellRef sym : eventSyms)
-      for (const CellRef clause : meta.clausesOf(sym)) {
-        // Isolate each declarer: a clause owned by a different agent
-        // type never runs on this receiver's turn — same-module
-        // multi-agent and cross-module same-named events both depend
-        // on it, while a spawned member still runs its own type's
-        // clauses.
-        if (holderDim)
-          if (const auto owner =
-                  clauseOwnerCell(arena, *holderDim, clause, sym);
-              owner && *owner != agent &&
-              (!receiverType || *owner != *receiverType))
-            continue;
-        clauses.emplace_back(clause, std::nullopt);
-      }
+    for (const auto &each : names)
+      for (const CellRef sym :
+           eventSymbolsNamed(arena, core, programRoot, agent, each))
+        for (const CellRef clause : meta.clausesOf(sym)) {
+          // Isolate each declarer: a clause owned by a different agent
+          // type never runs on this receiver's turn — same-module
+          // multi-agent and cross-module same-named events both depend
+          // on it, while a spawned member still runs its own type's
+          // clauses.
+          if (holderDim)
+            if (const auto owner =
+                    clauseOwnerCell(arena, *holderDim, clause, sym);
+                owner && *owner != agent &&
+                (!receiverType || *owner != *receiverType))
+              continue;
+          clauses.emplace_back(clause, std::nullopt);
+        }
     for (const CellRef inst : zigzag::rankAfter(arena, agent, dims.behavior)) {
       const auto rec = varsRecord(arena, core, inst, "behavior", false);
       if (!rec) continue;
@@ -2566,11 +2675,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       const auto term =
           arena.linked(*table, core.dims().values, DimVector::POS);
       if (!term) continue;
-      for (const CellRef child :
-           zigzag::rankAfter(arena, *term, core.dims().step))
-        if (arena.textOf(child) == name)
-          for (const CellRef clause : meta.clausesOf(child))
-            clauses.emplace_back(clause, inst);
+      for (const auto &each : names)
+        for (const CellRef child :
+             zigzag::rankAfter(arena, *term, core.dims().step))
+          if (arena.textOf(child) == each)
+            for (const CellRef clause : meta.clausesOf(child))
+              clauses.emplace_back(clause, inst);
     }
     const auto priorityOf = [&](CellRef clause) -> std::int64_t {
       if (const auto rec = varsRecord(arena, core, clause, "priority", false))
@@ -2579,6 +2689,27 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (const auto n = arena.asInt64(*v)) return *n;
       return 0;
     };
+    // The clauses of one source stand together, each event's in its order;
+    // a clause that was learned comes after those that were declared.
+    const auto positionOf = [&](CellRef clause) -> std::int64_t {
+      if (const auto rec =
+              varsRecord(arena, core, clause, kClausePosition, false))
+        if (const auto v =
+                arena.linked(*rec, core.dims().values, DimVector::POS))
+          if (const auto n = arena.asInt64(*v)) return *n;
+      return std::numeric_limits<std::int64_t>::max();
+    };
+    if (names.size() > 1)
+      for (auto from = clauses.begin(); from != clauses.end();) {
+        const auto to = std::ranges::find_if(
+            from, clauses.end(), [owner = from->second](const auto &each) {
+              return each.second != owner;
+            });
+        std::ranges::stable_sort(
+            from, to, std::ranges::less{},
+            [&](const auto &each) { return positionOf(each.first); });
+        from = to;
+      }
     std::stable_sort(clauses.begin(), clauses.end(),
                      [&](const auto &a, const auto &b) {
                        return priorityOf(a.first) > priorityOf(b.first);
@@ -2612,25 +2743,13 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                           outcome.produced;
         if (!pass) continue;
       }
-      if (!zigzag::rankAfter(arena, clause, core.dims().step).empty()) {
-        if (!runSpine(clause, args, nullptr)) return false;
-      } else {
-        const auto spin =
-            arena.linked(clause, core.dims().spin, DimVector::POS);
-        if (!spin) continue;
-        auto outcome = meta.runFragment(*spin, args, exec.cursor, maxCycles);
-        if (outcome.refusal == MetaRunOutcome::Refusal::NotAHead ||
-            outcome.refusal == MetaRunOutcome::Refusal::NoDescriptor) {
-          if (const auto head = meta.bodyOf(clause))
-            outcome = meta.runFragment(*head, args, exec.cursor, maxCycles);
-        }
-        // consumeWork exhaustion and VM faults surface as refusals — a
-        // turn fault (§3.2's fail path). A body that fails is no fault.
-        if (!bodyRan(clause, outcome)) return false;
-      }
+      // consumeWork exhaustion and VM faults surface as refusals — a
+      // turn fault (§3.2's fail path). A body that fails is no fault.
+      const auto ran = runBody(clause, args, owner, nullptr);
+      if (ran == Ran::Fault) return false;
       // `consume` inside the just-run handler spends the event for
       // later clauses — the running handler's own body is unaffected.
-      if (eventConsumed) break;
+      if (std::exchange(eventConsumed, false) && ran == Ran::Through) break;
     }
     return true;
   };
@@ -2645,8 +2764,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         if (const auto flag = arena.asInt64(*v)) return *flag != 0;
     return false;
   };
-  const auto agentStopped    = flagOn("stopped");
-  const auto agentDestroying = flagOn("destroying");
+  const auto agentStopped    = flagOn("$stopped");
+  const auto agentDestroying = flagOn("$destroying");
 
   // §8.5's creation order lands the member asserts at image time, so
   // the first exec turn is where `on Initialize` runs — once, ahead
@@ -2665,7 +2784,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto create = varsRecord(arena, core, agent, "$create", false))
         if (const auto clause =
                 arena.linked(*create, core.dims().values, DimVector::POS))
-          if (!runSpine(*clause, {}, nullptr)) return failTurn();
+          // An agent that cannot be made as it is declared does not run.
+          if (runBody(*clause, {}, std::nullopt, nullptr) != Ran::Through) {
+            if (fault_.empty() && !notes_.empty()) fault_ = notes_.back();
+            return failTurn();
+          }
       const auto init = arena.makeCell("Initialize");
       journalAppend(
           arena, agent, init, dims.seen,
@@ -2713,13 +2836,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (beliefClauseOpt) {
       const CellRef beliefClause = *beliefClauseOpt;
       std::vector<CellValue> args;
+      std::optional<CellRef> owner;
       for (const auto &arg : termArgs(core, *head))
         args.push_back(meta.factValue(arg.value));
       if (const auto rec = varsRecord(arena, core, *head, "owner", false))
         if (const auto v =
                 arena.linked(*rec, core.dims().values, DimVector::POS))
           if (const auto r = referentOf(arena, *v))
-            args.push_back(CellValue{CellReference{*r}});
+            args.push_back(CellValue{CellReference{*(owner = r)}});
       if (const auto guard =
               arena.linked(beliefClause, core.dims().grab, DimVector::POS)) {
         auto outcome = meta.runFragment(*guard, args, exec.cursor, maxCycles);
@@ -2727,15 +2851,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             !outcome.produced)
           continue;
       }
-      bool fired = true;
-      if (!zigzag::rankAfter(arena, beliefClause, core.dims().step).empty()) {
-        fired = runSpine(beliefClause, args, nullptr);
-      } else if (const auto spin = arena.linked(beliefClause, core.dims().spin,
-                                                DimVector::POS)) {
-        fired = bodyRan(beliefClause,
-                        meta.runFragment(*spin, args, exec.cursor, maxCycles));
-      }
-      if (!fired) return failTurn();
+      if (runBody(beliefClause, args, owner, nullptr) == Ran::Fault)
+        return failTurn();
       continue;
     }
     if (!dispatchEvent(name, seen)) return failTurn();
@@ -2746,7 +2863,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // Whether the drain just ran `on Destroy` or nothing was queued, a
   // destroying agent is done at this boundary.
   if (agentDestroying)
-    if (const auto rec = varsRecord(arena, core, agent, "stopped", true))
+    if (const auto rec = varsRecord(arena, core, agent, "$stopped", true))
       zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                        arena.makeScalarCell(std::int64_t{1})));
 
@@ -2962,7 +3079,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // `sym +d.values` to a +d.step root — no +d.entry — where a
         // fragment-bodied answer's is a +d.entry head. The +d.entry edge
         // is the head discriminator: present → runFragment, absent →
-        // runSpine, whose scalar tail is the answer's return value —
+        // runBody, whose scalar tail is the answer's return value —
         // marshaled exactly as member:call binds a value-position `def`
         // result (the producing segment's head carries the declared
         // result type refTypedResult reads).
@@ -2980,12 +3097,11 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             answerValue = *outcome.result;
           }
         } else {
-          std::optional<SpineTail> tail;
-          answerRan = runSpine(answerHead, argValuesOf(term), &tail) &&
-                      tail.has_value();
-          if (answerRan) {
-            answerValue = tail->value;
-          }
+          answerRan = runBody(answerHead, argValuesOf(term), std::nullopt,
+                              &answerValue) == Ran::Through &&
+                      answerValue.has_value();
+          // Why it could not go on is said; the asker hears `remote_fault`.
+          if (!fault_.empty()) notes_.push_back(std::exchange(fault_, {}));
         }
         if (!answerRan) {
           stageOutbox("answer", term, senderName, {}, std::nullopt, requestId,
@@ -3013,8 +3129,9 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         continue;
       }
       if (k == "untell") {
-        (void)meta.forget(pred, term, turn);
-      } else if (!meta.believe(pred, term, sender, turn)) {
+        meta.retractFact(pred, term, sender, turn);
+      } else if (!meta.assertFact(pred, term, sender, turn, keysOf(pred),
+                                  false)) {
         return failTurn();
       }
     }
@@ -3026,6 +3143,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (const auto v = arena.linked(*rec, core.dims().values, DimVector::POS))
         return referentOf(arena, *v);
     return std::nullopt;
+  };
+
+  const auto goalKindOf = [&](std::optional<CellRef> goal) -> std::int64_t {
+    if (!goal) return 0;
+    if (const auto rec = varsRecord(arena, core, *goal, "goalKind", false))
+      if (const auto v = arena.linked(*rec, core.dims().values, DimVector::POS))
+        if (const auto n = arena.asInt64(*v)) return *n;
+    return 0;
   };
 
   // A fragment head's declared param names, descriptor order, `$owner`
@@ -3121,17 +3246,19 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       if (position >= stored.size()) return false;
       args.push_back(stored[position++]);
     }
+    const auto before  = arena.mark();
     const auto outcome = meta.runFragment(head, args, std::nullopt, maxCycles);
-    if (outcome.refusal != MetaRunOutcome::Refusal::None || !outcome.produced ||
-        !outcome.result)
-      return false;
-    // The recovery's produced value lands on the agent's bound var —
-    // the same classified store capcall uses, so a ref-typed `else`
-    // result rides the manifest and a var.slot keeps its holder.
+    const bool gave    = outcome.refusal == MetaRunOutcome::Refusal::None &&
+                      outcome.produced && outcome.result;
+    zigzag::expectMarkOrder(gave ? arena.discard(before)
+                                 : arena.release(before));
+    if (!gave) return false;
+    // The recovery's produced value lands on the bound var, a ref-typed one as
+    // a reference, and a var.slot keeps its holder.
+    bodyOwner = meta.intentionRef(intention, "owner");
     if (const auto rec = varsRecord(arena, core, intention, "awaitBind", false))
       if (const auto v = arena.linked(*rec, core.dims().values, DimVector::POS))
-        if (const auto dst =
-                varsRecord(arena, core, agent, arena.textOf(*v), true)) {
+        if (const auto dst = variable(arena.textOf(*v), true)) {
           if (const auto produced = producedReference(*outcome.result))
             storeVarRef(*dst, *produced);
           else
@@ -3141,6 +3268,105 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     meta.setIntentionField(intention, "delegated", 0);
     meta.setIntentionField(intention, "ready", 1);
     return true;
+  };
+
+  // §6.5: a plan that failed is not tried again for this goal, and another
+  // one starts in a later turn. With none left the goal has failed, and so has
+  // the statement that waits for it.
+  const auto planOf = [&](CellRef intention) {
+    const auto plan = meta.intentionRef(intention, "plan");
+    return plan ? clauseName(*plan) : std::string{};
+  };
+  const auto raisePlanFailed = [&](CellRef intention, std::string_view plan,
+                                   std::string_view cause) {
+    raise("PlanFailed", {{"intention", refCell(arena, core, intention)},
+                         {"plan", arena.makeCell(plan)},
+                         {"cause", arena.makeCell(cause)}});
+  };
+  // Whether the goal has a plan that this intention has not tried, which it
+  // then has. The arms of one plan are the clauses `Name`, `Name$2`, …, and
+  // going from one to another of them is no failure of the plan.
+  const auto nextPlan = [&](CellRef intention, std::string_view cause) {
+    const auto failed = planOf(intention);
+    const auto next   = meta.tryNextPlan(
+        intention,
+        static_cast<std::size_t>(setting("vagent.condition_turn_fuel", 256)),
+        intentionArgs(intention));
+    if (!next || !*next) return false;
+    const auto declared = [](std::string_view name) {
+      return name.substr(0, name.find('$'));
+    };
+    if (declared(planOf(intention)) != declared(failed))
+      raisePlanFailed(intention, failed, cause);
+    return true;
+  };
+  const auto planFailed = [&](CellRef intention, std::string_view cause) {
+    if (nextPlan(intention, cause)) return;
+    raisePlanFailed(intention, planOf(intention), cause);
+    const auto delegator = zigzag::present(static_cast<CellRef>(
+        meta.intentionField(intention, "delegator").value_or(0)));
+    raise("GoalFailed", {{"intention", refCell(arena, core, intention)},
+                         {"goal", arena.makeCell(goalNameOf(intention))},
+                         {"cause", arena.makeCell("no_untried_plans")}});
+    if (remoteMemberRef(delegator))
+      stageOutcome(intention, "failed", "no_untried_plans");
+    unlinkRank(arena, intention, dims.intention);
+    if (!delegator || remoteMemberRef(delegator)) return;
+    zigzag::expectWritten(
+        arena.unlink(*delegator, dims.subgoal, DimVector::POS));
+    if (goalKindOf(goalOf(*delegator)) == 2 &&
+        meta.intentionField(*delegator, "delegator").value_or(0) == 0) {
+      // A maintain goal waits before it is restored again.
+      meta.setIntentionField(*delegator, "delegated", 0);
+      meta.setIntentionField(*delegator, "ready", 1);
+      meta.setIntentionField(*delegator, "blocked_until",
+                             turn + setting("vagent.maintain_backoff", 1));
+      return;
+    }
+    waitFailed(*delegator, "failed");
+  };
+  waitFailed = [&](CellRef intention, std::string_view cause) {
+    meta.setIntentionField(intention, "waiting", 0);
+    meta.setIntentionField(intention, "delegated", 0);
+    if (!runElse(intention, cause)) planFailed(intention, cause);
+  };
+
+  // The values that an intention's plan gave its `let`s so far, on its record.
+  const auto keptLets = [&](CellRef intention) {
+    std::vector<CellRef> cells;
+    if (const auto rec = varsRecord(arena, core, intention, "$lets", false))
+      if (const auto chain =
+              arena.linked(*rec, core.dims().values, DimVector::POS))
+        std::ranges::copy(zigzag::rankAfter(arena, *chain, core.dims().step),
+                          std::back_inserter(cells));
+    return cells;
+  };
+  const auto giveLets = [&](CellRef intention, const std::vector<CellRef> &to) {
+    const auto kept = keptLets(intention);
+    for (std::size_t i = 0; i < std::min(kept.size(), to.size()); ++i)
+      if (const auto value = core.render(kept[i]))
+        core.writeValue(to[i], 0, std::nullopt, *value);
+  };
+  const auto keepLets = [&](CellRef intention,
+                            const std::vector<CellRef> &from) {
+    if (from.empty()) return;
+    const auto rec = varsRecord(arena, core, intention, "$lets", true);
+    if (!rec) return;
+    if (arena.linked(*rec, core.dims().values, DimVector::POS))
+      zigzag::expectWritten(
+          arena.unlink(*rec, core.dims().values, DimVector::POS));
+    CellRef last = arena.makeCell();
+    zigzag::expectWritten(
+        arena.link(*rec, core.dims().values, DimVector::POS, last));
+    for (const CellRef cell : from) {
+      const auto kept = arena.makeCell();
+      core.writeValue(
+          kept, 0, std::nullopt,
+          core.render(cell).value_or(CellValue{zigzag::vortex::Absent{}}));
+      zigzag::expectWritten(
+          arena.link(last, core.dims().step, DimVector::POS, kept));
+      last = kept;
+    }
   };
 
   // §3.5: ready intentions advance one spine step per settle — record
@@ -3191,9 +3417,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   varsRecord(arena, core, intention, "awaitFault", false))
             zigzag::expectWritten(
                 arena.unlink(*rec, core.dims().values, DimVector::POS));
-          meta.setIntentionField(intention, "waiting", 0);
-          if (!runElse(intention, awaitFault))
-            faultIntention(intention, awaitFault);
+          waitFailed(intention, awaitFault);
           continue;
         }
       }
@@ -3248,13 +3472,24 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               return referentOf(arena, *v);
           return std::nullopt;
         }();
-        const auto awaitHasBinding =
-            varsRecord(arena, core, intention, "awaitBind", false).has_value();
-        const auto guardPasses = [&](CellRef delivered) {
+        const auto guardPasses = [&](CellRef delivered,
+                                     std::optional<CellRef> seen) {
           if (!awaitGuard) return true;
-          auto gArgs = intentionArgs(intention);
-          if (awaitHasBinding)
-            gArgs.push_back(CellValue{CellReference{delivered}});
+          const auto stored = intentionArgs(intention);
+          const auto names  = paramNamesOf(*awaitGuard);
+          std::vector<CellValue> gArgs;
+          for (std::size_t i = 0; i < names.size(); ++i) {
+            if (names[i] == "$owner") {
+              if (const auto owner = meta.intentionRef(intention, "owner"))
+                gArgs.emplace_back(CellReference{*owner});
+            } else if (names[i] == kEventDetails) {
+              gArgs.emplace_back(CellReference{eventDetails(seen)});
+            } else {
+              gArgs.push_back(i < stored.size()
+                                  ? stored[i]
+                                  : CellValue{CellReference{delivered}});
+            }
+          }
           const auto go =
               meta.runFragment(*awaitGuard, gArgs, exec.cursor, maxCycles);
           condFault(intention, go);
@@ -3265,7 +3500,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             if (const auto head =
                     arena.linked(clause, core.dims().grab, DimVector::POS);
                 head && meta.termMatches(*awaitTerm, *head)) {
-              if (!guardPasses(clause)) continue;
+              if (!guardPasses(clause, std::nullopt)) continue;
               zigzag::expectWritten(
                   arena.link(intention, dims.evidence, DimVector::POS, clause));
               matched      = true;
@@ -3277,7 +3512,8 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           for (const CellRef percept :
                zigzag::rankAfter(arena, agent, dims.seen)) {
             const auto pname = arena.textOf(percept);
-            if (pname != wanted && !(awaitEffect && pname == "EffectFailed"))
+            if (!std::ranges::contains(eventNames(pname), wanted) &&
+                !(awaitEffect && pname == "EffectFailed"))
               continue;
             // The delivered envelope: grab→payload when the percept
             // carries one, the percept itself otherwise — the term
@@ -3298,7 +3534,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   same = arena.textOf(*v) == corr;
               if (!same) continue;
             }
-            if (!guardPasses(delivered)) continue;
+            if (!guardPasses(delivered, percept)) continue;
             zigzag::expectWritten(
                 arena.link(intention, dims.evidence, DimVector::POS, percept));
             matched        = true;
@@ -3318,9 +3554,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   arena.linked(*rec, core.dims().values, DimVector::POS))
             replyFault = std::string{arena.textOf(*v)};
         if (!replyFault.empty()) {
-          meta.setIntentionField(intention, "waiting", 0);
-          if (!runElse(intention, replyFault))
-            faultIntention(intention, replyFault);
+          waitFailed(intention, replyFault);
           continue;
         }
         // awaitBind carries the `as g`/`r := ask` destination across
@@ -3328,12 +3562,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // Intention/Agent-ref shape adopt/spawn bind. The journal
         // cell stays reachable through +d.evidence; what `as` names
         // is the event term so `r.field` reads the payload's data.
+        bodyOwner = meta.intentionRef(intention, "owner");
         if (const auto rec =
                 varsRecord(arena, core, intention, "awaitBind", false))
           if (const auto v =
                   arena.linked(*rec, core.dims().values, DimVector::POS))
-            if (const auto dst =
-                    varsRecord(arena, core, agent, arena.textOf(*v), true)) {
+            if (const auto dst = variable(arena.textOf(*v), true)) {
               const auto bound = matchDelivered.value_or(matchCell);
               // An ask reply (`corr` set) delivers the bare answer
               // cell: a leaf answer binds its value so `r` reads 42,
@@ -3368,7 +3602,6 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         meta.setIntentionField(intention, "waiting", 0);
         meta.setIntentionField(intention, "ready", 1);
       } else if (turn >= deadline) {
-        meta.setIntentionField(intention, "waiting", 0);
         // V6's elapsed deadline stages cancel to the binding — best
         // effort by the host contract — before the statement's own
         // ladder; the correlation names the in-flight request.
@@ -3381,7 +3614,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
               call = referentOf(arena, *v);
           stageOutbox("cancel", call, {}, {}, std::nullopt, corr);
         }
-        if (!runElse(intention)) faultIntention(intention, "deadline");
+        waitFailed(intention, "deadline");
       }
       if (!matched) continue;
     }
@@ -3402,8 +3635,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 varsRecord(arena, core, intention, "refused", false))
           zigzag::expectWritten(
               arena.unlink(*rec, core.dims().values, DimVector::POS));
-        meta.setIntentionField(intention, "delegated", 0);
-        if (!runElse(intention, refused)) faultIntention(intention, refused);
+        waitFailed(intention, refused);
         continue;
       }
       // A remote delegation's Down mark — the member died between
@@ -3421,9 +3653,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                 varsRecord(arena, core, intention, "awaitFault", false))
           zigzag::expectWritten(
               arena.unlink(*rec, core.dims().values, DimVector::POS));
-        meta.setIntentionField(intention, "delegated", 0);
-        if (!runElse(intention, awaitFault))
-          faultIntention(intention, awaitFault);
+        waitFailed(intention, awaitFault);
         continue;
       }
       // achieve within: the delegation's own deadline. Expiry drops
@@ -3443,8 +3673,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         }
         zigzag::expectWritten(
             arena.unlink(intention, dims.subgoal, DimVector::POS));
-        meta.setIntentionField(intention, "delegated", 0);
-        if (!runElse(intention)) faultIntention(intention, "deadline");
+        waitFailed(intention, "deadline");
       }
       continue;
     }
@@ -3484,9 +3713,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                   zigzag::present(static_cast<CellRef>(delegator)))) {
             stageOutcome(intention, "dropped", "subgoal_dropped");
           } else if (delegator != 0) {
-            meta.setIntentionField(static_cast<CellRef>(delegator), "delegated",
-                                   0);
-            faultIntention(static_cast<CellRef>(delegator), "subgoal_dropped");
+            waitFailed(static_cast<CellRef>(delegator), "subgoal_dropped");
           }
           raise("GoalDropped",
                 {{"intention", refCell(arena, core, intention)},
@@ -3520,15 +3747,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // readies the monitor for the re-check. maintain_backoff bounds
     // the refire rate after an unsuccessful pass.
     const auto goalCell = goalOf(intention);
-    const auto goalKind = [&]() -> std::int64_t {
-      if (!goalCell) return 0;
-      if (const auto rec =
-              varsRecord(arena, core, *goalCell, "goalKind", false))
-        if (const auto v =
-                arena.linked(*rec, core.dims().values, DimVector::POS))
-          if (const auto n = arena.asInt64(*v)) return *n;
-      return 0;
-    }();
+    const auto goalKind = goalKindOf(goalCell);
     if (goalKind == 2 &&
         meta.intentionField(intention, "delegator").value_or(0) == 0) {
       bool holds = true;
@@ -3657,39 +3876,32 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       continue;
     }
 
-    // Track 4B: an arm body is speculative. It runs on a fresh cursor
-    // — never the shared exec.cursor — under an arena mark and a
-    // choice-depth barrier captured up front; every exit (success,
-    // refusal or throw) cuts the arm's choice points, commits the
-    // mark on success or rolls it back on failure, and disposes the
-    // cursor so the tick scheduler never steps a dead twin.
-    const auto runArm = [&](CellRef head) -> MetaRunOutcome {
-      const auto m_arm     = arena.mark();
-      const auto cp_arm    = vm.choiceStack().size();
-      const auto armCursor = vm.spawnCursor(armHalt, "plan_arm");
-      const auto args      = withOwner(intentionArgs(intention), intention);
-      try {
-        auto outcome = meta.runFragment(head, args, armCursor, maxCycles);
-        vm.cut(cp_arm);
-        if (outcome.refusal == MetaRunOutcome::Refusal::None)
-          zigzag::expectMarkOrder(arena.discard(m_arm));
-        else
-          zigzag::expectMarkOrder(arena.release(m_arm));
-        vm.disposeCursor(armCursor);
-        return outcome;
-      } catch (...) {
-        vm.cut(cp_arm);
-        zigzag::expectMarkOrder(arena.release(m_arm));
-        vm.disposeCursor(armCursor);
-        throw;
-      }
-    };
-
     const auto spine = zigzag::rankAfter(arena, planCell, core.dims().step) |
                        std::ranges::to<std::vector>();
     const auto stepIdx = static_cast<std::size_t>(
         meta.intentionField(intention, "step").value_or(0));
-    bool ok = true;
+    // The cells of a plan's `let`s are the clause's, and other intentions may
+    // have the same plan, so each keeps its own from one step to the next.
+    const auto lets = letsOf(planCell);
+    giveLets(intention, lets);
+    // A plan keeps what its statements did before the one that failed (V13).
+    // A step that the runtime refuses may be taken later, so it waits its turn
+    // on the ladder; a plan whose body failed is over. A part runs on a cursor
+    // of its own (Track 4B), never the turn's.
+    const auto runPart = [&](const CellRef head) {
+      const auto before = arena.mark();
+      const auto outcome =
+          meta.runFragment(head, withOwner(intentionArgs(intention), intention),
+                           std::nullopt, maxCycles);
+      const auto ran = ranFragment(planCell, outcome);
+      zigzag::expectMarkOrder(ran == Ran::Fault ? arena.release(before)
+                                                : arena.discard(before));
+      if (ran == Ran::Fault) notes_.push_back(std::exchange(fault_, {}));
+      if (ran == Ran::Failed)
+        notes_.push_back(std::format("{} failed", clauseName(planCell)));
+      return ran;
+    };
+    auto ran = Ran::Through;
     if (spine.empty()) {
       // A single-fragment clause: step 0 runs the spin head, then
       // the intention retires.
@@ -3700,71 +3912,45 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           faultIntention(intention, "no_body");
           continue;
         }
-        ok = planRan(planCell, runArm(*head));
+        ran = runPart(*head);
       }
     } else if (stepIdx < spine.size()) {
       const auto member = spine[stepIdx];
-      if (marks.verbOf(arena, member))
-        ok = runHostStep(member, intention);
-      else {
-        ok = planRan(planCell, runArm(member), kStepOf);
+      const auto args   = withOwner(intentionArgs(intention), intention);
+      ran               = ranGuards(planCell, member, args);
+      if (ran == Ran::Failed) {
+        // It stands in a branch that is not taken.
+        ran = Ran::Through;
+      } else if (ran == Ran::Fault) {
+        notes_.push_back(std::exchange(fault_, {}));
+      } else if (const auto verb = marks.verbOf(arena, member)) {
+        const auto before = arena.mark();
+        bodyOwner         = meta.intentionRef(intention, "owner");
+        if (runHostStep(member, intention)) {
+          zigzag::expectMarkOrder(arena.discard(before));
+        } else {
+          zigzag::expectMarkOrder(arena.release(before));
+          // A def of the plan's, or a verb of std:meta, failed as any
+          // statement does; another step may be taken later.
+          ran = (*verb == HostVerb::MemberCall || *verb == HostVerb::Meta) &&
+                        fault_.empty()
+                    ? Ran::Failed
+                    : Ran::Fault;
+          if (!fault_.empty()) notes_.push_back(std::exchange(fault_, {}));
+        }
+      } else {
+        ran = runPart(member);
       }
     }
-    if (!ok) {
-      // Track 4B re-deliberation: the failed clause joins the
-      // intention's tried rank and selectClause picks the goal's next
-      // untried arm. A pick re-arms the record for the next settle —
-      // no PlanFailed, no fault increment, no backoff; exhaustion
-      // falls through to the ordinary fault path.
-      const auto goalCell = goalOf(intention);
-      if (goalCell) {
-        if (const auto triedRec =
-                varsRecord(arena, core, intention, "tried", false))
-          if (const auto triedCell =
-                  arena.linked(*triedRec, core.dims().values, DimVector::POS)) {
-            zigzag::expectWritten(arena.link(
-                zigzag::rankTail(arena, *triedCell, core.dims().step),
-                core.dims().step, DimVector::POS,
-                refCell(arena, core, planCell)));
-            std::unordered_set<CellRef> tried;
-            for (const auto member :
-                 zigzag::rankAfter(arena, *triedCell, core.dims().step))
-              if (const auto n = arena.handleTarget(member)) tried.insert(*n);
-            const auto picked =
-                meta.selectClause(*goalCell, tried,
-                                  static_cast<std::size_t>(setting(
-                                      "vagent.condition_turn_fuel", 256)),
-                                  intentionArgs(intention));
-            if (picked && picked->has_value()) {
-              const auto [clause, owner] = **picked;
-              // §3.5's resume identity — the same snapshot adoptGoal
-              // takes, so the next settle's body_replaced check sees
-              // the new clause's own registered head.
-              std::string pickedBody;
-              if (const auto head =
-                      arena.linked(clause, core.dims().spin, DimVector::POS))
-                if (const auto name =
-                        arena.linked(*head, core.dims().name, DimVector::POS))
-                  pickedBody = std::string{arena.textOf(*name)};
-              meta.setIntentionRef(intention, "plan", clause);
-              meta.setIntentionRef(intention, "owner", owner);
-              meta.setIntentionField(intention, "step", 0);
-              meta.setIntentionField(intention, "faulted", 0);
-              meta.setIntentionField(intention, "ready", 1);
-              if (const auto rec =
-                      varsRecord(arena, core, intention, "bodyName", true)) {
-                if (const auto old =
-                        arena.linked(*rec, core.dims().values, DimVector::POS))
-                  zigzag::expectWritten(
-                      arena.unlink(*rec, core.dims().values, DimVector::POS));
-                zigzag::expectWritten(arena.link(*rec, core.dims().values,
-                                                 DimVector::POS,
-                                                 arena.makeCell(pickedBody)));
-              }
-              continue;
-            }
-          }
-      }
+    keepLets(intention, lets);
+    if (ran == Ran::Failed) {
+      planFailed(intention, "failed");
+      continue;
+    }
+    if (ran == Ran::Fault) {
+      // Track 4B: a plan that cannot go on gives way to another one, if the
+      // goal has one that this intention has not tried.
+      if (nextPlan(intention, "body")) continue;
       faultIntention(intention, "body");
       continue;
     }
@@ -3776,15 +3962,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // goal's succeedTest, failure goes back down the ladder.
       const auto goal = goalOf(intention);
       if (goal) {
-        const auto kind = [&]() -> std::int64_t {
-          if (const auto rec =
-                  varsRecord(arena, core, *goal, "goalKind", false))
-            if (const auto v =
-                    arena.linked(*rec, core.dims().values, DimVector::POS))
-              if (const auto n = arena.asInt64(*v)) return *n;
-          return 0;
-        }();
-        if (kind == 1) {
+        if (goalKindOf(goal) == 1) {
           bool refused   = false;
           bool succeeded = true;
           if (const auto rec =
@@ -3806,7 +3984,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
             continue;
           }
           if (!succeeded) {
-            faultIntention(intention, "succeed_unmet");
+            planFailed(intention, "succeed_unmet");
             continue;
           }
         }
@@ -3891,19 +4069,21 @@ VagentExecutor::drainOutbox(zigzag::ArenaManifold &arena,
     };
     const auto payloadCell = refField("payload");
     entries.push_back(OutboxEntry{
-        .kind         = read("kind"),
-        .target       = read("target"),
-        .payload      = payloadCell ? std::string{arena.textOf(*payloadCell)}
-                                    : std::string{},
-        .id           = read("id"),
-        .scope        = read("scope"),
-        .payloadCell  = payloadCell,
-        .sender       = agent,
-        .delegator    = refField("delegator"),
-        .percept      = read("percept"),
-        .correlation  = read("correlation"),
-        .fault        = read("fault"),
-        .cell         = entry,
+        .kind        = read("kind"),
+        .target      = read("target"),
+        .payload     = payloadCell ? std::string{arena.textOf(*payloadCell)}
+                                   : std::string{},
+        .id          = read("id"),
+        .scope       = read("scope"),
+        .payloadCell = payloadCell,
+        .sender      = agent,
+        .delegator   = refField("delegator"),
+        .percept     = read("percept"),
+        .correlation = read("correlation"),
+        .fault       = read("fault"),
+        .ordinal = cellField("ordinal") ? arena.asInt64(*cellField("ordinal"))
+                                        : std::nullopt,
+        .cell    = entry,
         .targetMember = refField("targetMember"),
         .capacity     = read("capacity"),
         .preempts =
@@ -3954,7 +4134,8 @@ std::vector<Delivery> VagentExecutor::route(zigzag::ArenaManifold &arena,
             .correlation = entry.correlation,
             .sender      = entry.sender,
             .delegator   = entry.delegator,
-            .fault       = entry.fault});
+            .fault       = entry.fault,
+            .ordinal     = entry.ordinal});
     }
   return deliveries;
 }
@@ -4038,6 +4219,17 @@ void VagentExecutor::deliver(zigzag::ArenaManifold &arena,
     if (const auto rec = varsRecord(arena, core, seen, "fault", true))
       zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                        arena.makeCell(delivery.fault)));
+  if (delivery.ordinal) {
+    if (delivery.sender)
+      if (const auto rec = varsRecord(arena, core, seen, "source", true))
+        zigzag::expectWritten(
+            arena.link(*rec, core.dims().values, DimVector::POS,
+                       refCell(arena, core, *delivery.sender)));
+    if (const auto rec = varsRecord(arena, core, seen, "ordinal", true))
+      zigzag::expectWritten(
+          arena.link(*rec, core.dims().values, DimVector::POS,
+                     arena.makeScalarCell(*delivery.ordinal)));
+  }
   // The term envelope rides as a scalar ref — the durable record of
   // what the percept carried, so it must survive a fold as a marked
   // ref rather than a dead position. AwaitTerm is belief-form (the
@@ -4131,7 +4323,7 @@ void VagentExecutor::childStopping(zigzag::ArenaManifold &arena,
   // The member's own `on Destroy` runs the same handler a `stop`
   // would trigger — queued, not raised, so it dispatches inside the
   // member's own settle.
-  if (const auto rec = varsRecord(arena, core, member, "destroying", true))
+  if (const auto rec = varsRecord(arena, core, member, "$destroying", true))
     zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                      arena.makeScalarCell(std::int64_t{1})));
   queueAdapterPercept(
@@ -4179,7 +4371,7 @@ void VagentExecutor::stoppedByParent(zigzag::ArenaManifold &arena,
   // sequence the in-turn verb runs locally runs here on the real
   // agent — `destroying` parks every phase but the pending drain,
   // where the queued Destroy dispatches under the member's own settle.
-  if (const auto rec = varsRecord(arena, core, agent, "destroying", true))
+  if (const auto rec = varsRecord(arena, core, agent, "$destroying", true))
     zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
                                      arena.makeScalarCell(std::int64_t{1})));
   queueAdapterPercept(
@@ -4241,7 +4433,8 @@ void VagentExecutor::injectPercept(
     const std::vector<std::pair<std::string, zigzag::vortex::CellValue>>
         &fields,
     std::string_view id, std::string_view kind, std::string_view correlation,
-    std::optional<zigzag::CellRef> sender) const {
+    std::optional<zigzag::CellRef> sender,
+    const std::optional<std::int64_t> ordinal) const {
   if (name.empty()) return;
   // The same two channels marshalTermExpr gives a literal (valueCell).
   const auto payload = marshalFields(core, name, fields);
@@ -4256,7 +4449,8 @@ void VagentExecutor::injectPercept(
                    // A wire achieve's delegator can't name the remote
                    // intention — the sender member carries it, and the
                    // adoption's replies stage back member-addressed.
-                   .delegator = kind == "achieve" ? sender : std::nullopt});
+                   .delegator = kind == "achieve" ? sender : std::nullopt,
+                   .ordinal   = ordinal});
 }
 
 void VagentExecutor::resumed(zigzag::ArenaManifold &arena,
