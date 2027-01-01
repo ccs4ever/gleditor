@@ -395,6 +395,11 @@ CellRef capturedValue(LowerContext &ctx, const std::string &name, CellRef held,
                       std::size_t valence);
 /// The value of an array that is the function @p function.
 CellRef functionValue(LowerContext &ctx, CellRef function);
+/// A cell of its own for the value @p cell holds when the program runs. An
+/// operand may be a register that names a cell of another rank (an element
+/// picked out of it, a function's answer) or the cell of a name; to link that
+/// into a new rank would read or change the rank it is in.
+CellRef ownCell(LowerContext &ctx, CellRef cell);
 /// @p cells, whose values are known only as the program runs, as one rank along
 /// @p dimension. In a function each call has cells of its own, so they are
 /// linked as it runs.

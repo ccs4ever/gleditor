@@ -379,15 +379,15 @@ std::span<const FoundFault> vplFound() {
       FoundFault{"an element beside a value loses the value",
                  "In a list of values, one picked out of a row stands for the "
                  "rest of its row: this gives 6 7.",
-                 "v ← 5 6 7\n(v[1]) 9\n", gives("[2] 6 9")},
+                 "v ← 5 6 7\n(v[1]) 9\n", gives("[2] 6 9"), false},
       FoundFault{
           "an element beside a value shows as an address",
           "The other way round, the address of its cell stands where the "
           "6 belongs.",
-          "v ← 5 6 7\n9 (v[1])\n", gives("[2] 9 6")},
+          "v ← 5 6 7\n9 (v[1])\n", gives("[2] 9 6"), false},
       FoundFault{"what a function answers beside a value",
                  "The same with a function in braces: the 5 is gone.",
-                 "({⍵ + 1} 7) 5\n", gives("[2] 8 5")},
+                 "({⍵ + 1} 7) 5\n", gives("[2] 8 5"), false},
       FoundFault{"| has its sides the other way round",
                  "`3 | 10` is what is left of 10 divided by 3. A test holds it "
                  "to the other way (vpl_lower_elementwise_test.cpp).",

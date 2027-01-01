@@ -50,6 +50,13 @@ void appendOperand(LowerContext &ctx, const Minting &result, CellRef cell) {
 
 } // namespace
 
+CellRef ownCell(LowerContext &ctx, const CellRef cell) {
+  const auto own = ctx.core().arena().makeCell();
+  emit::copyValue(ctx, cell, own);
+  ctx.cellDependencies()[own] = ctx.rankDependenciesOf(cell);
+  return own;
+}
+
 Maybe lowerRavelMonadic(LowerContext &ctx, const MonadicExpr &expr) {
   if (!expr.right()) {
     throw std::invalid_argument("VPL ravel requires an operand");
@@ -94,13 +101,9 @@ CellRef lowerCatenateDyadic(LowerContext &ctx, const DyadicExpr &expr) {
 
   // Compile-time scalar catenation keeps exact per-cell provenance.
   if (!lRank && !rRank) {
-    const auto c0 = ctx.core().arena().makeCell();
-    const auto c1 = ctx.core().arena().makeCell();
-    emit::copyValue(ctx, *lCell, c0);
-    emit::copyValue(ctx, *rCell, c1);
-    ctx.cellDependencies()[c0] = ctx.rankDependenciesOf(*lCell);
-    ctx.cellDependencies()[c1] = ctx.rankDependenciesOf(*rCell);
-    const auto first           = rankOfCells(ctx, std::array{c0, c1}, dim);
+    const auto c0    = ownCell(ctx, *lCell);
+    const auto c1    = ownCell(ctx, *rCell);
+    const auto first = rankOfCells(ctx, std::array{c0, c1}, dim);
     emit::mergeRankInputDependencies(ctx, first, std::array{*lCell, *rCell});
     return first;
   }

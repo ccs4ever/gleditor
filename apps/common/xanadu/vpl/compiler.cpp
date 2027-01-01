@@ -591,6 +591,12 @@ std::optional<CellRef> VPLCompiler::compileVector(const VectorExpr &expr) {
     return lower::lowerVectorOfRanks(ctx, expr, cells);
   }
   LowerContext ctx(*this);
+  // A literal's cell is its own already, and rankOfCells copies each value
+  // into a new cell in the body of a function.
+  if (!inWritten_)
+    for (std::size_t index = 0; index < cells.size(); ++index)
+      if (dynamic_cast<const ScalarExpr *>(elements[index].get()) == nullptr)
+        cells[index] = lower::ownCell(ctx, cells[index]);
   const auto first   = lower::rankOfCells(ctx, cells, core_.dims().step);
   auto &dependencies = rankDependencies_[first];
   for (const auto cell : cells) {

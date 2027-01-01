@@ -148,7 +148,7 @@ Maybe lowerFoldMonadic(LowerContext &ctx, const MonadicExpr &expr) {
 
         std::vector<CellRef> scanCells;
         CellRef acc = operandCells[0];
-        scanCells.push_back(acc);
+        scanCells.push_back(ctx.inWritten() ? acc : ownCell(ctx, acc));
 
         for (std::size_t i = 1; i < operandCells.size(); ++i) {
           CellRef op = ctx.emitOp(opKind, opLabel);
