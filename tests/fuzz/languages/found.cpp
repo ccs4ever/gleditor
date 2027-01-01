@@ -298,7 +298,7 @@ std::span<const FoundFault> vlaceFound() {
                  "loop; it stops at 512 calls.",
                  "letrec loop = fn n acc => if n == 0 then acc else "
                  "loop (n - 1) (acc + n) in loop 1000 0\n",
-                 gives("500500")},
+                 gives("500500"), false},
       FoundFault{
           "a case that leaves values out is accepted",
           "Section 5.5 has the checker refuse it; it fails when it runs, "

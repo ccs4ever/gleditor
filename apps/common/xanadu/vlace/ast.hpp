@@ -157,6 +157,9 @@ struct ExprNode {
                EList, ETuple, ERecordUpdate>
       node;
   SourceLocation loc{};
+  /// Set on an argument that the function called is sure to read: it is worked
+  /// out before the call (strictness.hpp).
+  bool needed{false};
 
   ExprNode()                                = default;
   ExprNode(ExprNode &&) noexcept            = default;

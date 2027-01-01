@@ -319,6 +319,40 @@ TEST(VlaceLowerKernelTest, ATailRecursiveCaseRunsFarBeyondTheFrameBudget) {
             "0");
 }
 
+// What a call is sure to read is worked out before it, so a sum that is carried
+// along is a number and not a chain of waiting ones (spec §6.7).
+TEST(VlaceLowerKernelTest, ACarriedSumRunsFarBeyondTheFrameBudget) {
+  const std::string times(farBeyondFrameBudget);
+  EXPECT_EQ(run("letrec loop = fn n acc => if n == 0 then acc else "
+                "loop (n - 1) (acc + n) in loop " +
+                times + " 0"),
+            "12502500");
+  // Through a definition, a case, a guard, a let, `$` and a second function.
+  EXPECT_EQ(run("sum n acc = case n of 0 => acc ; "
+                "m if m > 0 => let next = acc + m in other next $ m - 1 ; "
+                "_ => acc ; "
+                "other acc n = sum n acc ; sum " +
+                times + " 0"),
+            "12502500");
+}
+
+TEST(VlaceLowerKernelTest, AnArgumentThatMayGoUnreadStillWaits) {
+  // Read on one way only, or only by a function that is not called.
+  EXPECT_EQ(run("pick c a b = if c then a else b ; pick True 3 (1 / 0)"), "3");
+  EXPECT_EQ(run("both a b = a && b ; both False (1 / 0 == 1)"), "False");
+  EXPECT_EQ(run("keep a b = let c = a + 1 in b ; keep (1 / 0) 4"), "4");
+  EXPECT_EQ(run("later a = fn b => a + b ; "
+                "case later (1 / 0) of _ => 5"),
+            "5");
+  // The name that is read is another one than the argument.
+  EXPECT_EQ(run("hide a = let a = 6 in a + 1 ; hide (1 / 0)"), "7");
+  EXPECT_EQ(run("hide a b = case b of a => a + 1 ; hide (1 / 0) 7"), "8");
+  // A function that stops before it reads it.
+  EXPECT_EQ(run("f n a = if n == 0 then 9 else f (n - 1) (a + 1) ; "
+                "f 3 (1 / 0)"),
+            "9");
+}
+
 TEST(VlaceLowerKernelTest,
      ATailCallThroughALetBodyRunsFarBeyondTheFrameBudget) {
   Rig rig;

@@ -252,28 +252,29 @@ Pattern clonePattern(const PatternNode &p) {
 
 Expr cloneExpr(const ExprNode &e) {
   const DepthGuard depth;
-  auto out  = std::make_unique<ExprNode>();
-  out->loc  = e.loc;
-  out->node = std::visit(
+  auto out    = std::make_unique<ExprNode>();
+  out->loc    = e.loc;
+  out->needed = e.needed;
+  out->node   = std::visit(
       [](const auto &n) -> decltype(ExprNode::node) {
         using T = std::decay_t<decltype(n)>;
         if constexpr (std::is_same_v<T, ELet>) {
           ELet l{.recursive = n.recursive, .bindings = {}, .body = nullptr};
           for (const auto &b : n.bindings)
             l.bindings.push_back(Binding{.pattern = clonePattern(*b.pattern),
-                                         .value   = cloneExpr(*b.value)});
+                                           .value   = cloneExpr(*b.value)});
           l.body = cloneExpr(*n.body);
           return l;
         } else if constexpr (std::is_same_v<T, EIf>) {
           return EIf{.cond = cloneExpr(*n.cond),
-                     .then = cloneExpr(*n.then),
-                     .elze = cloneExpr(*n.elze)};
+                       .then = cloneExpr(*n.then),
+                       .elze = cloneExpr(*n.elze)};
         } else if constexpr (std::is_same_v<T, ECase>) {
           ECase c{.scrutinee = cloneExpr(*n.scrutinee), .alts = {}};
           for (const auto &a : n.alts) {
             Alt alt{.pattern = clonePattern(*a.pattern),
-                    .guard   = std::nullopt,
-                    .body    = cloneExpr(*a.body)};
+                      .guard   = std::nullopt,
+                      .body    = cloneExpr(*a.body)};
             if (a.guard) alt.guard = cloneExpr(**a.guard);
             c.alts.push_back(std::move(alt));
           }
@@ -286,7 +287,7 @@ Expr cloneExpr(const ExprNode &e) {
           return EApp{.fn = cloneExpr(*n.fn), .arg = cloneExpr(*n.arg)};
         } else if constexpr (std::is_same_v<T, EBinOp>) {
           return EBinOp{
-              .op = n.op, .lhs = cloneExpr(*n.lhs), .rhs = cloneExpr(*n.rhs)};
+                .op = n.op, .lhs = cloneExpr(*n.lhs), .rhs = cloneExpr(*n.rhs)};
         } else if constexpr (std::is_same_v<T, EList>) {
           EList l;
           for (const auto &x : n.elems) l.elems.push_back(cloneExpr(*x));
@@ -2843,7 +2844,10 @@ bool isDeclaredHere(LowerContext &ctx, const std::string_view name) {
   return found != top.end() && found->second.decl != nullptr;
 }
 
-Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
+namespace {
+
+/// lowerLazy, whether or not the value is sure to be read.
+Lowered<Operand> lowerWaiting(LowerContext &ctx, const ExprNode &e) {
   if (const auto *var = std::get_if<EVar>(&e.node)) {
     // A variable names an existing thunk or value; delaying it again would
     // only add a layer.
@@ -2860,6 +2864,16 @@ Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
   }
   if (isStaticWhnf(ctx, e)) return lowerExpr(ctx, e);
   return delayedThunk(ctx, e);
+}
+
+} // namespace
+
+Lowered<Operand> lowerLazy(LowerContext &ctx, const ExprNode &e) {
+  auto value = lowerWaiting(ctx, e);
+  if (!value || !e.needed) return value;
+  // The cell goes on as it is, and holds its value from here on.
+  if (auto forced = forceOperand(ctx, *value, e.loc); !forced) return forced;
+  return value;
 }
 
 Lowered<Operand> forceOperand(LowerContext &ctx, Operand value,

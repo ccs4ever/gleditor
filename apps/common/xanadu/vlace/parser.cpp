@@ -3,6 +3,7 @@
  * @brief Implementation of the vlace parser (§5.1).
  */
 #include "common/xanadu/vlace/parser.hpp"
+#include "common/xanadu/vlace/strictness.hpp"
 
 #include <memory>
 #include <optional>
@@ -355,6 +356,7 @@ std::expected<Program, ParseError> Parser::parseProgram() {
                                  .alias      = {},
                                  .names      = literals_.imports()});
   }
+  markNeededArguments(prog);
   return prog;
 }
 
@@ -362,6 +364,7 @@ std::expected<Expr, ParseError> Parser::parseExpressionOnly() {
   auto e = parseExpr();
   if (!e) return std::unexpected(e.error());
   if (auto end = expectEnd(); !end) return std::unexpected(end.error());
+  markNeededArguments(*e);
   return e;
 }
 

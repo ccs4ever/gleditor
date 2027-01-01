@@ -873,6 +873,10 @@ Three operational points v1.0 left implicit and an implementer cannot:
   `let`) and emits a frame-reusing `#Call`; a tail call retains no `mark()`, so the arena does not
   grow across the loop either. This is the single property that decides whether non-trivial
   recursion runs in bounded space, and v1.1 makes it normative.
+  An argument that waits would undo this: in the loop above each `acc + n` waits for the one before
+  it, and reading the last takes a frame for each. So where a function of the program is called by
+  its name, and every way through it reads an argument, the call works that argument out first.
+  An argument that some way through does not read still waits (§6.1).
 
 ______________________________________________________________________
 
