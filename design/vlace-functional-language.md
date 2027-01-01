@@ -358,7 +358,8 @@ them:
 integers are a later-version prelude module, not a core type. `Bool` is an ordinary ADT, which is
 why `if` lowers to a two-alt `case` on it (§5.6) rather than being primitive. A `Char` is a scalar
 cell distinct from a one-character `String`, as in Haskell. Numeric and comparison operators map to
-VM opcodes per the table in §5.1.
+VM opcodes per the table in §5.1. A `-` right before a digit is the literal's sign where a value is
+wanted, and subtracts after one: `n -7` is `n - 7`, and a call takes `f (-7)`.
 
 ______________________________________________________________________
 

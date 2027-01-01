@@ -31,6 +31,7 @@ public:
   std::vector<Token> tokenizeAll();
 
 private:
+  Token scanToken();
   void skipWhitespaceAndComments();
   Token scanIdentifierOrKeyword();
   Token scanNumber();
@@ -40,6 +41,9 @@ private:
   Token makeToken(TokenKind kind, std::string_view text,
                   SourceLocation loc) const;
 
+  /// Whether the last token scanned ends a value, so that a `-` before a digit
+  /// subtracts and is not the sign of a literal.
+  bool afterValue_{false};
   bool hasPeeked_{false};
   Token peekedToken_{};
 };

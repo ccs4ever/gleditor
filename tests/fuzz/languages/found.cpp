@@ -288,7 +288,7 @@ std::span<const FoundFault> vlaceFound() {
       FoundFault{"a negative number does not parse",
                  "A minus is taken between two values only, so no number can "
                  "begin with one, as `-7` does in section 4.6.",
-                 "let x = -1 in x\n", gives("-1")},
+                 "let x = -1 in x\n", gives("-1"), false},
       FoundFault{"let sees itself",
                  "Section 5.2 keeps that for letrec: the new x is 1 + 1. It is "
                  "a value that needs itself instead.",

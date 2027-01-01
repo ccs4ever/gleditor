@@ -8,6 +8,8 @@
 
 #include <array>
 #include <cctype>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -89,6 +91,27 @@ TokenKind reservedSymbolKind(std::string_view s) {
   return TokenKind::Operator;
 }
 
+/// Whether a token of @p kind is the end of a value: what follows it is an
+/// operator or an argument, never the sign of a literal.
+bool endsValue(const TokenKind kind) {
+  switch (kind) {
+  case TokenKind::Identifier:
+  case TokenKind::Constructor:
+  case TokenKind::IntegerLiteral:
+  case TokenKind::FloatLiteral:
+  case TokenKind::StringLiteral:
+  case TokenKind::CharLiteral:
+  case TokenKind::Dimension:
+  case TokenKind::Underscore:
+  case TokenKind::CloseParen:
+  case TokenKind::CloseBracket:
+  case TokenKind::CloseBrace:
+    return true;
+  default:
+    return false;
+  }
+}
+
 } // namespace
 
 Lexer::Lexer(std::string_view source) : ScannerBase(source) {}
@@ -149,6 +172,7 @@ Token Lexer::scanIdentifierOrKeyword() {
 Token Lexer::scanNumber() {
   const SourceLocation loc = currentLocation();
   const std::size_t start  = position();
+  const bool negative      = match('-');
 
   // Hex / octal / binary integer prefixes.
   if (peekChar() == '0' &&
@@ -171,19 +195,26 @@ Token Lexer::scanNumber() {
                                   source().substr(start, position() - start), loc);
     const auto digits = source().substr(digitsStart, position() - digitsStart);
     const int radix   = base == 'x' ? 16 : base == 'o' ? 8 : 2;
-    const auto result = std::from_chars(
-        digits.data(), digits.data() + digits.size(), t.intValue, radix);
+    // The lowest Int has no positive twin, so the size is read without a sign.
+    constexpr auto highest =
+        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+    std::uint64_t size = 0;
+    const auto result  = std::from_chars(
+        digits.data(), digits.data() + digits.size(), size, radix);
     if (digits.empty() || result.ec != std::errc{} ||
-        result.ptr != digits.data() + digits.size()) {
+        result.ptr != digits.data() + digits.size() ||
+        size > highest + (negative ? 1 : 0)) {
       t.kind        = TokenKind::Error;
       t.stringValue = "radix integer literal is invalid or out of range";
+      return t;
     }
+    t.intValue = static_cast<std::int64_t>(negative ? 0 - size : size);
     return t;
   }
 
   // Decimal integer or float. scanNumberLiteral handles the fractional and
   // exponent parts and classifies int vs float.
-  const auto scanned = scanNumberLiteral();
+  const auto scanned = scanNumberLiteral(negative);
   if (!scanned) {
     Token error       = makeToken(TokenKind::Error,
                                   source().substr(start, position() - start), loc);
@@ -344,6 +375,12 @@ Token Lexer::nextToken() {
     hasPeeked_ = false;
     return std::move(peekedToken_);
   }
+  Token token = scanToken();
+  afterValue_ = endsValue(token.kind);
+  return token;
+}
+
+Token Lexer::scanToken() {
   skipWhitespaceAndComments();
   const SourceLocation loc = currentLocation();
   if (isAtEnd()) {
@@ -367,7 +404,8 @@ Token Lexer::nextToken() {
   if (isIdentStart(c) || isCtorStart(c)) {
     return scanIdentifierOrKeyword();
   }
-  if (std::isdigit(static_cast<unsigned char>(c)) != 0) {
+  // `-7` is a literal where a value is wanted; `n -7` subtracts.
+  if (peekIsDigit() || (c == '-' && !afterValue_ && peekIsDigit(1))) {
     return scanNumber();
   }
   if (c == '"') {

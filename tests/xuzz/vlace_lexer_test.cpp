@@ -4,6 +4,9 @@
  */
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <limits>
+#include <string_view>
 #include <vector>
 
 #include "common/xanadu/vlace/lexer.hpp"
@@ -139,6 +142,33 @@ TEST(VlaceLexerTest, PrimedIdentifier) {
   auto b = lex.nextToken();
   EXPECT_EQ(b.kind, TokenKind::Identifier);
   EXPECT_EQ(b.text, "acc1");
+}
+
+// A `-` right before a digit is the sign of a literal where a value is wanted,
+// and subtracts after one.
+TEST(VlaceLexerTest, NegativeLiterals) {
+  const auto ofLiterals = [](const std::string_view source) {
+    std::vector<std::int64_t> out;
+    for (const auto &token : Lexer(source).tokenizeAll())
+      if (token.is(TokenKind::IntegerLiteral)) out.push_back(token.intValue);
+    return out;
+  };
+  using Values = std::vector<std::int64_t>;
+  EXPECT_EQ(ofLiterals("= -1"), (Values{-1}));
+  EXPECT_EQ(ofLiterals("(-1, -2) [-3] => -4 ; -5 in -6"),
+            (Values{-1, -2, -3, -4, -5, -6}));
+  EXPECT_EQ(ofLiterals("3 - -4"), (Values{3, -4}));
+  EXPECT_EQ(ofLiterals("3 -4 x-5 (x) -6 [x]-7"), (Values{3, 4, 5, 6, 7}));
+  EXPECT_EQ(ofLiterals("= - 1"), (Values{1}));
+  constexpr auto lowest = std::numeric_limits<std::int64_t>::min();
+  EXPECT_EQ(ofLiterals("= -9223372036854775808"), (Values{lowest}));
+  EXPECT_EQ(ofLiterals("= -0x8000000000000000, -0xFF"), (Values{lowest, -255}));
+  EXPECT_EQ(ofLiterals("= 0x8000000000000000, 9223372036854775808"), Values{});
+
+  Lexer fraction("-1.5e1");
+  const auto token = fraction.nextToken();
+  EXPECT_EQ(token.kind, TokenKind::FloatLiteral);
+  EXPECT_DOUBLE_EQ(token.floatValue, -15.0);
 }
 
 } // namespace

@@ -242,8 +242,10 @@ private:
 
   Node literal(const Type type) {
     switch (type) {
-    case Type::Int:
-      return number(static_cast<std::int64_t>(c_.below(10)));
+    case Type::Int: {
+      const auto size = static_cast<std::int64_t>(c_.below(10));
+      return number(c_.uses("negative") && c_.chance(15) ? -size : size);
+    }
     case Type::Bool:
       return with("construct", {}, c_.chance(50) ? "True" : "False");
     case Type::Text: {
@@ -664,7 +666,9 @@ std::string written(const Node &node, const int at) {
     return out + " = " +
            (node.kids.empty() ? "0" : written(node.kids.back(), 0));
   }
-  if (k == "int" || k == "int-pattern") return std::to_string(node.number);
+  if (k == "int" || k == "int-pattern")
+    // As an argument it would be subtracted from what is before it.
+    return within(node.number < 0 ? 10 : 11, std::to_string(node.number));
   if (k == "half")
     return std::format("{}.{}", node.number / 2, node.number % 2 == 0 ? 0 : 5);
   if (k == "text") return '"' + node.name + '"';
