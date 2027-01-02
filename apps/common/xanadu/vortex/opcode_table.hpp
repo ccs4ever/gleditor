@@ -741,6 +741,8 @@ describe(const OpcodeKind kind) noexcept {
         .in         = exactly(2),
         .out        = exactly(1),
         // VQL's `let` emits a one-input declaration when the source is absent.
+        // A third input that is true binds a variable of the whole program: it
+        // outlives the calls it is bound inside, where another is the call's.
         .acceptedForms = {form(exactly(1), atLeast(0)),
                           form(atLeast(2), atMost(1))},
         .meshRunnable  = true};

@@ -56,16 +56,11 @@ inline constexpr std::string_view fragmentArityDimensionName =
     "d.fragment-arity";
 inline constexpr std::string_view fragmentParamDimensionName =
     "d.fragment-param";
-inline constexpr std::string_view imageFloorDimensionName = "d.image-floor";
-inline constexpr std::string_view imageOpsDimensionName   = "d.image-ops";
+inline constexpr std::string_view imageOpsDimensionName = "d.image-ops";
 inline constexpr std::array kFragmentRecordDimensionNames{
-    fragmentPureDimensionName,
-    fragmentClosedDimensionName,
-    fragmentArityDimensionName,
-    fragmentParamDimensionName,
-    imageFloorDimensionName,
-    imageOpsDimensionName,
-    zigzag::vortex::bodyLocalsDimensionName,
+    fragmentPureDimensionName,  fragmentClosedDimensionName,
+    fragmentArityDimensionName, fragmentParamDimensionName,
+    imageOpsDimensionName,      zigzag::vortex::bodyLocalsDimensionName,
 };
 
 /// VAgent's declaration table: the agent's events, goals, predicates, skills
@@ -93,13 +88,12 @@ inline constexpr std::string_view kClausePosition = "position";
 
 /// The dimensions of kFragmentRecordDimensionNames, resolved on one core.
 struct FragmentRecordDims {
-  DimRef pure;       ///< descriptor → purity record
-  DimRef closed;     ///< descriptor → closed record
-  DimRef arity;      ///< descriptor → arity record
-  DimRef param;      ///< descriptor → parameter-type records
-  DimRef locals;     ///< descriptor → the body's kept registers
-  DimRef imageFloor; ///< image record → floor record
-  DimRef imageOps;   ///< image record → ops-rank record
+  DimRef pure;     ///< descriptor → purity record
+  DimRef closed;   ///< descriptor → closed record
+  DimRef arity;    ///< descriptor → arity record
+  DimRef param;    ///< descriptor → parameter-type records
+  DimRef locals;   ///< descriptor → the body's kept registers
+  DimRef imageOps; ///< image record → ops-rank record
 };
 
 /// Find or mint VAgent's fragment record dimensions on @p core. A mint files
@@ -112,8 +106,7 @@ struct FragmentRecordDims {
       .param  = core.findOrMintDimension(fragmentParamDimensionName),
       .locals =
           core.findOrMintDimension(zigzag::vortex::bodyLocalsDimensionName),
-      .imageFloor = core.findOrMintDimension(imageFloorDimensionName),
-      .imageOps   = core.findOrMintDimension(imageOpsDimensionName),
+      .imageOps = core.findOrMintDimension(imageOpsDimensionName),
   };
 }
 

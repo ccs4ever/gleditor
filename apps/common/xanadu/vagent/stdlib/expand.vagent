@@ -1,212 +1,858 @@
 module std:compiler:expand
 
-import std:meta
+import std:goal (upto, many, find)
 import std:zigzag as zz
-import std:compiler:ast
-import std:goal (tab, upto)
+import std:opcode as vx
 
-// The staged-pipeline contract, re-declared module-locally — see
-// lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
-event StageCompleted { stage: Str, product: Cell }
+// Code literals, `splice` and templates: a program tree without them.
+//
+// `expand_program` takes the program tree of std:compiler:exprparse, in which
+// the host has read the text of every code literal to a tree (a "code" node's
+// children: its parameters and then its expression). Every `splice` becomes the
+// code it names, every `run` of code that is known here a "once" node around
+// it, and every call of a template the template's body. A template is a def
+// that splices a parameter of the type Code; what is left of it is marked and
+// makes no code of its own. A code literal that is a value stays one.
+//
+// Code is written where it is known, so it means what it says there: a name in
+// it is that of the place it stands in, not of the place it is spliced into.
+// Two binders of one name could get in each other's way, so of two that could,
+// one gets a name of its own, `x$1`, which no program can write. The host shows
+// it without the end.
+//
+// A def is copied, never changed: one literal may be spliced many times.
+//
+//   made(n, env, depth, cx)  a copy of n with everything expanded
+//
+// `env` is the names in scope, innermost first: each entry's text is the name
+// in the source, +d.values the name in the copy, +d.vars the code that it
+// stands for, where that is known, +d.name whether something reads its value,
+// and +d.step the next one. `depth` is how deep in spliced code n is. `cx`
+// holds what is the same for the whole program.
+//
+// This module is written in what it compiles.
 
-agent AstExpander {
-  var error_msg: Str := ""
-  var expanded_count: Int := 0
-  var static_nodes_count: Int := 0
-  var splice_nodes_count: Int := 0
-  var cells_paths_count: Int := 0
-  var expand_product_text: Str := ""
+agent Expander {
 
-  def is_static_node(kind: Str) { kind == "static" }
+  // --- The tree --------------------------------------------------------------
 
-  def is_splice_node(kind: Str) { kind == "splice" }
+  def kid(n: Cell): Cell { zz.follow(n, "d.grab") }
 
-  def is_cells_node(kind: Str) { kind == "cells" }
+  def sib(n: Cell): Cell { zz.follow(n, "d.step") }
 
-  // -------------------------------------------------------------------------
-  // Path Desugaring (cells"path" -> ZigZag dimension traversal steps)
-  // -------------------------------------------------------------------------
+  def name_of(n: Cell): Str { zz.text_of(zz.follow(n, "d.name")) | "" }
 
-  // Known dimension heads document themselves; anything else passes
-  // through unchanged (the full d.* vocabulary is wider — d.dirs,
-  // d.entry, d.name, … — and needs no arm since it round-trips anyway).
-  def parse_path_head(path: Str): Str {
-    match path with {
-      "" => ""
-      "d.values" => "d.values"
-      "d.step" => "d.step"
-      "d.grab" => "d.grab"
-      "d.vars" => "d.vars"
-      "d.spin" => "d.spin"
-      _ => path
+  def type_of(n: Cell): Str { zz.text_of(zz.follow(n, "d.values")) | "" }
+
+  def place_of(n: Cell): Str {
+    zz.text_of(zz.follow(n, "d.at")) | place_of(kid(n)) | ""
+  }
+
+  def chain_end(c: Cell): Cell { chain_end(sib(c)) | c }
+
+  // A node of its own, with its place.
+  def node(kind: Str, name: Str, at: Str): Cell {
+    let c := zz.make_cell(kind)
+    zz.set_link(c, "d.name", zz.make_cell(name))
+    if at != "" then zz.set_link(c, "d.at", zz.make_cell(at))
+    c
+  }
+
+  // `n` without what is under it, under the name `name`.
+  def copied_as(n: Cell, name: Str): Cell {
+    let c := node(zz.text_of(n), name, zz.text_of(zz.follow(n, "d.at")) | "")
+    if zz.follow(n, "d.values") then
+      zz.set_link(c, "d.values", zz.make_cell(type_of(n)))
+    c
+  }
+
+  def copied(n: Cell): Cell { copied_as(n, name_of(n)) }
+
+  def add_child(n: Cell, child: Cell): () {
+    if kid(n) then zz.set_link(chain_end(kid(n)), "d.step", child)
+    else zz.set_link(n, "d.grab", child)
+  }
+
+  // --- What is the same for the whole program --------------------------------
+
+  // The first reason to refuse the program stands.
+  def refuse(cx: Cell, n: Cell, why: Str): Cell {
+    let said := zz.follow(cx, "d.values")
+    if zz.text_of(said) == "" then {
+      zz.set_text(said, why)
+      zz.set_link(said, "d.at", zz.make_cell(place_of(n)))
     }
+    node("lit.unit", "()", place_of(n))
   }
 
-  def desugar_cells_path(path_str: Str): Str {
-    cells_paths_count := cells_paths_count + 1
-    expanded_count := expanded_count + 1
-    if path_str == "" then {
-      "d.values"
-    } else {
-      parse_path_head(path_str)
-    }
+  def is_refused(cx: Cell): () {
+    zz.text_of(zz.follow(cx, "d.values")) != "" & ()
   }
 
-  // -------------------------------------------------------------------------
-  // Splice & Static Peeling
-  // -------------------------------------------------------------------------
-
-  // "paren" is not an R1 kind — parenthesized expressions are transparent
-  // in the AST, so the arm could never match; only "call" peels today.
-  def can_peel_splice(operand_kind: Str) {
-    operand_kind == "call"
+  // The next of the numbers that nothing else has.
+  def count(cx: Cell): Int {
+    let c := zz.follow(cx, "d.step")
+    let n := zz.int_of(c) + 1
+    zz.set_value(c, n)
+    n
   }
 
-  def record_static_eval(): Int {
-    static_nodes_count := static_nodes_count + 1
-    expanded_count := expanded_count + 1
-    static_nodes_count
+  // The def `name` from the member `m` on; fails when there is none.
+  def def_from(m: Cell, name: Str): Cell {
+    if zz.text_of(m) == "decl.fn" & name_of(m) == name then m
+    else def_from(sib(m), name)
   }
 
-  def record_splice_eval(): Int {
-    splice_nodes_count := splice_nodes_count + 1
-    expanded_count := expanded_count + 1
-    splice_nodes_count
+  def def_named(cx: Cell, name: Str): Cell {
+    def_from(vx.held(zz.follow(cx, "d.vars")), name)
   }
 
-  def reset(): Int {
-    error_msg := ""
-    expanded_count := 0
-    static_nodes_count := 0
-    splice_nodes_count := 0
-    cells_paths_count := 0
-    0
+  // The template `name`; fails when that is none.
+  def template(cx: Cell, name: Str): Cell {
+    let m := def_named(cx, name)
+    zz.text_of(zz.follow(m, "d.vars")) == "template"
+    m
   }
 
-  // -------------------------------------------------------------------------
-  // cells-path desugar on the resolved stream — `cells"path"` lexes as
-  // adjacent `tok Identifier cells` + `tok String "path"` lines (the
-  // .vagent lexer doesn't merge prefixed strings). The pair collapses
-  // to one `tok CellsPath <desugared>` line; everything else passes
-  // through. Every str_slice end stays <= str_len (StrSlice backtracks
-  // past the end), and each def body stays under the ~6 member-call
-  // site budget — the decl path splits across defs like parser.vagent.
-  // -------------------------------------------------------------------------
+  // --- Names -----------------------------------------------------------------
 
-  // Field slicing is inlined as let scan expressions inside each
-  // classifier — the old line_f1/line_f2/line_f3 member-call chain
-  // cost ~7 invocations per field, and a turn affords only ~55 member
-  // calls TOTAL. Per-line cost is now ~3 (line_next, the classifier,
-  // the recursion).
-  def line_next(pos: Int, linelen: Int, len: Int): Int {
-    let np := pos + linelen + 1
-    if np > len then len else np
+  def no_names(): Cell { zz.make_cell("") }
+
+  // The entry of `name`; fails when nothing here binds it.
+  def entry_of(env: Cell, name: Str): Cell {
+    if zz.text_of(env) == name & name != "" then env
+    else entry_of(vx.held(zz.follow(env, "d.step")), name)
   }
 
-  // `tok Identifier cells` — the first half of a cells-path pair.
-  // Succeeds on that line and fails on any other.
-  def is_cells_ident(line: Str) {
-    let f1 := line ? (tab(upto("\t")) | "")
-    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
-    let f2 := r1 ? (tab(upto("\t")) | "")
-    let f3 := str_slice(r1, str_len(f2) + 1, str_len(r1))
-    f1 == "tok" & f2 == "Identifier" & f3 == "cells"
+  def entry(env: Cell, name: Str, own: Str): Cell {
+    let e := zz.make_cell(name)
+    zz.set_link(e, "d.values", zz.make_cell(own))
+    zz.set_link(e, "d.name", zz.make_cell(""))
+    zz.set_link(e, "d.step", vx.cell(env))
+    e
   }
 
-  // `tok String "…"` — the second half.
-  def is_string_tok(line: Str) {
-    let f1 := line ? (tab(upto("\t")) | "")
-    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
-    let f2 := r1 ? (tab(upto("\t")) | "")
-    f1 == "tok" & f2 == "String"
+  // `name`, bound here. In code that is spliced, and where it would hide
+  // another, it gets a name of its own.
+  def bound(env: Cell, name: Str, depth: Int, cx: Cell): Cell {
+    let own := if depth > 0 | (entry_of(env, name) & 0) then own_name(name, cx)
+               else name
+    if name == ("_" | "") then env else entry(env, name, own)
   }
 
-  // Strip the quotes off a String token's text; a lone `"` passes
-  // through rather than asking str_slice for an inverted range.
-  def strip_quotes(s: Str): Str {
-    if str_len(s) >= 2 then {
-      str_slice(s, 1, str_len(s) - 1)
-    } else {
-      s
-    }
+  def own_name(name: Str, cx: Cell): Str {
+    name ++ "$" ++ int_to_str(count(cx))
   }
 
-  // The pure half of desugar_cells_path — the var-counting wrapper
-  // above can't run in a scalar fragment. Block-form branches keep the
-  // scalar def on the proven if-statement shape.
-  def desugar_path(path: Str): Str {
-    if path == "" then {
-      "d.values"
-    } else {
-      parse_path_head(path)
-    }
+  // The name that `name` goes by in the copy.
+  def named_now(env: Cell, name: Str): Str {
+    type_of(entry_of(env, name)) | name
   }
 
-  // Collapse a confirmed cells+String pair into the desugared
-  // CellsPath line and continue after the string token. The string
-  // token's quoted text is field 3 — extracted inline.
-  def cells_pair(src: Str, pos: Int, len: Int, acc: Str,
-                 nline: Str): Str {
-    let f1 := nline ? (tab(upto("\t")) | "")
-    let r1 := str_slice(nline, str_len(f1) + 1, str_len(nline))
-    let f2 := r1 ? (tab(upto("\t")) | "")
-    let path := strip_quotes(str_slice(r1, str_len(f2) + 1, str_len(r1)))
-    expand_stream(src, pos, len,
-                  acc ++ "tok\tCellsPath\t" ++ desugar_path(path) ++ "\n")
+  // The code literal, or template, `n` as it is written in `env`.
+  def code(n: Cell, env: Cell): Cell {
+    let c := zz.make_cell("")
+    zz.set_link(c, "d.grab", vx.cell(n))
+    zz.set_link(c, "d.step", vx.cell(env))
+    c
   }
 
-  // A `cells` identifier: if a String token follows immediately,
-  // collapse the pair into the desugared CellsPath line; otherwise
-  // emit the identifier alone and let the stream re-examine the next
-  // line (pos, not next, so nothing is skipped).
-  def expand_cells(src: Str, pos: Int, len: Int, acc: Str,
-                   cline: Str): Str {
-    if pos >= len then {
-      expand_stream(src, pos, len, acc ++ cline ++ "\n")
-    } else {
-      let rest := str_slice(src, pos, len)
-      let nline := rest ? (tab(upto("\n")) | "")
-      let nnext := line_next(pos, str_len(nline), len)
-      if is_string_tok(nline) then {
-        cells_pair(src, nnext, len, acc, nline)
-      } else {
-        expand_stream(src, pos, len, acc ++ cline ++ "\n")
+  def tree_of(c: Cell): Cell { vx.held(kid(c)) }
+
+  def scope_of(c: Cell): Cell { vx.held(sib(c)) }
+
+  def stands_for(e: Cell, c: Cell): Cell {
+    zz.set_link(e, "d.vars", vx.cell(c))
+    e
+  }
+
+  // The code that `n` is known to be; fails when it is none that is known
+  // before the program runs.
+  def known(n: Cell, env: Cell): Cell {
+    match zz.text_of(n) with {
+      "code" => code(n, env)
+      "ident" => vx.held(zz.follow(entry_of(env, name_of(n)), "d.vars"))
+      "block" => {
+        not sib(kid(n))
+        known(kid(n), env)
       }
-    }
-  }
-
-  def expand_stream(src: Str, pos: Int, len: Int, acc: Str): Str {
-    if pos >= len then {
-      acc
-    } else {
-      let rest := str_slice(src, pos, len)
-      let line := rest ? (tab(upto("\n")) | "")
-      let next := line_next(pos, str_len(line), len)
-      if is_cells_ident(line) then {
-        expand_cells(src, next, len, acc, line)
-      } else {
-        expand_stream(src, next, len, acc ++ line ++ "\n")
+      "splice" => {
+        not sib(kid(n))
+        let c := known(kid(n), env)
+        let first := kid(tree_of(c))
+        zz.text_of(first) != "param"
+        known(first, scope_of(c))
       }
+      _ => fail
     }
   }
 
-  // Stage-entry: the expand stage's real body — desugar cells-path
-  // pairs and pass everything else through. expand_product_text keeps
-  // the serialization on the agent record for audit.
-  def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
-    let t := zz.text_of(c)
-    let acc := expand_stream(t, 0, str_len(t), "")
-    let cell := zz.make_cell(acc ++ "")
-    cell
+  // Why `n` is no code that is known.
+  def unknown(n: Cell, env: Cell, role: Str): Str {
+    let k := zz.text_of(n)
+    let name := name_of(n)
+    if k != "ident" then
+      if k == ("block" | "splice") then
+        role ++ " is not a statically-known fragment"
+      else role ++ " must name a fragment — a code\"…\" literal or a " ++
+                   "let-bound name"
+    else if entry_of(env, name) then
+      role ++ " '" ++ name ++
+        "' is not a statically-known fragment — a var-bound name, a field, " ++
+        "a call result or an opaque Code parameter never is"
+    else role ++ " '" ++ name ++
+         "' is not a statically-known fragment — it names no binding here"
   }
 
-  on StageRequest as a where a.agent == "AstExpander" {
-    let st := a.stage
-    let src := a.input
-    let product := run_stage(src)
-    expand_product_text := zz.text_of(product)
-    emit StageCompleted{stage: st, product: product}
+  // --- Parameters ------------------------------------------------------------
+
+  // Whether p, a parameter, takes code.
+  def takes_code(p: Cell): () {
+    let t := type_of(p)
+    (t == "Code" | str_slice(t, 0, 5) == "Code<") & ()
+  }
+
+  // The first parameter from p on that takes code; fails when none does.
+  def code_param(p: Cell): Cell {
+    zz.text_of(p) == "param"
+    if takes_code(p) then p else code_param(sib(p))
+  }
+
+  def count_params(p: Cell): Int {
+    if zz.text_of(p) == "param" then count_params_after(p) else 0
+  }
+
+  def count_params_after(p: Cell): Int { count_params(sib(p)) + 1 | 1 }
+
+  // Refuses two parameters of one name from p on.
+  def one_each(p: Cell, cx: Cell): () {
+    if zz.text_of(p) == "param" then {
+      if param_named(sib(p), name_of(p)) then {
+        refuse(cx, param_named(sib(p), name_of(p)),
+               "duplicate code parameter '" ++ name_of(p) ++ "'")
+        ()
+      }
+      one_each(sib(p), cx)
+    }
+  }
+
+  def param_named(p: Cell, name: Str): Cell {
+    zz.text_of(p) == "param"
+    if name_of(p) == name then p else param_named(sib(p), name)
+  }
+
+  def count_from(c: Cell): Int { count_from(sib(c)) + 1 | 1 }
+
+  // --- Templates -------------------------------------------------------------
+
+  // Whether the def m splices one of its parameters. `fuel` ends the search
+  // through defs that hand it to each other.
+  def is_template(m: Cell, fuel: Int, first: Cell): () {
+    fuel > 0
+    any_spliced(kid(m), chain_end(kid(m)), fuel, first)
+  }
+
+  def any_spliced(p: Cell, body: Cell, fuel: Int, first: Cell): () {
+    let c := code_param(p)
+    if spliced(body, name_of(c), fuel, first) then ()
+    else any_spliced(sib(c), body, fuel, first)
+  }
+
+  // Whether `n` splices the parameter `name`, or hands it to what does.
+  def spliced(n: Cell, name: Str, fuel: Int, first: Cell): () {
+    let k := zz.text_of(n)
+    if k == "splice" & names(kid(n), name) then ()
+    else if k == "call" &
+            handed(sib(kid(n)), kid(def_from(first, name_of(kid(n)))), name,
+                   def_from(first, name_of(kid(n))), fuel, first) then ()
+    else spliced_among(kid(n), name, fuel, first) |
+           spliced(record_of(n, "guard"), name, fuel, first) |
+           spliced(record_of(n, "recovery"), name, fuel, first)
+  }
+
+  def spliced_among(c: Cell, name: Str, fuel: Int, first: Cell): () {
+    spliced(c, name, fuel, first) | spliced_among(sib(c), name, fuel, first)
+  }
+
+  // Whether one of the nodes from c on is `name`.
+  def names(c: Cell, name: Str): () {
+    if zz.text_of(c) == "ident" & name_of(c) == name then ()
+    else names(sib(c), name)
+  }
+
+  // Whether one of the arguments from a on is `name`, for a parameter that the
+  // def m splices.
+  def handed(a: Cell, p: Cell, name: Str, m: Cell, fuel: Int,
+             first: Cell): () {
+    if zz.text_of(a) == "ident" & name_of(a) == name & takes_code(p) then
+      is_template(m, fuel - 1, first)
+    else handed(sib(a), sib(p), name, m, fuel, first)
+  }
+
+  // The value under `rk` on the record-key rank; fails when it has none.
+  def record_of(n: Cell, rk: Str): Cell {
+    zz.follow(zz.find(zz.follow(n, "d.record-key"), "d.record-key", rk),
+              "d.values")
+  }
+
+  def mark_templates(m: Cell, first: Cell): () {
+    let is := if zz.text_of(m) == "decl.fn" & is_template(m, 16, first) then 1
+              else 0
+    if is == 1 then zz.set_link(m, "d.vars", zz.make_cell("template"))
+    if sib(m) then mark_templates(sib(m), first)
+  }
+
+  // Whether there is something in `n` to expand.
+  def has_code(n: Cell, cx: Cell): () {
+    let k := zz.text_of(n)
+    if k == ("code" | "splice") then ()
+    else if k == "call" & template(cx, name_of(kid(n))) then ()
+    else has_code_among(kid(n), cx) | has_code(record_of(n, "guard"), cx) |
+           has_code(record_of(n, "recovery"), cx)
+  }
+
+  def has_code_among(c: Cell, cx: Cell): () {
+    has_code(c, cx) | has_code_among(sib(c), cx)
+  }
+
+  // --- The copy --------------------------------------------------------------
+
+  def made(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    match zz.text_of(n) with {
+      "ident" => made_name(n, env, depth, cx)
+      "code" => made_code(n, env, depth, cx)
+      "splice" => made_splice(n, env, depth, cx)
+      "call" => made_call(n, env, depth, cx)
+      "block" => {
+        let c := copied(n)
+        if kid(n) then sequence(kid(n), c, "d.grab", env, depth, cx)
+        c
+      }
+      "let" => {
+        let c := zz.make_cell("")
+        sequence_let(n, c, "d.grab", env, depth, cx)
+        kid(c)
+      }
+      "match" => {
+        let c := copied(n)
+        let subject_ := made(kid(n), env, depth, cx)
+        zz.set_link(c, "d.grab", subject_)
+        if sib(kid(n)) then arms(sib(kid(n)), subject_, env, depth, cx)
+        c
+      }
+      "for" => made_for(n, env, depth, cx)
+      "cells" => made_path(n, env)
+      "assign" => {
+        let place := target(kid(n))
+        if zz.text_of(place) == "splice" then
+          refuse(cx, place,
+                 "'splice' is never a place — assignment targets must be " ++
+                   "locals, fields or indexes")
+        else made_whole(n, env, depth, cx)
+      }
+      _ => made_whole(n, env, depth, cx)
+    }
+  }
+
+  def made_whole(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let c := copied(n)
+    if zz.follow(n, "d.record-key") then
+      records(zz.follow(n, "d.record-key"), c, 0, env, depth, cx)
+    if kid(n) then children(kid(n), c, "d.grab", env, depth, cx)
+    c
+  }
+
+  // The nodes from n on, after `last` along `dim`.
+  def children(n: Cell, last: Cell, dim: Str, env: Cell, depth: Int,
+               cx: Cell): () {
+    let c := made(n, env, depth, cx)
+    zz.set_link(last, dim, c)
+    if sib(n) then children(sib(n), c, "d.step", env, depth, cx)
+  }
+
+  // The records from r on, after `last`. With `binds` they are names that `env`
+  // binds.
+  def records(r: Cell, last: Cell, binds: Int, env: Cell, depth: Int,
+              cx: Cell): () {
+    let rk := zz.text_of(r)
+    let value := zz.follow(r, "d.values")
+    let c := zz.make_cell(rk)
+    zz.set_link(last, "d.record-key", c)
+    zz.set_link(c, "d.values",
+                if rk == ("guard" | "recovery" | "scope" | "recipients" |
+                          "deadline") then
+                  made(value, env, depth, cx)
+                else if binds == 1 then
+                  zz.make_cell(named_now(env, zz.text_of(value)))
+                else zz.make_cell(zz.text_of(value)))
+    if zz.follow(r, "d.record-key") then
+      records(zz.follow(r, "d.record-key"), c, binds, env, depth, cx)
+  }
+
+  // A name. One that stands for code has a value only where a `let` gave it
+  // one, which is then kept.
+  def made_name(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let e := entry_of(env, name_of(n)) | no_names()
+    let own := type_of(e)
+    if zz.text_of(e) == "" then copied(n)
+    else if own == "" then {
+      let c := vx.held(zz.follow(e, "d.vars"))
+      made_code(tree_of(c), scope_of(c), depth + 1, cx)
+    } else {
+      zz.set_text(zz.follow(e, "d.name"), "read")
+      copied_as(n, own)
+    }
+  }
+
+  // A literal that is a value.
+  def made_code(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    if code_param(kid(n)) then
+      refuse(cx, n, "a Code-parameterized literal is splice-only — it may " ++
+                    "appear only as a splice or template actual, never in " ++
+                    "an evaluated position")
+    else {
+      let c := copied(n)
+      one_each(kid(n), cx)
+      code_parts(kid(n), c, "d.grab", env, depth, cx)
+      c
+    }
+  }
+
+  def code_parts(n: Cell, last: Cell, dim: Str, env: Cell, depth: Int,
+                 cx: Cell): () {
+    if zz.text_of(n) == "param" then {
+      let own := bound(env, name_of(n), depth, cx)
+      let c := copied_as(n, named_now(own, name_of(n)))
+      zz.set_link(last, dim, c)
+      code_parts(sib(n), c, "d.step", own, depth, cx)
+    } else zz.set_link(last, dim, made(n, env, depth, cx))
+  }
+
+  def made_for(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let c := copied(n)
+    let over := made(kid(n), env, depth, cx)
+    let own := loop_names(zz.follow(n, "d.record-key"), env, depth, cx) | env
+    if zz.follow(n, "d.record-key") then
+      records(zz.follow(n, "d.record-key"), c, 1, own, depth, cx)
+    zz.set_link(c, "d.grab", over)
+    if sib(kid(n)) then children(sib(kid(n)), over, "d.step", own, depth, cx)
+    c
+  }
+
+  def loop_names(r: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let own := bound(env, zz.text_of(zz.follow(r, "d.values")), depth, cx)
+    if zz.follow(r, "d.record-key") then
+      loop_names(zz.follow(r, "d.record-key"), own, depth, cx)
+    else own
+  }
+
+  // `cells"$x/…"`, which reads `x`.
+  def made_path(n: Cell, env: Cell): Cell {
+    let path := name_of(n)
+    let at := (path ? upto("$")) | 0
+    let rest := if at > 0 then str_slice(path, at, str_len(path)) else ""
+    let word := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ++
+                "_0123456789"
+    let len := (rest ? many(word)) - 1 | 0
+    let own := named_now(env, str_slice(rest, 0, len))
+    if len == 0 then copied(n)
+    else copied_as(n, str_slice(path, 0, at) ++ own ++
+                      str_slice(rest, len, str_len(rest)))
+  }
+
+  // What an assignment to n changes: the name, or the splice, at its start.
+  def target(n: Cell): Cell {
+    if zz.text_of(n) == ("field" | "index") then target(kid(n)) else n
+  }
+
+  // --- Statements and patterns -----------------------------------------------
+
+  // The statements from n on, after `last` along `dim`.
+  def sequence(n: Cell, last: Cell, dim: Str, env: Cell, depth: Int,
+               cx: Cell): () {
+    if zz.text_of(n) == "let" then sequence_let(n, last, dim, env, depth, cx)
+    else {
+      let c := made(n, env, depth, cx)
+      zz.set_link(last, dim, c)
+      if sib(n) then sequence(sib(n), c, "d.step", env, depth, cx)
+    }
+  }
+
+  def sequence_let(n: Cell, last: Cell, dim: Str, env: Cell, depth: Int,
+                   cx: Cell): () {
+    let name := name_of(n)
+    let c := if name != "" then known(kid(n), env) | no_names()
+             else no_names()
+    if kid(c) & not assigned_among(sib(n), name) then
+      code_let(n, c, last, dim, env, depth, cx)
+    else {
+      let own := if name == "" then pattern_names(kid(n), env, depth, cx)
+                 else bound(env, name, depth, cx)
+      let c := copied_as(n, named_now(own, name))
+      if zz.follow(n, "d.record-key") then
+        records(zz.follow(n, "d.record-key"), c, 0, env, depth, cx)
+      if name == "" then {
+        let p := pattern(kid(n), own)
+        zz.set_link(c, "d.grab", p)
+        if sib(kid(n)) then
+          zz.set_link(p, "d.step", made(sib(kid(n)), env, depth, cx))
+      } else if kid(n) then
+        zz.set_link(c, "d.grab", made(kid(n), env, depth, cx))
+      zz.set_link(last, dim, c)
+      if sib(n) then sequence(sib(n), c, "d.step", own, depth, cx)
+    }
+  }
+
+  // `let c := code"…"`: the statements after it say whether it is needed as a
+  // value too. A literal for a splice only is none, so its `let` is refused.
+  def code_let(n: Cell, c: Cell, last: Cell, dim: Str, env: Cell, depth: Int,
+               cx: Cell): () {
+    let own := stands_for(bound(env, name_of(n), depth, cx), c)
+    let rest := zz.make_cell("")
+    if code_param(kid(tree_of(c))) then {
+      made_code(tree_of(c), env, depth, cx)
+      ()
+    }
+    if sib(n) then sequence(sib(n), rest, "d.grab", own, depth, cx)
+    if name_of(own) == "read" then {
+      let l := copied_as(n, type_of(own))
+      zz.set_link(l, "d.grab", made(kid(n), env, depth, cx))
+      zz.set_link(last, dim, l)
+      if kid(rest) then zz.set_link(l, "d.step", kid(rest))
+    } else if kid(rest) then zz.set_link(last, dim, kid(rest))
+  }
+
+  // Whether a node from c on assigns to `name`.
+  def assigned_among(c: Cell, name: Str): () {
+    assigned(c, name) | assigned_among(sib(c), name)
+  }
+
+  def assigned(n: Cell, name: Str): () {
+    if zz.text_of(n) == "assign" & name_of(target(kid(n))) == name then ()
+    else assigned_among(kid(n), name) | assigned(record_of(n, "guard"), name) |
+           assigned(record_of(n, "recovery"), name)
+  }
+
+  // The arms from a on, after `last`.
+  def arms(a: Cell, last: Cell, env: Cell, depth: Int, cx: Cell): () {
+    let own := pattern_names(kid(a), env, depth, cx)
+    let c := copied(a)
+    let p := pattern(kid(a), own)
+    if zz.follow(a, "d.record-key") then
+      records(zz.follow(a, "d.record-key"), c, 0, own, depth, cx)
+    zz.set_link(c, "d.grab", p)
+    if sib(kid(a)) then children(sib(kid(a)), p, "d.step", own, depth, cx)
+    zz.set_link(last, "d.step", c)
+    if sib(a) then arms(sib(a), c, env, depth, cx)
+  }
+
+  // The names that the pattern p binds, in front of `env`.
+  def pattern_names(p: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    if zz.text_of(p) == "ident" then bound(env, name_of(p), depth, cx)
+    else pattern_names_from(kid(p), env, depth, cx) | env
+  }
+
+  def pattern_names_from(p: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let own := pattern_names(p, env, depth, cx)
+    if sib(p) then pattern_names_from(sib(p), own, depth, cx) else own
+  }
+
+  // A copy of the pattern p with the names that `env` has for it.
+  def pattern(p: Cell, env: Cell): Cell {
+    if zz.text_of(p) == "ident" then copied_as(p, named_now(env, name_of(p)))
+    else {
+      let c := copied(p)
+      if zz.follow(p, "d.record-key") then
+        records(zz.follow(p, "d.record-key"), c, 0, env, 0, c)
+      if kid(p) then patterns(kid(p), c, "d.grab", env)
+      c
+    }
+  }
+
+  def patterns(p: Cell, last: Cell, dim: Str, env: Cell): () {
+    let c := pattern(p, env)
+    zz.set_link(last, dim, c)
+    if sib(p) then patterns(sib(p), c, "d.step", env)
+  }
+
+  // --- Splices, runs and templates -------------------------------------------
+
+  def made_splice(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let c := known(kid(n), env) | no_names()
+    if not kid(n) then refuse(cx, n, "'splice' requires an operand")
+    else if not kid(c) then
+      refuse(cx, kid(n), unknown(kid(n), env, "'splice' operand"))
+    else put(c, sib(kid(n)) | c, n, "splice", env, depth, cx)
+  }
+
+  // The code c with the arguments from a on, or c itself where there are none,
+  // in place of n. Each argument has its value once, before the code.
+  def put(c: Cell, a: Cell, n: Cell, what: Str, env: Cell, depth: Int,
+          cx: Cell): Cell {
+    let tree := tree_of(c)
+    let takes := count_params(kid(tree))
+    let gets := if a == c then 0 else count_from(a)
+    let so_far := count(cx)
+    one_each(kid(tree), cx)
+    if is_refused(cx) then node("lit.unit", "()", "")
+    else if depth >= 63 then
+      refuse(cx, n, what ++ " expansion is too deep")
+    else if so_far > 10000 then
+      refuse(cx, n, "expansion makes too much code")
+    else if takes != gets then
+      refuse(cx, n, what ++ " passes " ++ int_to_str(gets) ++
+                    " argument(s) to code with " ++ int_to_str(takes) ++
+                    " parameter(s)")
+    else {
+      let c2 := node("block", "", place_of(n))
+      let own := if takes == 0 then scope_of(c)
+                 else arguments(kid(tree), a, c2, what, scope_of(c), env, depth,
+                                cx)
+      let body := made(chain_end(kid(tree)), own, depth + 1, cx)
+      if kid(c2) then {
+        add_child(c2, body)
+        c2
+      } else body
+    }
+  }
+
+  // The parameters from p on, in front of `own`, with the arguments from a on,
+  // which are of `env`. A `let` in `block` holds each that is a value.
+  def arguments(p: Cell, a: Cell, block: Cell, what: Str, own: Cell, env: Cell,
+                depth: Int, cx: Cell): Cell {
+    let name := name_of(p)
+    let e := if takes_code(p) then {
+      let c := known(a, env) | no_names()
+      if not kid(c) then {
+        refuse(cx, a, unknown(a, env, "argument '" ++ name ++ "' of " ++ what))
+        ()
+      }
+      stands_for(entry(own, name, ""), c)
+    } else {
+      let let_ := node("let", own_name(name, cx), place_of(a))
+      zz.set_link(let_, "d.values", zz.make_cell(type_of(p)))
+      zz.set_link(let_, "d.grab", made(a, env, depth, cx))
+      add_child(block, let_)
+      entry(own, name, name_of(let_))
+    }
+    if sib(a) then arguments(sib(p), sib(a), block, what, e, env, depth, cx)
+    else e
+  }
+
+  def made_call(n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let callee := kid(n)
+    let name := name_of(callee)
+    let first := sib(callee) | n
+    let c := if is_run(callee, cx) &
+                (not sib(first) | zz.text_of(sib(first)) == "list" & ()) then
+               known(first, env) | no_names()
+             else no_names()
+    if kid(c) then {
+      if code_param(kid(tree_of(c))) then
+        refuse(cx, first, "run of a Code-parameterized fragment: '" ++
+                          name_of(code_param(kid(tree_of(c)))) ++
+                          "' is splice-only — it has no value-level " ++
+                          "argument to receive")
+      else {
+        let once := node("once", "", place_of(n))
+        zz.set_link(once, "d.grab",
+                    put(c, kid(sib(first)) | c, n, "run", env, depth, cx))
+        once
+      }
+    } else if zz.text_of(callee) == "ident" & template(cx, name) then
+      made_template(template(cx, name), n, env, depth, cx)
+    else {
+      // What is called is a def, whatever else has its name.
+      let c := made_whole(n, env, depth, cx)
+      if zz.text_of(callee) == "ident" then
+        zz.set_text(zz.follow(kid(c), "d.name"), name)
+      c
+    }
+  }
+
+  // Whether the callee is the `run` of std:meta.
+  def is_run(callee: Cell, cx: Cell): () {
+    zz.text_of(callee) == "ident" & name_of(callee) == "run"
+    zz.text_of(zz.follow(cx, "d.spin")) == "std:meta"
+    not def_named(cx, "run")
+  }
+
+  // The names of the templates that are being put in place stand in cx, each
+  // between two blanks, so that one that comes back to itself is found.
+  def made_template(m: Cell, n: Cell, env: Cell, depth: Int, cx: Cell): Cell {
+    let open := zz.follow(cx, "d.name")
+    let before := zz.text_of(open)
+    let name := name_of(m)
+    if before ? find(" " ++ name ++ " ") then
+      refuse(cx, n, "recursive-template: expansion of '" ++ name ++
+                    "' cycles back to itself — template cycles are refused, " ++
+                    "directly or transitively")
+    else if leaves(kid(m)) then
+      refuse(cx, m, "'return' is refused in a template body — inlined, it " ++
+                    "would exit the caller")
+    else {
+      zz.set_text(open, before ++ " " ++ name ++ " ")
+      let c := code(m, no_names())
+      let body := put(c, sib(kid(n)) | c, n, "the call of '" ++ name ++ "'",
+                      env, depth, cx)
+      zz.set_text(open, before)
+      body
+    }
+  }
+
+  // Whether a node from c on returns from the def it is in.
+  def leaves(c: Cell): () {
+    if zz.text_of(c) == "return" then ()
+    else leaves(kid(c)) | leaves(record_of(c, "guard")) |
+           leaves(record_of(c, "recovery")) | leaves(sib(c))
+  }
+
+  // --- The program -----------------------------------------------------------
+
+  def expand_from(top: Cell, cx: Cell): () {
+    if zz.text_of(top) == "decl.agent" & kid(top) then {
+      zz.set_link(cx, "d.vars", vx.cell(kid(top)))
+      mark_templates(kid(top), kid(top))
+      expand_members(kid(top), cx)
+    } else if zz.text_of(top) == ("decl.goal" | "decl.plan") then
+      expand_member(top, cx)
+    if sib(top) then expand_from(sib(top), cx)
+  }
+
+  def expand_members(m: Cell, cx: Cell): () {
+    expand_member(m, cx)
+    if sib(m) then expand_members(sib(m), cx)
+  }
+
+  def expand_member(m: Cell, cx: Cell): () {
+    match zz.text_of(m) with {
+      "decl.fn" =>
+        if kid(m) & not template(cx, name_of(m)) then
+          expand_def(m, chain_end(kid(m)), param_names(kid(m), no_names()), cx)
+      "decl.answer" =>
+        expand_def(m, chain_end(kid(m)), param_names(kid(m), no_names()), cx)
+      "decl.handler" => expand_part(m, heard_names(m), cx)
+      "decl.goal" =>
+        if kid(m) then
+          expand_parts(kid(m), param_names(kid(m), no_names()), cx)
+      "decl.plan" => {
+        let names := plan_names(m, cx)
+        if zz.text_of(kid(m)) == "plan.arm" then
+          expand_parts(kid(m), names, cx)
+        else expand_part(m, names, cx)
+      }
+      _ => ()
+    }
+  }
+
+  // The conditions of a goal, or the arms of a plan, from p on.
+  def expand_parts(p: Cell, names: Cell, cx: Cell): () {
+    if zz.text_of(p) != "param" then
+      expand_part(p, if record_of(p, "pattern") then
+                       names_in(record_of(p, "pattern"), names)
+                     else names, cx)
+    if sib(p) then expand_parts(sib(p), names, cx)
+  }
+
+  // The test of m, where it has one, and what it does.
+  def expand_part(m: Cell, names: Cell, cx: Cell): () {
+    if has_code(record_of(m, "guard"), cx) then
+      zz.set_link(zz.find(zz.follow(m, "d.record-key"), "d.record-key",
+                          "guard"), "d.values",
+                  made(record_of(m, "guard"), names, 0, cx))
+    if kid(m) then expand_def(m, chain_end(kid(m)), names, cx)
+  }
+
+  // What the code of the handler m calls the event, or parts of a belief.
+  def heard_names(m: Cell): Cell {
+    let env := entry(no_names(), "occurrence", "occurrence")
+    let own := zz.text_of(record_of(m, "binding")) | ""
+    if zz.text_of(record_of(m, "trigger")) == "term" then
+      names_in(record_of(m, "trigger"), no_names())
+    else if own != "" then entry(env, own, own) else env
+  }
+
+  // The names of the plan m: its goal's parameters, and those of its pattern.
+  def plan_names(m: Cell, cx: Cell): Cell {
+    let aim := zz.text_of(record_of(m, "target"))
+    let goal_ := goal_from(vx.held(zz.follow(cx, "d.vars")), aim) |
+                 goal_from(vx.held(zz.follow(cx, "d.at")), aim) | m
+    let env := if goal_ != m & kid(goal_) then
+                 param_names(kid(goal_), no_names()) else no_names()
+    names_in(record_of(m, "goalPattern"), env) | env
+  }
+
+  def goal_from(m: Cell, name: Str): Cell {
+    if zz.text_of(m) == "decl.goal" & name_of(m) == name then m
+    else goal_from(sib(m), name)
+  }
+
+  // The names in the pattern p, in front of `env`.
+  def names_in(p: Cell, env: Cell): Cell {
+    let own := if zz.text_of(p) == ("ident" | "variable") then
+                 entry(env, name_of(p), name_of(p)) else env
+    if kid(p) then names_among(kid(p), own) else own
+  }
+
+  def names_among(p: Cell, env: Cell): Cell {
+    let own := names_in(p, env)
+    if sib(p) then names_among(sib(p), own) else own
+  }
+
+  // `names` are those of the parameters.
+  def expand_def(m: Cell, body: Cell, names: Cell, cx: Cell): () {
+    if zz.text_of(body) == ("param" | "contract") then ()
+    else if has_code(body, cx) then {
+      let c := made(body, names, 0, cx)
+      if kid(m) == body then zz.set_link(m, "d.grab", c)
+      else zz.set_link(before(kid(m), body), "d.step", c)
+    } else ()
+  }
+
+  def before(c: Cell, there: Cell): Cell {
+    if sib(c) == there then c else before(sib(c), there)
+  }
+
+  def param_names(p: Cell, env: Cell): Cell {
+    if zz.text_of(p) != "param" then env
+    else {
+      let own := entry(env, name_of(p), name_of(p))
+      if sib(p) then param_names(sib(p), own) else own
+    }
+  }
+
+  // What is left of the templates makes no code.
+  def drop_from(top: Cell): () {
+    if zz.text_of(top) == "decl.agent" & kid(top) then drop_members(kid(top))
+    if sib(top) then drop_from(sib(top))
+  }
+
+  def drop_members(m: Cell): () {
+    if zz.text_of(zz.follow(m, "d.vars")) == "template" then
+      zz.set_text(m, "decl.template")
+    if sib(m) then drop_members(sib(m))
+  }
+
+  // Whether a declaration from top on imports std:meta: its name, or "".
+  def meta_import(top: Cell): Str {
+    if zz.text_of(top) == "import" & name_of(top) == "std:meta" then "std:meta"
+    else meta_import(sib(top)) | ""
+  }
+
+  // The stage's entry: a cell without text, or one whose text is why the
+  // program was refused, with the place on +d.at.
+  def expand_program(program: Cell): Cell {
+    let cx := zz.make_cell("")
+    let said := zz.make_cell("")
+    zz.set_link(cx, "d.values", said)
+    zz.set_link(cx, "d.step", vx.cell(0))
+    zz.set_link(cx, "d.name", zz.make_cell(""))
+    zz.set_link(cx, "d.spin", zz.make_cell(meta_import(kid(program)) | ""))
+    if kid(program) then {
+      zz.set_link(cx, "d.at", vx.cell(kid(program)))
+      expand_from(kid(program), cx)
+      drop_from(kid(program))
+    }
+    said
   }
 }

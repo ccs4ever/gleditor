@@ -127,6 +127,20 @@ TEST(VagentCli, ExistingFrontendChecksEveryFile) {
   fs::remove(bad);
 }
 
+TEST(VagentCli, CheckRefusesWhatIsOutsideTheSubsetWhenAsked) {
+  REQUIRE_VAGENT(bin);
+  const auto path = writeSource("vagent_cli_subset.vagent",
+                                "agent A {\n  var n: Int := 1\n}");
+  EXPECT_EQ(runProcess(bin + " check " + path.string()).exitCode, 0);
+  const auto result = runProcess(bin + " check --subset " + path.string());
+  EXPECT_EQ(result.exitCode, 1) << result.output;
+  EXPECT_NE(result.output.find(path.string() + ":2:3:"), std::string::npos)
+      << result.output;
+  EXPECT_NE(result.output.find("'field' declaration"), std::string::npos)
+      << result.output;
+  fs::remove(path);
+}
+
 TEST(VagentCli, ValidProgramExitsZero) {
   REQUIRE_VAGENT(bin);
   const auto path = writeSource("vagent_cli_valid.vagent", scatterGather);

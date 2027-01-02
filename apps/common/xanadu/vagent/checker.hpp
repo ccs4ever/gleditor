@@ -36,6 +36,9 @@ struct ImportedExport {
   // What the import wrote about its arguments and answer, or the export
   // publishes: the call is typed by it, and several answers are a List.
   std::optional<zigzag::vortex::abi::Signature> signature{};
+  // An event, record, predicate, question or capacity, which nothing calls:
+  // its declaration, and those of its module that it names (interface.hpp).
+  std::vector<Decl> declarations{};
 };
 
 /// `_` where a call of an imported predicate passes an argument: the call
@@ -132,9 +135,9 @@ struct FragmentInfo {
   bool condition{false};
   // Whether the head carries its full `+d.recipe` replay template, which only
   // `std:meta`'s reify, graft and learn verbs read. A member `def` of a
-  // program that does not import `std:meta` sets this false: the template
-  // is the larger part of a def's cells (about 490 of 650), and no verb
-  // that could read it is available to the program. Dimension-bearing
+  // program that calls none of them, and none that looks a declared head up,
+  // sets this false: the template is the larger part of a def's cells (about
+  // 490 of 650), and nothing in the program could read it. Dimension-bearing
   // members stay either way: genesis rebinds those by name.
   bool replayable{true};
   // §5.8's member-body field set — populated only for skill/behavior

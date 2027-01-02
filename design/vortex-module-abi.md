@@ -3197,6 +3197,20 @@ kind; declaration kinds and member ownership stay in a `vagent.declarations` pay
 The checker's three-path gate (`X/vagent/checker.cpp:2791-2793`) is deleted only after general
 resolution passes the same diagnostics.
 
+Every `def` of the agent is a Fragment export. A `def` outside every agent is one of the agent's
+too, and a copy of it goes to each skill and behavior that calls it (`X/vagent/desugar.cpp`); a unit
+with no agent gets one, `$defs`, to hold them, which `vagent run` refuses to run. The computed
+starting values of the agent's fields are a `def` of their own, `$start_fields`, which the agent's
+creation calls, and which each `def` that reads such a field calls first when nothing has: an
+importer runs no creation. A `def` that calls a capacity's method is left out with that reason.
+
+Every event, record, predicate, question and capacity is a Data export with an optional
+`vagent.declaration` payload: the declaration as cells (`X/vagent/interface.hpp`), a node for each
+part, with the names of its types and of what it extends. A unit that imports one reads it back,
+with each other declaration of the module that it names, and compiles as if it had declared them
+itself, so it depends on nothing of that module at run time. Goals, skills, behaviors and agents
+carry none, since their code belongs to their module.
+
 **Hand-written projection.** VAgent does not call `exportSymbol`. It mints symbols itself
 (`X/vagent/decls.cpp:116-125`), scans `+d.stdlib` and `+d.symbols` itself, treats the first
 `+d.stdlib` member as its own module (`X/vagent/executor.cpp:226-231`,
@@ -3269,7 +3283,7 @@ linked to `home` (`X/vagent/decls.cpp:1194-1211`), and every symbol reaches the 
    resolves to the first directory with enough members (`X/vagent/executor.cpp:52-55`).
 1. It files three records on `home +d.vars`, as lowering filed `imageRecord` and `imageExtent`
    before OAF-16. `imageRecord` is the image's op record: a `d.image-ops` chain that names the
-   image's op enumeration and a `d.image-floor` scalar, in the shape of `finalizeProgramImage`. As
+   image's op enumeration, in the shape of `finalizeProgramImage`. As
    landed it is a module cell that lowering writes and files on the declaration table by reference
    (the home record links it directly, and a cell has one `-d.values` end), so the image carries its
    own copy naming the image's ops; the runner has no cell map from `instantiate` to build one from.
@@ -3776,7 +3790,7 @@ shape is unchanged, there is no bump.
 
 As landed, the shape is unchanged and the format stays at 8. Core genesis no longer mints `d.scan`
 (now `VortexStdLib`'s `scanDim_`), `d.fragment-pure`, `d.fragment-closed`, `d.fragment-arity`,
-`d.fragment-param`, `d.image-floor`, or `d.image-ops` (VAgent's `FragmentRecordDims`,
+`d.fragment-param`, or `d.image-ops` (VAgent's `FragmentRecordDims`,
 `X/vagent/records.hpp`), and `registerProgramImage` moved from the VM to `X/vagent/genesis.cpp`. No
 VQL-, VLACE-, or Vicon-only dimension was left in genesis besides `d.scan`. None of this reaches a
 store: `promote` never follows `d.dims` and files each promoted dimension by name at the

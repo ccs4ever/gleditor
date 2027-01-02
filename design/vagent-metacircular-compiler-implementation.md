@@ -2370,6 +2370,102 @@ its own `let` first.
     (`b694ce93`) and `p16.cpp` (Wave 5) scoping relocation harvesting to the agent subgraph,
     `inlang_emitter.cpp` simplifies its RAII guard to `ScopedEmitterCursorCleanup` (unconditional
     transient `d.cursors` disposal without arena-wide `markedRelocationSlots` stripping).
+  - **Rewrite as plain defs:** `expr_emitter.vagent` was an agent whose defs passed their results
+    through agent variables, which the emitter itself had no code for. It is now one def per node
+    kind, written backwards from what follows: `lower(n, cx, env, f, out, k)` gives the entry of the
+    code that puts `n`'s value in `out` and goes on to `k`, with `f` as the place a failure goes. It
+    makes instructions with `std:opcode` (`mint`, `input`, `output`, `next`, `cell`, `held`,
+    `empty`, `dim`, `float_of`), qualified functions of the host. A condition that only reads
+    branches directly and opens no alternative. `compileInlangProgram` compiles every def of a `programCells` tree, its
+    calls between defs included, and `installInlangStage` puts what came of it in the place of the
+    stage C++ compiled. The emitter compiled by itself compiles itself to the same code
+    (`tests/xuzz/vagent_inlang_program_test.cpp`).
+  - **Whole modules:** `stdlib/program.vagent` makes the declaration table, the agents and a symbol
+    for each global name and def, and `compileInlangModule` (`inlang_program.hpp`) gives the
+    `LoweredImage` that `lowerProgram` gives for the same source. Capacities, skills, behaviors and
+    contracts are refused by name. The heads leave the ranks of the agent that compiled
+    them (`MetaRuntime::giveToModule`), since those links would join modules that have nothing to do
+    with each other and put the registration order in their ids.
+  - **Expressions:** the stages take what the C++ compiler takes in a def. `static` is lowered as
+    its operand, so one that fails does so when the def runs, where C++ refuses it. `for` copies a list into a term and goes
+    along it with `Link`'s read form, which validation admits beside the write. A `cells"…"` value is
+    a list like any other, and `##` is looked up when the code runs, so such a module can be stored.
+  - **Code literals, `run`, `splice` and templates:** `StagedDriver::readCode` reads the text of each
+    literal with `parse_code` of `exprparse.vagent` and hangs its tree under the literal, with places
+    such as `8:10+1:5`. `stdlib/expand.vagent` then copies each def that has code in it, with every
+    splice, every `run` of code known before the program runs and every call of a template put in
+    place. A name in a literal is that of the place the literal is written in: a binder that could
+    get in its way is renamed `x$1`, which `compileInlangProgram` takes out of messages. C++ resolves
+    such a name where the code is spliced, so the two differ there. What is left of a template is a
+    `decl.template` and makes no code. A literal that is still a value becomes a head of its own
+    beside its def's; it reads the names around it from their cells when it runs, as C++'s does, so
+    it sees what they hold then. `readAfterCalls` keeps those cells over a recursive call.
+  - **Variables, handlers and actions:** `declare_program` runs before the code is checked. It gives
+    every variable its cell and every handler its parameters, and hangs the names around an agent's
+    bodies on its table of defs; the checker has each name of a variable refer to the cell. A
+    starting value that code makes goes to the def `$start_fields`, as in C++. A body that acts, or
+    calls a def that does, is a rank of steps on `+d.step`, which only the executor takes. `stdlib/steps.vagent` cuts such a body: `find_acting` marks the defs, and
+    `split_body` makes the steps and hands the code between them back as trees with a head cell each,
+    for the emitter. The pieces share each `let` through a cell. An `if` or a `match` that acts is
+    decided once, before its branches, by a number in a cell that the guard of each step tests. The
+    stage loads only for a program with an action. An action inside a `while` or `for` is refused,
+    as in C++. The compiled bodies do the same but are cut at other places, so the number of pieces
+    differs from C++'s. A plan takes one step a turn, so one whose `if` acts may end a turn or two
+    later.
+  - **Goals, plans, beliefs and questions:** `declare_program` lists each body of code that is no
+    def: the conditions of a goal, the test and the rest of a handler, a plan or an arm of one, an
+    answer, and the terms of what an agent believes. Each has a `place` record (`condition`,
+    `handler`, `plan`, `answer`, `fact`, `pattern`) that the checker goes by, such as for who may
+    wait. A parameter may have several names, those of the goal and of the plan's pattern, and a
+    literal in a pattern becomes a test before the plan's `where`. `make_term` of `steps.vagent`
+    makes the cells of a belief, with Vlog variables in a pattern; the same code makes what a step
+    believes, tells or asks. A plan's body without arms fails one statement at a time
+    (`stepwise`), as in C++. A body outside of any agent sees no variable, def or goal of one. The
+    host asserts what an agent believes from the start, and only the handlers written before such a
+    belief hear of it, as in C++. VAgent takes some programs that C++ refuses: one that forgets a
+    belief it worked out, one that reads a plan's `let` in an `else` or the test of an `await`, one
+    that reads a field of an event that holds a record, and code literals in plans and goals.
+  - **Lazy values and functions:** the checker gives every def a level once it is asked for: 0
+    changes nothing, and above that it changes a variable, makes cells or calls what is not known.
+    `lazy`, conditions, answers and starting values go by it, in C++'s words. A lazy value and a
+    def's name become a `CreateClosure` whose frame is the host's to make, since it has the cells of
+    every def that its code reaches: the emitter leaves a note for each (`lazy`, `def`), and
+    `late_code.cpp` finishes them for both compilers once all code is there. A function is refused
+    in a field or an event, and after an action of the body that holds it. A tuple or a record can
+    be neither given to nor taken from a function that is called through a value, and a lazy value
+    cannot be made inside a loop: the VM has no frame for either, in C++ too.
+  - **Calls of other modules:** `InlangImports` (`inlang_imports.cpp`) looks up what a program
+    imports with the C++ compiler's own `ImportResolver` and `importTarget`. An imported record,
+    event, goal, predicate or question goes among the program's declarations. For any other name the
+    stages get a description: the types, and for each number of arguments how the call is made and
+    which arguments are Bools, functions or may stay lazy. What the emitter cannot know it leaves in
+    notes again (`link`, `import`, `list`), which become the module's link sites. The checker,
+    and not the host, refuses a call that does not fit. A cell path in such a program follows the
+    links of a view as well. `StagedDriver::compileModule` takes the resolver too.
+  - **Defs outside an agent:** `place_defs` of `program.vagent` moves them to the end of the
+    program's one agent, or makes the agent `$defs` of a program without one. Their bodies see only
+    each other. Two agents that share such a def are refused, as in C++.
+  - **Bootstrap subset:** the seven modules this route runs use only what `subset.hpp` lists, and the
+    C++ compiler refuses the rest in its subset mode (`FrontendLimits::subset`,
+    `vagent check --subset`).
+  - **Full self-compile — PASSED:** `tests/xuzz/vagent_self_compile_test.cpp` compiles the seven
+    modules with C++ (stage 1), with stage 1 (stage 2) and with stage 2 (stage 3). Stages 2 and 3
+    have equal module ids. `StagedDriver::storeModule` and `addStored` take a stage from one context
+    to the next through a store, and `compileModule` compiles with whatever stages are loaded. A
+    published stage is never compiled again by C++: `ensureStage` returns an error when it cannot
+    run.
+  - **One parser, one route:** `parse_piece` of `stdlib/exprparse.vagent` reads declarations as well
+    as expressions, and `StagedDriver::programCells` hangs what it gives under the declaration
+    around it. The older route through text records is deleted: the stages
+    `parser`, `resolve`, the first `expand`, `emitter`, `decls`, `fragment`, `stream_checker`,
+    `compiler` and `coordinator`, the C++ that read their output (`manifest`, `expr`, `materialize`), and
+    `ast_bridge` with the unbuilt `apps/vagent-runtime`. What this document says of them is history.
+  - **Full lexing, and places:** `next_token` of `stdlib/lexer.vagent` gives every token of
+    `lexer.cpp`, block comments, dimensions, prefixed strings and numeric separators among them, and
+    refuses what it refuses in the same words. `exprparse.vagent` decodes every string escape. Each
+    node of the tree has its place, and the errors of the lexer, the parser, the checker, the
+    emitter and `program.vagent` say `line:column`. The parser does not read a dimension yet, and
+    says so.
 - **Self-Application Equivalence Gate & P16 Genesis Rehydration — PASSED (`00c28af5`):**
   - `tests/xuzz/vagent_emitter_test.cpp` passes `BootWriterAndLinkerSelfApplicationEquivalence`
     (verifying graph isomorphism and execution equivalence against Stage 4's C++-minted
@@ -2420,8 +2516,8 @@ identical descriptor metadata (`pure`, `closed`, `arity`, `result`) to C++ `chec
 
 - `apps/common/xanadu/vagent/stdlib/checker.vagent` (`check_r1`) and
   `apps/common/xanadu/vagent/inlang_checker.cpp` (`runInlangChecker`) implement all three R1 AST
-  checker passes in-language, coexisting with the flat stream pass (`check_stream`/`run_stage`) on
-  `std:compiler:checker`:
+  checker passes in-language. The flat stream pass (`check_stream`/`run_stage`) shared the module
+  and is `std:compiler:stream_checker` now:
   - **Pass 1:** symbol/parameter scope resolution enforcing `P2` reserved parameter names and all 29
     reserved `std:meta` identifiers (`5f9b3a25`).
   - **Pass 2:** bidirectional type inference minting fresh `+d.values` type-name cells across every

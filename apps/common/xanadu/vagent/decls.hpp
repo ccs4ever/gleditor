@@ -18,6 +18,8 @@
 
 #include <expected>
 #include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,6 +29,8 @@
 #include "common/xanadu/vagent/compiler.hpp"
 #include "common/xanadu/vagent/expand.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
+#include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/vortex/vortex_vm.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
@@ -107,6 +111,9 @@ struct LoweredImage {
   /// The signature each `def` publishes, by name.
   std::map<std::string, zigzag::vortex::abi::Signature, std::less<>> signatures;
   std::vector<CellRef> symbols;
+  /// The declarations another program can import, by name, as cells
+  /// (interface.hpp).
+  std::map<std::string, CellRef, std::less<>> shared;
   std::vector<CellRef> clauses;
   std::vector<CellRef> heads;
   // Qualified names of decls that took the Stub disposition — the
@@ -120,16 +127,14 @@ struct LoweredImage {
     /// Whether a `def` depends on it, which another program can import without
     /// running the agent.
     bool inDef{in == DeclKind::Method};
-    /// The field whose value is left out, if it is one.
-    std::string field{};
   };
+  /// The defs that call a method of a capacity, and why another program cannot
+  /// import one: only a running agent has the skill installed.
+  std::vector<zigzag::vortex::abi::LeftOut> needAgent;
   /// Why each body, step or starting value above was replaced by one that does
   /// nothing. A host refuses to run an image for these, since nothing shows
   /// them at run time.
   std::vector<Gap> unlowered;
-  /// Why a `def` has no value to read in a program that imports it without
-  /// running the agent.
-  std::vector<Diagnostic> unmade;
 };
 
 // Walk `program.declarations` into `core`'s arena and assemble the
@@ -147,6 +152,24 @@ struct LoweredImage {
 // export is a Routine or Generator of the module current at its path, of a
 // fixed arity. @p vm must outlive the resolver.
 [[nodiscard]] ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm);
+
+/// The callee of an imported name. A call takes one answer, typed: under the
+/// signature the import wrote, or else the one the export publishes.
+[[nodiscard]] zigzag::vortex::abi::Result<zigzag::vortex::abi::BoundImport>
+importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+             const std::string &path, zigzag::vortex::abi::ImportedName symbol,
+             const std::string &caller);
+
+/// The signature a `def` publishes. Without a declared @p result it may give
+/// any number of answers.
+[[nodiscard]] zigzag::vortex::abi::Signature
+publishedSignature(std::span<const Type> parameters,
+                   const std::optional<Type> &result);
+
+/// Gives @p image, whose declarations and ops are in place, its Initializer and
+/// the record of its ops, filed on the declaration table.
+void finishImage(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+                 LoweredImage &image);
 
 [[nodiscard]] std::expected<LoweredImage, std::vector<Diagnostic>>
 lowerProgram(const Program &program, zigzag::vortex::VortexCore &core,

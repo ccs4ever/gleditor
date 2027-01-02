@@ -249,8 +249,8 @@ compileFragment(const Expr &literal, const FragmentContext &context,
         .use           = ResultUse::Value,
         .ownerFields   = fields,
         .capFieldNames = capFieldNames.empty() ? nullptr : &capFieldNames,
-        .stepwise      = record->second.stepwise,
         .spine         = context.spineFrame,
+        .stepwise      = record->second.stepwise,
     };
     auto body = compiler.compileFragmentBody(request);
     if (!body) return std::unexpected(body.error());
@@ -479,14 +479,11 @@ compileFragment(const Expr &literal, const FragmentContext &context,
   }
 }
 
-CellRef writeProgramImage(VortexCore &core, std::span<const CellRef> ops,
-                          const std::size_t floor) {
-  auto &arena       = core.arena();
-  const auto &dims  = core.dims();
-  const auto fields = fragmentRecordDims(core);
-  const auto image  = arena.makeCell();
-  recordOn(arena, image, fields.imageFloor, dims.values,
-           arena.makeScalarCell(static_cast<std::int64_t>(floor)));
+CellRef writeProgramImage(VortexCore &core, std::span<const CellRef> ops) {
+  auto &arena        = core.arena();
+  const auto &dims   = core.dims();
+  const auto fields  = fragmentRecordDims(core);
+  const auto image   = arena.makeCell();
   const auto opsHead = arena.makeCell();
   std::optional<CellRef> tail;
   for (const auto op : ops) {
@@ -505,8 +502,7 @@ CellRef writeProgramImage(VortexCore &core, std::span<const CellRef> ops,
 
 std::optional<CellRef> finalizeProgramImage(const Compiler &compiler) {
   if (compiler.programOps().empty()) return std::nullopt;
-  return writeProgramImage(compiler.core(), compiler.programOps(),
-                           compiler.imageFloor());
+  return writeProgramImage(compiler.core(), compiler.programOps());
 }
 
 } // namespace xanadu::vagent

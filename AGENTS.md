@@ -81,19 +81,57 @@ and [docs/testing.md](docs/testing.md).
 - A meta verb with no answer fails its step; write meta verbs as plain statements, not under `|` or
   `not` in a `let` or guard, where lowering refuses them. An argument that reads an empty place fails
   its step too: pass `none` where nothing is meant.
-- `VagentExecutorTest.StdMetaExprEmitter*` drives `stdlib/expr_emitter.vagent`, which the tests read
-  from disk at run time: emitter edits need no rebuild. The whole suite runs in about a minute — if
-  it takes far longer, something has gone quadratic in `MetaRuntime`.
+- `VAgentInlangParityTest.*` runs the same sources through the C++ compiler and through
+  `stdlib/checker.vagent` and `stdlib/expr_emitter.vagent`. The stages are built into the programs
+  (`tools/vagent-stages.sh`, `stageSource`), so an edit to one rebuilds `inlang_stage.o`, and
+  `SelfCompiler` is how a program compiles with them. They are defs that take and return values, and
+  they compile themselves: `VAgentInlangProgramTest.TheEmitterItCompiledCompilesItToTheSameCode` fails
+  when an edit uses something they cannot compile.
+- `stdlib/program.vagent` makes a module's declarations as `lowerProgram` does, variables, handlers,
+  goals, plans and answers among them; the `VagentDeclsBothCompilersTest` cases compare the two.
+  `declare_program` also lists every body of code that is no def, each with a `place` that says what
+  it is, and `compileInlangProgram` runs the other stages over that list. `compileInlangModule` runs
+  all the stages and gives the same `LoweredImage`.
+- `stdlib/expand.vagent` puts spliced code, statically known `run`s and templates in place before the
+  checker sees the program, and only runs for a program with a code literal or a splice. It copies
+  trees and never changes one that it copies from. `VAgentInlangCodeTest` holds it to C++, but where
+  C++ lets spliced code see a name of the place it lands in.
+- `stdlib/steps.vagent` cuts a body that acts (emits, spawns, adopts, believes, asks, awaits, …) into
+  the steps that the executor takes, and makes the terms of beliefs; it only runs for a program with
+  one of those. `VagentAgentsBothCompilersTest` runs the turns of an agent from each compiler and
+  compares what it keeps, believes and sends.
+- The emitter leaves what only the host can finish as notes on the rank of its context: the frames
+  of lazy values and functions (`late_code.cpp`, for both compilers) and the calls of other modules
+  (`inlang_imports.cpp`). `VagentImportTest` and `VagentImportSamplesTest` hold those calls to C++,
+  and `PolyglotAgentTest` runs every agent of its modules through each compiler.
+- `x != ("a" | "b")` is always true, since either side may hold: write `not x == ("a" | "b")`. The
+  argument `a | b` of a call that fails is tried again with `b`: give it a name first.
+- An alternative that fails takes back what it wrote: in a stage, end a def that writes along a chain
+  with `if sib(n) then …`, never with a call that fails at the end and `| ()` around it.
+- `lexer`, `exprparse`, `expand`, `checker`, `expr_emitter`, `program` and `steps` are written in the
+  bootstrap subset (`subset.hpp`), so that a small C++ compiler can build them.
+  `vagent check --subset FILE` and `VagentSubsetSourceTest` refuse anything else in them.
+- A def call is about 20 VM steps, and `lexer`, `exprparse` and `checker` run for every token or
+  node. Say short things in place there, and search a chain of cells with `zz.find`, not with a def
+  that calls itself.
+- `VAgentSelfCompileTest` (minutes long) has those seven compile themselves twice over and compares
+  the module ids. After an edit to one of them, run it last.
 - A def runs inside one fragment with a 100,000-cycle budget, and recursion costs cycles per call
-  site. A stream stage over a whole module therefore runs through a `StagedDriver` host loop
-  (`lexAll`, `parseAll`, `expandAll`, `resolveAll`, `checkAll`) that cuts the input into line chunks
-  and carries state between them; `parseAll` halves its chunk on a budget fault. The loops invoke
-  inside an arena mark, so their defs must be pure (no agent `var` writes).
-- The lexer and parser stages are line-oriented text transforms that mirror the C++ lexer and
-  parser; `StagedDriverAstProductMatchesCppDeclSkeleton` is the fidelity oracle against
-  `parseProgramToR1`. Extend it when a stage diverges rather than special-casing the `.vagent`.
+  site. A stage over a whole module therefore runs through a `StagedDriver` host loop: `lexAll` calls
+  the lexer token by token, and `programCells` calls `parse_piece` of `exprparse` for one declaration
+  after another. The loops invoke inside an arena mark, so their defs must be pure (no agent `var`
+  writes).
+- `ProgramCellsReadsEveryKindOfDeclaration` and `StagedDriverProgramCellsMatchesCppAcrossCompilerModules`
+  hold `parse_piece` to `parseProgramToR1`, and `LexerReadsWhatTheCppLexerReads` holds the lexer to
+  `lexer.cpp`: the same trees and tokens, places and messages. Extend them when a stage diverges
+  rather than special-casing the `.vagent`.
+- A tree node's place is the text `line:column` along `+d.at` (`setPlace` and `placeOf` in
+  `r1_ast.hpp`). `exprparse.vagent` writes the number of a token there, which the host turns into the
+  place. It reads the tokens as cells along `+d.step`: the kind, the text along `+d.name`, the number
+  along `+d.at`. A stage that refuses something gives the node's place with the reason.
+- `StagedDriver::addModule` refuses a module with a def that has no lowering. Such a def used to
+  answer nothing, without an error.
 - A stage whose product is a cell tree (`exprparse.vagent`) returns `(Int, Cell)` from scalar defs
-  and the host runs it with `invoke` (not `invokeScoped`, whose release would dangle the result). A
-  def with a top-level `let x := zz.*(...)` is spine-bodied and `invoke` refuses it: put cell writes
-  in a helper behind an `if`. Read cell text through a helper def and a `let`, not inline in a
-  condition.
+  and the host reads it before it releases the arena mark. A def with a top-level `let x :=
+  zz.*(...)` is spine-bodied and `invoke` refuses it: put cell writes in a helper behind an `if`.
+  Read cell text through a helper def and a `let`, not inline in a condition.

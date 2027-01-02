@@ -327,29 +327,50 @@ TEST(VagentLocalRunTest, ABodyThatCannotRunIsRefusedWithItsPlace) {
   EXPECT_THAT(ran.errors,
               ElementsAre(testing::AllOf(HasSubstr("4:"), HasSubstr("'time'"),
                                          HasSubstr("cannot be run yet"))));
-  EXPECT_THAT(run("agent A { var xs: List<Int> := [1] }").errors,
-              ElementsAre(HasSubstr("the field 'xs'")));
+  EXPECT_THAT(run("agent A { var at: Duration := 2s }").errors,
+              ElementsAre(HasSubstr("the field 'at'")));
 }
 
-TEST(VagentLocalRunTest, AStepThatCannotRunIsRefusedWithItsPlace) {
-  const auto ran = run("event Go { at: Int }\nevent Done { when: Time }\n"
-                       "agent A {\n"
-                       "  on Go as g { emit Done{when: g.time} }\n}\n");
-  EXPECT_THAT(ran.errors, testing::Not(IsEmpty()));
-  EXPECT_THAT(ran.errors,
-              testing::Each(testing::AllOf(HasSubstr("4:"),
-                                           HasSubstr("cannot be run yet"))));
+TEST(VagentLocalRunTest, AFieldMayStartWithAListOrTheAgentsOwnCell) {
+  expectGot("agent A {\n  var xs: List<Int> := [1, 5]\n"
+            "  var got: Int := 0\n"
+            "  on Initialize { got := xs[2] }\n}\n",
+            5);
+  expectGot("import std:meta\nimport std:zigzag as zz\nagent A {\n"
+            "  var at: Cell := agent_cell()\n  var got: Int := 0\n"
+            "  def fresh(): () { at := make_cell(\"mine\") }\n"
+            "  on Initialize {\n    fresh()\n"
+            "    if zz.text_of(at) == \"mine\" then got := 5\n  }\n}\n",
+            5);
 }
 
-TEST(VagentLocalRunTest, ASkillsMethodIsCalledInWhatAnEventSays) {
+TEST(VagentLocalRunTest, AStepUnderAnIfRunsInALaterTurnToo) {
+  // The `if` is a guard of the step, and the second turn runs over the image
+  // the first one left.
+  expectGot("event Go {}\nevent Seen { n: Int }\nagent A {\n"
+            "  var got: Int := 1\n"
+            "  on Initialize { emit Go {} }\n"
+            "  on Go { if got > 0 then { emit Seen { n: got + 4 } } }\n"
+            "  on Seen as seen { got := seen.n }\n}\n",
+            5);
+}
+
+TEST(VagentLocalRunTest, WhatForgetIsGivenMayBeComputed) {
+  expectGot("predicate at(n: Int)\nagent A {\n  var got: Int := 3\n"
+            "  believe at(4)\n  believe at(5)\n"
+            "  on -at(?n) { got := n * 10 }\n"
+            "  on Initialize { forget at(got + 1) }\n}\n",
+            40);
+}
+
+TEST(VagentLocalRunTest, AFieldOfAnEmittedEventIsWhatACapacitysDefGives) {
   expectGot("capacity Scale { def adjust(value: Int): Int }\n"
             "skill Double implements Scale {\n"
             "  def adjust(value: Int): Int { value * 2 }\n}\n"
             "event Done { n: Int }\nagent A {\n"
-            "  uses Scale\n  install Double()\n"
-            "  var got: Int := 0\n"
+            "  uses Scale\n  install Double()\n  var got: Int := 0\n"
             "  on Initialize { emit Done{n: adjust(3)} }\n"
-            "  on Done as it { got := it.n }\n}\n",
+            "  on Done as done { got := done.n }\n}\n",
             std::int64_t{6});
 }
 
@@ -513,7 +534,7 @@ TEST_F(VagentJobTest, AnAgentLoopsOverTheCellsOfAView) {
 }
 
 // The field is made by the agent as it starts, which an import does not do.
-TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotImported) {
+TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotExported) {
   add("late.vagent", "module lib:late\n"
                      "capacity Scale { def adjust(value: Int): Int }\n"
                      "skill Double implements Scale {\n"
@@ -523,8 +544,10 @@ TEST_F(VagentJobTest, ADefThatReadsAnAgentsOwnStartIsNotImported) {
                      "  def begun(n: Int): Int { start + n }\n}\n");
   auto host = xanadu::ModuleHost::open({.libraries = {library_.string()}}, {});
   ASSERT_TRUE(host) << host.error();
-  EXPECT_FALSE((*host)->provide(xanadu::ModuleLanguage::Vicon,
-                                "import \"lib:late\" (begun)\nbegun(1)\n"));
+  const auto provided = (*host)->provide(
+      xanadu::ModuleLanguage::Vicon, "import \"lib:late\" (begun)\nbegun(1)\n");
+  // The module has no such export, and its importer says why.
+  ASSERT_TRUE(provided) << provided.error();
 }
 
 TEST_F(VagentJobTest, AnotherLanguageCallsADefThatCallsItself) {

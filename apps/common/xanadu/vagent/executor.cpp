@@ -328,6 +328,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   }
 
   const CellRef failOp = vm.mintOpcode(OpcodeKind::Fail, "fail_step");
+  // Plan-arm bodies spawn a fresh cursor per attempt (Track 4B); the
+  // spawn entry is overwritten by runFragment before the first step,
+  // so a Halt placeholder is enough.
+  const CellRef armHalt = vm.mintOpcode(OpcodeKind::Halt, "plan_arm");
   // §3.2 order (review r3): the base CP is pushed *before* m0, so its
   // mark sits below m0 and release(m0) is unconditionally well-nested —
   // no zero-write gap to rely on.
@@ -733,6 +737,14 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     if (const auto owner = meta.intentionRef(i, "owner"))
       args.push_back(CellValue{CellReference{*owner}});
     return args;
+  };
+
+  // What a head's `$owner` parameter binds for the intention @p i. One with no
+  // owner binds nothing, and the callee's #RESOLVE falls back to the agent.
+  const auto ownerValue = [&](CellRef i) -> CellValue {
+    if (const auto owner = meta.intentionRef(i, "owner"))
+      return CellReference{*owner};
+    return zigzag::vortex::Absent{};
   };
 
   // Store a var record's value: a declared `var`'s +d.values names one
@@ -1502,13 +1514,13 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     // §5.2: a member `def`/`answer` whose body holds a host verb lowers
     // as a +d.step spine — `sym +d.values` names the spine root instead
     // of a +d.entry fragment head. member:call resolves the symbol to
-    // that root and runBody's it with the marshalled argument values:
+    // that root and runs its body with the marshalled argument values:
     // the executor-owned invocation channel RunCall can't provide,
     // since host steps need runHostStep's context. `target` carries the
     // symbol cell ref so forward references resolve at run.
     if (verb == HostVerb::MemberCall) {
-      // `target` carries the callee symbol's cell ref as scalar payload —
-      // the same marshaling the argument heads use below — so two
+      // `target` is a reference to the callee symbol's cell, as the
+      // argument heads below are references, so two
       // member:call steps can name the same method without contending for
       // the symbol's single -d.values reciprocal slot.
       std::optional<CellRef> methodCell;
@@ -2188,9 +2200,10 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
       // @p frame and the heads of its skill's methods, or with nothing.
       const auto fillSlots = [&](const std::set<std::string> &capacities,
                                  const std::optional<CellRef> frame) {
-        const auto rec = ownModule ? varsRecord(arena, core, *ownModule,
-                                                kInstallSlots, false)
-                                   : std::nullopt;
+        const auto table = ownDeclarations(arena, core, programRoot);
+        const auto rec =
+            table ? varsRecord(arena, core, *table, kInstallSlots, false)
+                  : std::nullopt;
         const auto list =
             rec ? arena.linked(*rec, core.dims().values, DimVector::POS)
                 : std::nullopt;
@@ -2487,6 +2500,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
           if (const auto head = meta.bodyOf(clause))
             outcome = meta.runFragment(*head, args, exec.cursor, maxCycles);
         }
+        if (outcome.produced && outcome.result) tail = *outcome.result;
         return ranFragment(clause, outcome);
       }
       spineLets = letsOf(clause);
@@ -2535,10 +2549,12 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
   // its own, those it extends, and Event, which every event is.
   const auto eventNames = [&](std::string_view name) {
     std::vector<std::string> out{std::string{name}};
-    if (const auto symbol =
-            moduleSymbolNamed(arena, core, programRoot, ownModule, name))
-      for (const CellRef base : zigzag::rankAfter(arena, *symbol, dims.extends))
-        out.emplace_back(arena.textOf(base));
+    for (const CellRef symbol :
+         eventSymbolsNamed(arena, core, programRoot, agent, name))
+      for (const CellRef base : zigzag::rankAfter(arena, symbol, dims.extends))
+        if (const auto text = arena.textOf(base);
+            !std::ranges::contains(out, text))
+          out.emplace_back(text);
     if (!std::ranges::contains(out, "Event")) out.emplace_back("Event");
     return out;
   };
@@ -3079,10 +3095,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         // `sym +d.values` to a +d.step root — no +d.entry — where a
         // fragment-bodied answer's is a +d.entry head. The +d.entry edge
         // is the head discriminator: present → runFragment, absent →
-        // runBody, whose scalar tail is the answer's return value —
-        // marshaled exactly as member:call binds a value-position `def`
-        // result (the producing segment's head carries the declared
-        // result type refTypedResult reads).
+        // runBody, whose tail is the answer's return value.
         std::optional<CellValue> answerValue;
         bool answerRan = false;
         if (arena
@@ -3235,12 +3248,7 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
         continue;
       }
       if (pname == "$owner") {
-        // The owner is a reference value; an intention with none binds
-        // nothing and the callee's #RESOLVE falls back.
-        if (const auto owner = meta.intentionRef(intention, "owner"))
-          args.emplace_back(CellReference{*owner});
-        else
-          args.emplace_back(zigzag::vortex::Absent{});
+        args.push_back(ownerValue(intention));
         continue;
       }
       if (position >= stored.size()) return false;
@@ -3476,19 +3484,17 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
                                      std::optional<CellRef> seen) {
           if (!awaitGuard) return true;
           const auto stored = intentionArgs(intention);
-          const auto names  = paramNamesOf(*awaitGuard);
+          std::size_t bound = 0;
           std::vector<CellValue> gArgs;
-          for (std::size_t i = 0; i < names.size(); ++i) {
-            if (names[i] == "$owner") {
-              if (const auto owner = meta.intentionRef(intention, "owner"))
-                gArgs.emplace_back(CellReference{*owner});
-            } else if (names[i] == kEventDetails) {
+          for (const auto &name : paramNamesOf(*awaitGuard)) {
+            if (name == "$owner")
+              gArgs.push_back(ownerValue(intention));
+            else if (name == kEventDetails)
               gArgs.emplace_back(CellReference{eventDetails(seen)});
-            } else {
-              gArgs.push_back(i < stored.size()
-                                  ? stored[i]
-                                  : CellValue{CellReference{delivered}});
-            }
+            else if (bound < stored.size())
+              gArgs.push_back(stored[bound++]);
+            else
+              gArgs.emplace_back(CellReference{delivered});
           }
           const auto go =
               meta.runFragment(*awaitGuard, gArgs, exec.cursor, maxCycles);
@@ -3886,20 +3892,32 @@ VagentExecutor::operator()(const ActorExecution &exec, WorkerContext &ctx) {
     giveLets(intention, lets);
     // A plan keeps what its statements did before the one that failed (V13).
     // A step that the runtime refuses may be taken later, so it waits its turn
-    // on the ladder; a plan whose body failed is over. A part runs on a cursor
-    // of its own (Track 4B), never the turn's.
+    // on the ladder; a plan whose body failed is over.
+    // Each part runs on a cursor of its own, and leaves no choice point behind
+    // on any way out, so the tick scheduler never steps a dead one.
     const auto runPart = [&](const CellRef head) {
-      const auto before = arena.mark();
-      const auto outcome =
-          meta.runFragment(head, withOwner(intentionArgs(intention), intention),
-                           std::nullopt, maxCycles);
-      const auto ran = ranFragment(planCell, outcome);
-      zigzag::expectMarkOrder(ran == Ran::Fault ? arena.release(before)
-                                                : arena.discard(before));
-      if (ran == Ran::Fault) notes_.push_back(std::exchange(fault_, {}));
-      if (ran == Ran::Failed)
-        notes_.push_back(std::format("{} failed", clauseName(planCell)));
-      return ran;
+      const auto args    = withOwner(intentionArgs(intention), intention);
+      const auto before  = arena.mark();
+      const auto choices = vm.choiceStack().size();
+      const auto cursor  = vm.spawnCursor(armHalt, "plan_arm");
+      const auto close   = [&](const bool keep) {
+        vm.cut(choices);
+        zigzag::expectMarkOrder(keep ? arena.discard(before)
+                                       : arena.release(before));
+        vm.disposeCursor(cursor);
+      };
+      try {
+        const auto ran = ranFragment(
+            planCell, meta.runFragment(head, args, cursor, maxCycles));
+        close(ran != Ran::Fault);
+        if (ran == Ran::Fault) notes_.push_back(std::exchange(fault_, {}));
+        if (ran == Ran::Failed)
+          notes_.push_back(std::format("{} failed", clauseName(planCell)));
+        return ran;
+      } catch (...) {
+        close(false);
+        throw;
+      }
     };
     auto ran = Ran::Through;
     if (spine.empty()) {
@@ -4081,9 +4099,9 @@ VagentExecutor::drainOutbox(zigzag::ArenaManifold &arena,
         .percept     = read("percept"),
         .correlation = read("correlation"),
         .fault       = read("fault"),
-        .ordinal = cellField("ordinal") ? arena.asInt64(*cellField("ordinal"))
-                                        : std::nullopt,
-        .cell    = entry,
+        .ordinal     = cellField("ordinal").and_then(
+            [&](CellRef cell) { return arena.asInt64(cell); }),
+        .cell         = entry,
         .targetMember = refField("targetMember"),
         .capacity     = read("capacity"),
         .preempts =

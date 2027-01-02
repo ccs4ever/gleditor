@@ -10,6 +10,7 @@
 #include <map>
 #include <set>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 
 #include "common/xanadu/scalar.hpp"
@@ -17,12 +18,15 @@
 #include "common/xanadu/vagent/bootstrap.hpp"
 #include "common/xanadu/vagent/desugar.hpp"
 #include "common/xanadu/vagent/fragment.hpp"
+#include "common/xanadu/vagent/interface.hpp"
 #include "common/xanadu/vagent/marshal.hpp"
 #include "common/xanadu/vagent/meta.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
 #include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/step_marks.hpp"
+#include "common/xanadu/vortex/module_descriptor.hpp"
 #include "common/xanadu/vortex/module_link.hpp"
+#include "common/xanadu/vortex/module_loader.hpp"
 #include "common/xanadu/vortex/signed_call.hpp"
 #include "common/xanadu/zigzag/zzcore.hpp"
 
@@ -61,6 +65,56 @@ DeclDisposition declDisposition(DeclKind kind) noexcept {
 }
 
 namespace {
+
+// Whether @p expr calls a `std:meta` verb that finds a declared head or
+// replays one from its `+d.recipe` template. `register` and `validate` are not
+// among them: without a lookup they only see heads the program built itself,
+// and those carry the template build_fragment wrote.
+bool exprReadsTemplates(const Expr *expr) {
+  static const std::unordered_set<std::string_view> kVerbs{
+      "reify",         "as_body",       "code_named",   "plan_named",
+      "symbol_named",  "head_of",       "test_of",      "body_of",
+      "clauses_of",    "graft_where",   "graft_body",   "graft_plan",
+      "graft_handler", "graft_method",  "learn_where",  "learn_body",
+      "learn_plan",    "learn_handler", "learn_method", "unlearn"};
+  if (!expr) return false;
+  if (expr->kind == ExprKind::Call && !expr->children.empty() &&
+      expr->children.front() && kVerbs.contains(expr->children.front()->text))
+    return true;
+  return std::ranges::any_of(expr->children,
+                             [](const ExprPtr &child) {
+                               return exprReadsTemplates(child.get());
+                             }) ||
+         exprReadsTemplates(expr->scope.get()) ||
+         exprReadsTemplates(expr->recipients.get()) ||
+         exprReadsTemplates(expr->deadline.get()) ||
+         exprReadsTemplates(expr->guard.get()) ||
+         exprReadsTemplates(expr->recovery.get());
+}
+
+bool declReadsTemplates(const Decl &decl) {
+  return exprReadsTemplates(decl.body.get()) ||
+         exprReadsTemplates(decl.guard.get()) ||
+         exprReadsTemplates(decl.initializer.get()) ||
+         exprReadsTemplates(decl.trigger.get()) ||
+         exprReadsTemplates(decl.deadline.get()) ||
+         std::ranges::any_of(decl.contracts,
+                             [](const Contract &contract) {
+                               return exprReadsTemplates(
+                                   contract.condition.get());
+                             }) ||
+         std::ranges::any_of(decl.goalClauses,
+                             [](const GoalClause &clause) {
+                               return exprReadsTemplates(
+                                   clause.condition.get());
+                             }) ||
+         std::ranges::any_of(decl.planArms,
+                             [](const PlanArm &arm) {
+                               return exprReadsTemplates(arm.guard.get()) ||
+                                      exprReadsTemplates(arm.body.get());
+                             }) ||
+         std::ranges::any_of(decl.members, declReadsTemplates);
+}
 
 // A decl body is not a code"…" literal, so its head goes through
 // compileFragment on a synthesized context: a FragmentKey forged from
@@ -111,9 +165,10 @@ struct Lowerer {
   std::vector<PendingDelay> pendingDelays;
   std::vector<PendingFunction> pendingFunctions;
   std::uint64_t ordinal{0};
-  // Whether the program imports `std:meta`: without it no verb reads a member
-  // `def`'s `+d.recipe` replay template, so the head is emitted without one.
-  bool metaImported_{false};
+  // Whether the program calls a verb that looks a declared head up or replays
+  // one (readsTemplates): without it nothing reads a member `def`'s
+  // `+d.recipe` replay template, so the head is emitted without one.
+  bool readsTemplates_{false};
   // Import-qualifier → module-path table for `Alias.export(...)` callee
   // resolution — the checker's program_.imports logic mirrored for the
   // emitter, which sees only the callee Expr. Both the canonical `std:`
@@ -166,9 +221,6 @@ struct Lowerer {
     }
     for (const auto &decl : program.declarations) {
       collectCtorParams(decl);
-      // An effect's signature is noted before any body lowers, since a
-      // `Cap.effect()` call site can come before its capacity's declaration.
-      if (decl.kind == DeclKind::Capacity) noteEffectSigs(decl);
     }
   }
 
@@ -179,21 +231,6 @@ struct Lowerer {
     if (decl.kind == DeclKind::Record || decl.kind == DeclKind::Event)
       ctorParams.emplace(decl.name, decl.parameters);
     for (const auto &member : decl.members) collectCtorParams(member);
-  }
-
-  // `effect` methods carry the wait's deadline on the signature — the
-  // call site lowers to `effectcall` and the park rides these turns, so
-  // they are recorded keyed "Cap.method". emplace keeps the first
-  // registration, so the ctor pre-pass and the capacity's own lowerDecl
-  // arm may both call this without conflict.
-  void noteEffectSigs(const Decl &decl) {
-    for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method && member.effect) {
-        EffectSig sig{.preempts = member.preempts};
-        if (member.deadline && member.deadline->kind == ExprKind::Duration)
-          sig.turns = std::stoll(member.deadline->text);
-        effectSigs_.emplace(decl.name + "." + member.name, sig);
-      }
   }
 
   [[nodiscard]] const auto &dims() const { return core.dims(); }
@@ -250,7 +287,7 @@ struct Lowerer {
                                     .closed     = true,
                                     .arity      = effective.size(),
                                     .condition  = condition,
-                                    .replayable = metaImported_ ||
+                                    .replayable = readsTemplates_ ||
                                                   decl.kind != DeclKind::Method,
                                     .ownerFields = memberFields_});
     const auto object = compileFragment(literal, context, compiler, nullptr,
@@ -258,6 +295,17 @@ struct Lowerer {
     if (!object) return std::unexpected(object.error());
     image.heads.push_back(object->head);
     return object->head;
+  }
+
+  /// @p error of the def that gives the fields their starting values, with the
+  /// field whose value it is about.
+  static Diagnostic fieldError(const Expr &steps, Diagnostic error) {
+    for (const auto &step : steps.children)
+      if (step && step->children.size() == 2 &&
+          step->loc.offset == error.loc.offset)
+        error.detail = std::format("the field '{}' cannot start with this: {}",
+                                   step->children.front()->text, error.detail);
+    return error;
   }
 
   // A head whose real body the scalar emitter refused gets the full
@@ -278,7 +326,12 @@ struct Lowerer {
     // them), so only the gap case joins the image's degraded audit.
     if (!inSpine) {
       image.stubbed.push_back(decl.name);
-      image.unlowered.push_back({decl.kind, head.error()});
+      image.unlowered.push_back(
+          {.in    = decl.kind,
+           .why   = decl.name == kStartFields ? fieldError(body, head.error())
+                                              : head.error(),
+           .inDef = decl.kind == DeclKind::Method &&
+                    (decl.name != kStartFields || defsStartFields_)});
     }
     Expr stub;
     stub.kind = ExprKind::Unit;
@@ -433,8 +486,7 @@ struct Lowerer {
             if (method.kind != DeclKind::Method) continue;
             const auto name = used + "." + method.name;
             if (out.contains(name)) continue;
-            MethodTarget target{.head   = {},
-                                .result = method.result.value_or(Type{"()"}),
+            MethodTarget target{.result = method.result.value_or(Type{"()"}),
                                 .parameters = method.parameters};
             if (method.effect) {
               target.effectOf = used;
@@ -528,6 +580,50 @@ struct Lowerer {
         changed         = true;
       }
     }
+  }
+
+  /// Notes each def of @p agent that calls a capacity's method, itself or
+  /// through another def.
+  void noteNeedsAgent(const Decl &agent) {
+    // Each such def, with the method that it calls.
+    std::map<std::string, std::string, std::less<>> found;
+    const std::function<std::string(const Expr &)> called =
+        [&](const Expr &expression) -> std::string {
+      if (expression.kind == ExprKind::Identifier)
+        if (const auto known = found.find(expression.text);
+            known != found.end())
+          return known->second;
+      if (expression.kind == ExprKind::Call) {
+        const auto name   = calleeName(expression);
+        const auto method = methods.find(name);
+        if (method != methods.end() &&
+            (method->second.frame || !method->second.effectOf.empty()))
+          return name;
+      }
+      std::string out;
+      forEachPart(expression, [&](const Expr &part) {
+        if (out.empty()) out = called(part);
+      });
+      return out;
+    };
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto &member : agent.members) {
+        if (member.kind != DeclKind::Method || !member.body ||
+            found.contains(member.name))
+          continue;
+        auto method = called(*member.body);
+        if (method.empty()) continue;
+        found.emplace(member.name, std::move(method));
+        more = true;
+      }
+    }
+    for (auto &[name, method] : found)
+      image.needAgent.push_back(
+          {.name = name,
+           .why  = std::format("it calls '{}' of a capacity, and only a "
+                                "running agent has a skill installed for that",
+                               method)});
   }
 
   /// Whether @p expression reads the name @p name.
@@ -1665,9 +1761,8 @@ struct Lowerer {
   std::optional<CellRef> behaviorDesc_;
   std::optional<CellRef> usesTarget_;
   std::vector<CellRef> creationSteps_;
-  // `x := e` for each field of the agent that starts with a shape or a
-  // dimension literal, which only running code can make.
-  std::vector<std::unique_ptr<Expr>> startingValues_;
+  // Whether a def of the agent reads a field with a computed starting value.
+  bool defsStartFields_{false};
   // The agent whose member walk is active — set per `agent` decl so a
   // multi-agent program files each member's vars/clauses/holders under
   // its own cell rather than the shared primary `image.agentCell`.
@@ -2073,10 +2168,9 @@ struct Lowerer {
     // before a differently-guarded statement joins it.
     std::vector<CellRef> runGuards;
     // A `guard` vars record on a spine member names a chain of head
-    // refs — one per enclosing `if` — each of which the executor evaluates
-    // as a test and skips the member on any failure. Heads go by
-    // reference cells, as args and member:call targets do, since a module's
-    // cells are others in each instance of it.
+    // refs — one per enclosing `if` — each of which runSpine evaluates
+    // as a test and skips the member on any failure. Each is a reference
+    // cell, as args and member:call targets are.
     const auto attachGuard = [&](CellRef cell, CellRef head) {
       const auto rec = varsRecord(arena, core, cell, "guard", true);
       if (!rec) return;
@@ -2962,6 +3056,15 @@ struct Lowerer {
   std::optional<DimRef> holderDim_;
 
   void lowerDecl(const Decl &decl, bool insideAgent);
+  /// Lowers the kind and the conditions of the goal @p decl onto its symbol.
+  void lowerGoalTests(const Decl &decl, CellRef sym);
+  void lowerGoalClauses(const Decl &decl, CellRef sym, const std::string &name);
+  // The goals declared before the agent, whose conditions wait for it.
+  std::vector<std::pair<const Decl *, CellRef>> waitingGoals_;
+  void lowerWaitingGoals() {
+    for (const auto &[goal, sym] : std::exchange(waitingGoals_, {}))
+      lowerGoalTests(*goal, sym);
+  }
   std::optional<CellRef> lowerClauseBody(const Decl &decl, CellRef host,
                                          const std::vector<Parameter> &params,
                                          std::string_view clauseName);
@@ -3076,6 +3179,197 @@ CellRef Lowerer::clauseTableChild(CellRef descriptor, std::string_view table,
   return child;
 }
 
+// The goal's clauses lower to named condition heads keyed off its vars
+// record — dropTest is §3.5's reconsideration boundary, succeedTest
+// the achieve-goal completion check, holdsTest the maintain
+// restorer's condition. goalKind rides alongside so the retire
+// path knows which check applies.
+void Lowerer::lowerGoalTests(const Decl &decl, const CellRef sym) {
+  const auto &name              = decl.name;
+  const auto *const prevMethods = context.methods;
+  if (context.methods == nullptr) context.methods = &methods;
+  lowerGoalClauses(decl, sym, name);
+  context.methods = prevMethods;
+}
+
+void Lowerer::lowerGoalClauses(const Decl &decl, const CellRef sym,
+                               const std::string &name) {
+  const auto kindCode = decl.goalKind == GoalKind::Achieve    ? std::int64_t{1}
+                        : decl.goalKind == GoalKind::Maintain ? std::int64_t{2}
+                                                              : std::int64_t{0};
+  if (const auto rec = varsRecord(arena, core, sym, "goalKind", true))
+    zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
+                                     arena.makeScalarCell(kindCode)));
+  for (const auto &gc : decl.goalClauses) {
+    if (!gc.condition) continue;
+    const char *field = nullptr;
+    if (gc.kind == GoalClause::Kind::Drop)
+      field = "dropTest";
+    else if (gc.kind == GoalClause::Kind::Succeed)
+      field = "succeedTest";
+    else if (gc.kind == GoalClause::Kind::Holds)
+      field = "holdsTest";
+    if (!field) continue;
+    // `holds believes p(...) [from self]` is a bank query, not a
+    // scalar condition — emitHead cannot lower it and the stub
+    // fallback would mint a vacuous success. Top-level `&`
+    // conjuncts split: belief conjuncts marshal as unification
+    // patterns on a holdsBelief container's +d.step, the scalar
+    // remainder lowers as holdsTest, and the monitor rung ANDs
+    // the two under one substitution env. A `?name` the patterns
+    // capture becomes a holdsTest parameter, so the remainder
+    // reads the fact's bound value; a remainder name nothing
+    // captures refuses through the scalar emitter's ordinary
+    // path. A non-self scope names a remote bank the turn cannot
+    // reach — refused, not silently held.
+    const Expr *condition = gc.condition.get();
+    if (gc.kind == GoalClause::Kind::Holds) {
+      std::vector<const Expr *> beliefs;
+      std::vector<const Expr *> scalars;
+      const std::function<void(const Expr &)> peel = [&](const Expr &e) {
+        if (e.kind == ExprKind::Believes) {
+          beliefs.push_back(&e);
+          return;
+        }
+        if (e.kind == ExprKind::Binary && e.text == "&") {
+          for (const auto &c : e.children)
+            if (c) peel(*c);
+          return;
+        }
+        scalars.push_back(&e);
+      };
+      peel(*condition);
+      if (!beliefs.empty()) {
+        const auto container = arena.makeCell("holdsBeliefs");
+        for (const Expr *bexpr : beliefs) {
+          const auto &query = *bexpr;
+          if (query.scope) {
+            const bool local =
+                query.scope->kind == ExprKind::Identifier &&
+                (query.scope->text == "self" || query.scope->text == "0");
+            if (!local) {
+              errors.push_back(
+                  Diagnostic{DiagnosticCode::InvalidDeclaration,
+                             "holds believes ... from <peer> queries a remote "
+                             "bank the turn cannot evaluate",
+                             query.scope->loc});
+              return;
+            }
+          }
+          if (query.children.empty()) {
+            errors.push_back(Diagnostic{DiagnosticCode::InvalidDeclaration,
+                                        "holds believes carries no term",
+                                        query.loc});
+            return;
+          }
+          auto pattern = marshalPattern(*query.children.front());
+          if (!pattern) {
+            errors.push_back(pattern.error());
+            return;
+          }
+          // +d.step is the membership dim. A pattern's own arguments
+          // hang off its +d.grab, so +d.grab would splice them into
+          // the container's rank as apparent sibling patterns.
+          zigzag::expectWritten(
+              arena.link(zigzag::rankTail(arena, container, dims().step),
+                         dims().step, DimVector::POS, *pattern));
+        }
+        if (const auto rec = varsRecord(arena, core, sym, "holdsBelief", true))
+          zigzag::expectWritten(
+              arena.link(*rec, dims().values, DimVector::POS, container));
+      }
+      if (scalars.empty()) continue;
+      // A leftover scalar half is an ordinary holdsTest — the
+      // peeled conjuncts re-join under `&` so emitHead sees one
+      // expression. Names a `?var` captures ride as extra params
+      // after the goal's own: the monitor rung's unification env
+      // fills them positionally, so the scalar half sees the
+      // fact's bound value, not just the belief's existence.
+      auto hparams        = paramsOf(decl, name);
+      const auto declared = [&](std::string_view want) {
+        for (const auto &p : hparams)
+          if (p.name == want) return true;
+        return false;
+      };
+      // A `?name` argument's fragment type is the predicate's
+      // declared type at that position — the same `expected` the
+      // checker's term() binds the name at — looked up per
+      // argument index as the pattern tree walks. A capture whose
+      // type cannot be derived refuses the clause rather than
+      // minting an untyped param the scalar lowerer rejects.
+      const std::function<bool(const Expr &)> collect =
+          [&](const Expr &term) -> bool {
+        const auto sig = signatures.find(term.text);
+        for (std::size_t i = 0; i < term.children.size(); ++i) {
+          const auto &arg = *term.children[i];
+          if (arg.kind == ExprKind::LogicVariable) {
+            if (arg.text == "_") continue;
+            if (declared(arg.text)) continue;
+            Type type{};
+            if (sig != signatures.end() && i < sig->second.size())
+              type = sig->second[i].type;
+            if (type.name.empty()) {
+              errors.push_back(Diagnostic{
+                  DiagnosticCode::InvalidDeclaration,
+                  std::format("captured name '{}' has no declared predicate "
+                              "argument type at {} position {}",
+                              arg.text, term.text, i),
+                  arg.loc});
+              return false;
+            }
+            hparams.push_back(Parameter{.name = std::string{arg.text},
+                                        .type = std::move(type),
+                                        .loc  = arg.loc});
+            continue;
+          }
+          if ((arg.kind == ExprKind::Term || arg.kind == ExprKind::Record) &&
+              !collect(arg))
+            return false;
+        }
+        return true;
+      };
+      for (const Expr *bexpr : beliefs)
+        for (const auto &c : bexpr->children)
+          if (c && (c->kind == ExprKind::Term || c->kind == ExprKind::Record) &&
+              !collect(*c))
+            return;
+      const Expr *remainder = scalars.front();
+      Expr rebuilt;
+      if (scalars.size() > 1) {
+        rebuilt.kind = ExprKind::Binary;
+        rebuilt.text = "&";
+        rebuilt.loc  = condition->loc;
+        for (const Expr *s : scalars) rebuilt.children.push_back(cloneExpr(*s));
+        remainder = &rebuilt;
+      }
+      auto head =
+          emitHead(decl, *remainder, hparams,
+                   std::format("{}:holdsTest", label(name)), Type{"()"}, true);
+      if (!head) {
+        errors.push_back(head.error());
+        return;
+      }
+      if (const auto rec = varsRecord(arena, core, sym, "holdsTest", true))
+        zigzag::expectWritten(
+            arena.link(*rec, dims().values, DimVector::POS, *head));
+      continue;
+    }
+    // drop/succeed conditions are pure scalar tests — emitHead
+    // direct so an unlowerable condition refuses instead of
+    // stubbing `true`.
+    auto head =
+        emitHead(decl, *condition, paramsOf(decl, name),
+                 std::format("{}:{}", label(name), field), Type{"()"}, true);
+    if (!head) {
+      errors.push_back(head.error());
+      return;
+    }
+    if (const auto rec = varsRecord(arena, core, sym, field, true))
+      zigzag::expectWritten(
+          arena.link(*rec, dims().values, DimVector::POS, *head));
+  }
+}
+
 void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
   const auto name = decl.name;
   switch (declDisposition(decl.kind)) {
@@ -3158,17 +3452,23 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // value-position member calls, and `bindings`, its `var` holders.
     fields.clear();
     bindings.clear();
-    for (const auto &member : decl.members) {
-      if (member.kind == DeclKind::Method && !symbols.contains(member.name))
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Field)
+        fields.insert(member.name);
+      else if (member.kind == DeclKind::Method &&
+               !symbols.contains(member.name))
         mintSymbol(member.name);
-      if (member.kind == DeclKind::Field) fields.insert(member.name);
-    }
-    methods = tables_.at(&decl);
+    methods          = tables_.at(&decl);
+    defsStartFields_ = std::ranges::any_of(decl.members, [](const auto &def) {
+      return def.kind == DeclKind::Method && def.body &&
+             reads(*def.body, kStartFields);
+    });
     // Var records mint before any body emits — a member fragment
     // binds `var` names through the bindings table at compile time,
     // whatever order the declarations list them in.
     for (const auto &member : decl.members)
       if (member.kind == DeclKind::Field) lowerDecl(member, true);
+    lowerWaitingGoals();
     std::set<std::string, std::less<>> passed;
     passedIn(decl, methods, passed);
     for (const auto &member : decl.members)
@@ -3178,56 +3478,37 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
           context.kept.push_back({member.name, held->second.cell});
     for (const auto &member : decl.members)
       if (member.kind != DeclKind::Field) lowerDecl(member, true);
-    // What a def reads: the names in it and in the defs it names.
-    std::set<std::string, std::less<>> read;
-    const std::function<void(const Expr &)> names = [&](const Expr &part) {
-      if (part.kind == ExprKind::Identifier && read.insert(part.text).second)
-        for (const auto &member : decl.members)
-          if (member.kind == DeclKind::Method && member.name == part.text &&
-              member.body)
-            names(*member.body);
-      forEachPart(part, names);
-    };
-    for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method && member.body) names(*member.body);
-    for (auto &gap : image.unlowered)
-      if (gap.in == DeclKind::Field && read.contains(gap.field))
-        gap.inDef = true;
-    // The value of these is written by the agent's first turn.
-    for (const auto &start : startingValues_) {
-      const auto &field = start->children.front()->text;
-      if (read.contains(field))
-        image.unmade.push_back(Diagnostic{
-            DiagnosticCode::InvalidDeclaration,
-            std::format("a 'def' reads the field '{}', whose value only a "
-                        "running agent makes; make it in the 'def'",
-                        field),
-            start->loc});
-    }
-    context.methods = prevMethods;
+    noteNeedsAgent(decl);
     // Every agent's defs are exports of the module, not only the last
     // agent's: `methods` is rebuilt per agent, so the heads are kept here.
     // A name an earlier agent already exports stays that agent's.
     for (const auto &[name, target] : methods)
-      // One with a spine is the executor's to run, so no other module has it.
-      if (!target.frame && target.effectOf.empty() && !target.spine &&
+      if (!target.frame && target.effectOf.empty() && !name.starts_with('$') &&
+          !target.spine &&
           std::ranges::none_of(exportedMethods, [&](const auto &have) {
             return have.first == name;
           }))
         exportedMethods.emplace_back(name, target.head);
+    // A body that is a spine of steps has no head to call.
+    for (const auto &member : decl.members)
+      if (member.kind == DeclKind::Method && !member.name.starts_with('$'))
+        if (const auto own = methods.find(member.name);
+            own != methods.end() && own->second.spine)
+          image.needAgent.push_back(
+              {.name = member.name,
+               .why = "it takes steps that only a turn of its agent can take"});
     // The fields have their values before any member form runs (§8.3).
-    if (!startingValues_.empty()) {
-      Expr assignments;
-      assignments.kind     = ExprKind::Block;
-      assignments.loc      = decl.loc;
-      assignments.children = std::exchange(startingValues_, {});
+    if (decl.initializer) {
+      const auto name = std::format("{}:fields", label(decl.name));
       if (const auto head =
-              emitHead(decl, assignments, {},
-                       std::format("{}:fields", label(decl.name)), Type{"()"}))
+              spineCallOf(*decl.initializer)
+                  ? mintMemberCallStep(*decl.initializer, decl, {}, name)
+                  : emitHead(decl, *decl.initializer, {}, name, Type{"()"}))
         creationSteps_.insert(creationSteps_.begin(), *head);
       else
         errors.push_back(head.error());
     }
+    context.methods = prevMethods;
     context.kept.clear();
     // §8.5's creation order materializes as a spine: the `install`/
     // `behavior` members' host steps sit on a $create clause the
@@ -3312,192 +3593,13 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // the bank rather than the journal. The grammar can't tell it
     // from an event term, so the marker rides the symbol.
     if (decl.kind == DeclKind::Predicate) marks().markPredicate(arena, sym);
-    // The goal's clauses lower to named Bool heads keyed off its vars
-    // record — dropTest is §3.5's reconsideration boundary, succeedTest
-    // the achieve-goal completion check, holdsTest the maintain
-    // restorer's condition. goalKind rides alongside so the retire
-    // path knows which check applies.
+    // A condition may call a def or read a field of the agent, so it waits
+    // for them.
     if (decl.kind == DeclKind::Goal) {
-      const auto kindCode = decl.goalKind == GoalKind::Achieve ? std::int64_t{1}
-                            : decl.goalKind == GoalKind::Maintain
-                                ? std::int64_t{2}
-                                : std::int64_t{0};
-      if (const auto rec = varsRecord(arena, core, sym, "goalKind", true))
-        zigzag::expectWritten(arena.link(*rec, dims().values, DimVector::POS,
-                                         arena.makeScalarCell(kindCode)));
-      for (const auto &gc : decl.goalClauses) {
-        if (!gc.condition) continue;
-        const char *field = nullptr;
-        if (gc.kind == GoalClause::Kind::Drop)
-          field = "dropTest";
-        else if (gc.kind == GoalClause::Kind::Succeed)
-          field = "succeedTest";
-        else if (gc.kind == GoalClause::Kind::Holds)
-          field = "holdsTest";
-        if (!field) continue;
-        // `holds believes p(...) [from self]` is a bank query, not a
-        // scalar condition — emitHead cannot lower it and the stub
-        // fallback would mint a vacuous success. Top-level `&`
-        // conjuncts split: belief conjuncts marshal as unification
-        // patterns on a holdsBelief container's +d.step, the scalar
-        // remainder lowers as holdsTest, and the monitor rung ANDs
-        // the two under one substitution env. A `?name` the patterns
-        // capture becomes a holdsTest parameter, so the remainder
-        // reads the fact's bound value; a remainder name nothing
-        // captures refuses through the scalar emitter's ordinary
-        // path. A non-self scope names a remote bank the turn cannot
-        // reach — refused, not silently held.
-        const Expr *condition = gc.condition.get();
-        if (gc.kind == GoalClause::Kind::Holds) {
-          std::vector<const Expr *> beliefs;
-          std::vector<const Expr *> scalars;
-          const std::function<void(const Expr &)> peel = [&](const Expr &e) {
-            if (e.kind == ExprKind::Believes) {
-              beliefs.push_back(&e);
-              return;
-            }
-            if (e.kind == ExprKind::Binary && e.text == "&") {
-              for (const auto &c : e.children)
-                if (c) peel(*c);
-              return;
-            }
-            scalars.push_back(&e);
-          };
-          peel(*condition);
-          if (!beliefs.empty()) {
-            const auto container = arena.makeCell("holdsBeliefs");
-            for (const Expr *bexpr : beliefs) {
-              const auto &query = *bexpr;
-              if (query.scope) {
-                const bool local =
-                    query.scope->kind == ExprKind::Identifier &&
-                    (query.scope->text == "self" || query.scope->text == "0");
-                if (!local) {
-                  errors.push_back(Diagnostic{
-                      DiagnosticCode::InvalidDeclaration,
-                      "holds believes ... from <peer> queries a remote "
-                      "bank the turn cannot evaluate",
-                      query.scope->loc});
-                  return;
-                }
-              }
-              if (query.children.empty()) {
-                errors.push_back(Diagnostic{DiagnosticCode::InvalidDeclaration,
-                                            "holds believes carries no term",
-                                            query.loc});
-                return;
-              }
-              auto pattern = marshalPattern(*query.children.front());
-              if (!pattern) {
-                errors.push_back(pattern.error());
-                return;
-              }
-              // +d.step is the membership dim. A pattern's own arguments
-              // hang off its +d.grab, so +d.grab would splice them into
-              // the container's rank as apparent sibling patterns.
-              zigzag::expectWritten(
-                  arena.link(zigzag::rankTail(arena, container, dims().step),
-                             dims().step, DimVector::POS, *pattern));
-            }
-            if (const auto rec =
-                    varsRecord(arena, core, sym, "holdsBelief", true))
-              zigzag::expectWritten(
-                  arena.link(*rec, dims().values, DimVector::POS, container));
-          }
-          if (scalars.empty()) continue;
-          // A leftover scalar half is an ordinary holdsTest — the
-          // peeled conjuncts re-join under `&` so emitHead sees one
-          // expression. Names a `?var` captures ride as extra params
-          // after the goal's own: the monitor rung's unification env
-          // fills them positionally, so the scalar half sees the
-          // fact's bound value, not just the belief's existence.
-          auto hparams        = paramsOf(decl, name);
-          const auto declared = [&](std::string_view want) {
-            for (const auto &p : hparams)
-              if (p.name == want) return true;
-            return false;
-          };
-          // A `?name` argument's fragment type is the predicate's
-          // declared type at that position — the same `expected` the
-          // checker's term() binds the name at — looked up per
-          // argument index as the pattern tree walks. A capture whose
-          // type cannot be derived refuses the clause rather than
-          // minting an untyped param the scalar lowerer rejects.
-          const std::function<bool(const Expr &)> collect =
-              [&](const Expr &term) -> bool {
-            const auto sig = signatures.find(term.text);
-            for (std::size_t i = 0; i < term.children.size(); ++i) {
-              const auto &arg = *term.children[i];
-              if (arg.kind == ExprKind::LogicVariable) {
-                if (arg.text == "_") continue;
-                if (declared(arg.text)) continue;
-                Type type{};
-                if (sig != signatures.end() && i < sig->second.size())
-                  type = sig->second[i].type;
-                if (type.name.empty()) {
-                  errors.push_back(Diagnostic{
-                      DiagnosticCode::InvalidDeclaration,
-                      std::format(
-                          "captured name '{}' has no declared predicate "
-                          "argument type at {} position {}",
-                          arg.text, term.text, i),
-                      arg.loc});
-                  return false;
-                }
-                hparams.push_back(Parameter{.name = std::string{arg.text},
-                                            .type = std::move(type),
-                                            .loc  = arg.loc});
-                continue;
-              }
-              if ((arg.kind == ExprKind::Term ||
-                   arg.kind == ExprKind::Record) &&
-                  !collect(arg))
-                return false;
-            }
-            return true;
-          };
-          for (const Expr *bexpr : beliefs)
-            for (const auto &c : bexpr->children)
-              if (c &&
-                  (c->kind == ExprKind::Term || c->kind == ExprKind::Record) &&
-                  !collect(*c))
-                return;
-          const Expr *remainder = scalars.front();
-          Expr rebuilt;
-          if (scalars.size() > 1) {
-            rebuilt.kind = ExprKind::Binary;
-            rebuilt.text = "&";
-            rebuilt.loc  = condition->loc;
-            for (const Expr *s : scalars)
-              rebuilt.children.push_back(cloneExpr(*s));
-            remainder = &rebuilt;
-          }
-          auto head = emitHead(decl, *remainder, hparams,
-                               std::format("{}:holdsTest", label(name)),
-                               Type{"()"}, true);
-          if (!head) {
-            errors.push_back(head.error());
-            return;
-          }
-          if (const auto rec = varsRecord(arena, core, sym, "holdsTest", true))
-            zigzag::expectWritten(
-                arena.link(*rec, dims().values, DimVector::POS, *head));
-          continue;
-        }
-        // drop/succeed conditions are pure scalar tests — emitHead
-        // direct so an unlowerable condition refuses instead of
-        // stubbing `true`.
-        auto head = emitHead(decl, *condition, paramsOf(decl, name),
-                             std::format("{}:{}", label(name), field),
-                             Type{"()"}, true);
-        if (!head) {
-          errors.push_back(head.error());
-          return;
-        }
-        if (const auto rec = varsRecord(arena, core, sym, field, true))
-          zigzag::expectWritten(
-              arena.link(*rec, dims().values, DimVector::POS, *head));
-      }
+      if (!insideAgent && !zigzag::present(image.agentCell))
+        waitingGoals_.emplace_back(&decl, sym);
+      else
+        lowerGoalTests(decl, sym);
     }
     for (const auto &member : decl.members) lowerDecl(member, insideAgent);
     return;
@@ -4111,10 +4213,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // the value-holder the bindings table names state-side — a member
     // fragment's Value op reads and writes the holder's content at
     // run time, so `x :=` lands in the durable record, never a
-    // compile-time snapshot. A non-literal initializer can't mint a
-    // value; the holder stands empty (reads fault honestly) and the
-    // name files under stubbed so the image's degraded surface stays
-    // truthful.
+    // compile-time snapshot. A computed starting value is not here: the
+    // agent's creation, or the first def that reads it, writes it
+    // (desugar's kStartFields).
     const auto rec =
         varsRecord(arena, core, zigzag::toWire(memberAgent()), name, true);
     if (!rec) {
@@ -4130,28 +4231,13 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
     // a repoint would orphan the cell the fragment bindings resolved.
     marks().markVarSlot(arena, holder);
     if (decl.initializer) {
-      const auto &init      = *decl.initializer;
-      const auto notLowered = [&] {
-        image.unlowered.push_back(
-            {.in    = decl.kind,
-             .why   = {DiagnosticCode::InvalidDeclaration,
-                       std::format("the field '{}' starts with a computed "
-                                     "value; give it a literal, and set it in "
-                                     "'on Initialize'",
-                                   name),
-                       init.loc},
-             .field = name});
-      };
+      const auto &init = *decl.initializer;
       switch (init.kind) {
       case ExprKind::Integer:
       case ExprKind::Float:
       case ExprKind::Unary:
-        if (const auto number = literalNumber(init)) {
+        if (const auto number = literalNumber(init))
           core.writeValue(holder, 0, std::nullopt, *number);
-          break;
-        }
-        image.stubbed.push_back(name);
-        notLowered();
         break;
       case ExprKind::String:
         core.writeValue(holder, 0, std::nullopt, CellValue{init.text});
@@ -4161,6 +4247,12 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
         // read tells with IsAbsent and fails on.
         core.writeValue(holder, 0, std::nullopt,
                         CellValue{zigzag::vortex::Absent{}});
+        break;
+      case ExprKind::Call:
+        // agent_cell(), the one call that desugar leaves here.
+        if (const auto agent = memberAgent())
+          core.writeValue(holder, 0, std::nullopt,
+                          CellValue{zigzag::vortex::CellReference{*agent}});
         break;
       case ExprKind::Static:
         // §5.5's staged seed: the operand defers to the member-walk
@@ -4176,22 +4268,9 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
                           .closed  = {}});
         break;
       default:
-        if (makesLiteral(init)) {
-          auto place   = std::make_unique<Expr>();
-          place->kind  = ExprKind::Identifier;
-          place->text  = name;
-          place->loc   = init.loc;
-          auto assign  = std::make_unique<Expr>();
-          assign->kind = ExprKind::Binary;
-          assign->text = ":=";
-          assign->loc  = init.loc;
-          assign->children.push_back(std::move(place));
-          assign->children.push_back(cloneExpr(init));
-          startingValues_.push_back(std::move(assign));
-          break;
-        }
-        image.stubbed.push_back(name);
-        notLowered();
+        refuse(decl, std::format("the field '{}' has no starting value that "
+                                 "can be kept",
+                                 name));
         break;
       }
     }
@@ -4206,27 +4285,10 @@ void Lowerer::lowerDecl(const Decl &decl, bool insideAgent) {
   }
 }
 
-/// The signature a `def` publishes: every one is typed.
-zigzag::vortex::abi::Signature signatureOf(const Decl &method) {
-  zigzag::vortex::abi::Signature out;
-  for (const auto &parameter : method.parameters)
-    out.parameters.push_back(
-        {.type = publishedType(parameter.type), .several = false});
-  if (!method.result) {
-    out.count = zigzag::vortex::abi::AnswerCount::Any;
-  } else {
-    // A def's answer count is `One` unless it has no result, which is `Any`.
-    // An empty-or-value answer is an emptiable place in VAgent, not an Opt
-    // type: import signatures write that case with `?`, and no VAgent
-    // declaration publishes one here.
-    out.answer = publishedType(*method.result);
-  }
-  return out;
-}
-
 /// The checker's catalogs, not modules: an import of one adds no callee.
 bool isCatalogImport(const std::string_view path) {
-  return path == "std:agent" || path == "std:goal" || path == "std:meta";
+  return path == "std:agent" || path == "std:goal" || path == "std:meta" ||
+         path == "std:opcode";
 }
 
 /// What an agent takes an export that publishes no signature for: any values
@@ -4248,8 +4310,36 @@ published(const zigzag::vortex::abi::ImportTarget &target) {
              : target.signature;
 }
 
-/// The callee of an imported name. A call takes one answer, typed: under the
-/// signature the import wrote, or else the one the export publishes.
+/// An export the checker types by @p signature.
+ImportedExport signedExport(zigzag::vortex::abi::Signature signature,
+                            const bool predicate, const bool pure) {
+  return {.parameters =
+              std::vector<Type>(signature.parameters.size(), Type{"Any", {}}),
+          .result       = Type{"Any", {}},
+          .pure         = pure,
+          .predicate    = predicate,
+          .otherArities = {},
+          .signature    = std::move(signature)};
+}
+
+/// Whether the module current at @p path exports @p name as something nothing
+/// calls.
+bool exportsData(const zigzag::vortex::VortexVM &vm, const std::string &path,
+                 const std::string &name) {
+  namespace abi   = zigzag::vortex::abi;
+  const auto dims = abi::findModuleDimensions(vm.core());
+  const auto module =
+      dims ? abi::findModuleByPath(vm.core(), path) : std::optional<CellRef>{};
+  if (!module) return false;
+  const auto info = abi::readModuleInfo(vm, *dims, *module);
+  return info && std::ranges::any_of(info->exports, [&](const auto &each) {
+           return each.key == abi::ExportKey{name} &&
+                  each.kind == abi::SymbolKind::Data;
+         });
+}
+
+} // namespace
+
 zigzag::vortex::abi::Result<zigzag::vortex::abi::BoundImport>
 importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
              const std::string &path, zigzag::vortex::abi::ImportedName symbol,
@@ -4288,29 +4378,82 @@ importTarget(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
        .caller         = caller});
 }
 
-/// An export the checker types by @p signature.
-ImportedExport signedExport(zigzag::vortex::abi::Signature signature,
-                            const bool predicate, const bool pure) {
-  return {.parameters =
-              std::vector<Type>(signature.parameters.size(), Type{"Any", {}}),
-          .result       = Type{"Any", {}},
-          .pure         = pure,
-          .predicate    = predicate,
-          .otherArities = {},
-          .signature    = std::move(signature)};
+zigzag::vortex::abi::Signature
+publishedSignature(const std::span<const Type> parameters,
+                   const std::optional<Type> &result) {
+  zigzag::vortex::abi::Signature out;
+  for (const auto &type : parameters)
+    out.parameters.push_back({.type = publishedType(type), .several = false});
+  if (!result) {
+    out.count = zigzag::vortex::abi::AnswerCount::Any;
+  } else {
+    // A def's answer count is `One` unless it has no result, which is `Any`.
+    // An empty-or-value answer is an emptiable place in VAgent, not an Opt
+    // type: import signatures write that case with `?`, and no VAgent
+    // declaration publishes one here.
+    out.answer = publishedType(*result);
+  }
+  return out;
 }
 
-} // namespace
+void finishImage(zigzag::vortex::VortexCore &core, zigzag::vortex::VortexVM &vm,
+                 LoweredImage &image) {
+  // The Initializer's graph (module.hpp): one status op and its Halt. An
+  // agent's creation runs in its first turn, where the executor interprets
+  // the $create steps the VM cannot run, so the ABI initializer only
+  // reports that the image is whole.
+  auto &arena       = core.arena();
+  const auto truth  = arena.makeScalarCell(true);
+  const auto status = arena.makeScalarCell(false);
+  image.initializer = vm.mintOpcode(OpcodeKind::Eq, "vagent:init");
+  core.bindInput(image.initializer, truth);
+  core.bindInput(image.initializer, truth);
+  core.bindOutput(image.initializer, status);
+  const auto halt = vm.mintOpcode(OpcodeKind::Halt, "vagent:init-halt");
+  zigzag::expectWritten(
+      arena.link(image.initializer, core.dims().spin, DimVector::POS, halt));
+  image.ops.push_back(image.initializer);
+  image.ops.push_back(halt);
+  // The op record genesis (b) re-registers from rides the declaration
+  // table, so it is a module cell: an instance image carries its own
+  // record, naming the image's ops (module.hpp). By reference: the
+  // registration's home record links the image record directly, and a
+  // cell has one -d.values end.
+  image.imageRecord = writeProgramImage(core, image.ops);
+  if (const auto rec =
+          varsRecord(arena, core, image.declarations, "imageRecord", true))
+    zigzag::expectWritten(arena.link(*rec, core.dims().values, DimVector::POS,
+                                     refCell(arena, core, image.imageRecord)));
+}
 
 ImportResolver moduleImports(const zigzag::vortex::VortexVM &vm) {
   return [&vm](const std::string_view path,
                const zigzag::vortex::abi::ImportedName &imported)
              -> std::expected<ImportedExport, std::string> {
     const auto &key = imported.name;
-    auto target     = zigzag::vortex::abi::findImportTarget(
+    auto shared     = sharedDeclarations(vm.core(), std::string{path}, key);
+    if (!shared) return std::unexpected(shared.error());
+    if (!shared->empty()) {
+      if (imported.local != key || !imported.signature.empty())
+        return std::unexpected(
+            std::format("{} is a declaration, which keeps its name and its "
+                        "types; import it as {} alone",
+                        key, key));
+      ImportedExport out;
+      out.declarations = std::move(*shared);
+      return out;
+    }
+    auto target = zigzag::vortex::abi::findImportTarget(
         vm, std::string{path}, zigzag::vortex::abi::ExportKey{key},
         "this agent");
-    if (!target) return std::unexpected(target.error().message);
+    if (!target)
+      return std::unexpected(
+          exportsData(vm, std::string{path}, key)
+              ? std::format("{} is no 'def'; of the other declarations, "
+                            "events, records, predicates, questions and "
+                            "capacities can be imported",
+                            key)
+              : target.error().message);
     if (!imported.signature.empty()) {
       auto signature = zigzag::vortex::abi::parseSignature(imported.signature);
       if (!signature) return std::unexpected(signature.error());
@@ -4368,6 +4511,16 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
   }
   if (fragmentInfo)
     lowerer.infos.insert(fragmentInfo->begin(), fragmentInfo->end());
+  lowerer.readsTemplates_ =
+      std::ranges::any_of(
+          program.imports,
+          [](const Import &imported) { return imported.path == "std:meta"; }) &&
+      (std::ranges::any_of(
+           program.declarations,
+           [](const Decl &decl) { return declReadsTemplates(decl); }) ||
+       std::ranges::any_of(lowerer.fragments, [](const auto &entry) {
+         return exprReadsTemplates(entry.second.body.body.get());
+       }));
   lowerer.image.programRoot = core.home();
   lowerer.image.path = program.module.value_or(std::string{kUnnamedModulePath});
   lowerer.image.declarations = core.arena().makeCell(lowerer.image.path);
@@ -4375,7 +4528,6 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
   (void)declarationDim(core);
   for (const auto &imported : program.imports) {
     lowerer.image.imports.push_back(imported.path);
-    if (imported.path == "std:meta") lowerer.metaImported_ = true;
     if (isCatalogImport(imported.path)) continue;
     // A module import (OAF-23): each name a callee on this core, linked to
     // the module's dependency when the image is built.
@@ -4409,6 +4561,7 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
   }
   lowerer.prepareTables();
   for (const auto &decl : program.declarations) lowerer.lowerDecl(decl, false);
+  lowerer.lowerWaitingGoals();
   // §5.5's deferred evals run once the walk ends: every member `def`
   // head carries its body by then, so `static` calls and
   // `var` seeds evaluate order-independently against the full image.
@@ -4426,43 +4579,23 @@ lowerProgram(const Program &source, zigzag::vortex::VortexCore &core,
       lowerer.errors = std::move(drained.error());
   if (!lowerer.errors.empty())
     return std::unexpected(std::move(lowerer.errors));
-  auto &image   = lowerer.image;
+  auto &image = lowerer.image;
+  for (const auto &decl : source.declarations)
+    if (isShared(decl.kind))
+      if (const auto cells = declarationCells(core, decl))
+        image.shared.emplace(decl.name, *cells);
   image.ops     = lowerer.compiler.programOps();
   image.methods = std::move(lowerer.exportedMethods);
   for (const auto &decl : program.declarations)
     for (const auto &member : decl.members)
-      if (member.kind == DeclKind::Method)
-        image.signatures.emplace(member.name, signatureOf(member));
-  // The Initializer's graph (module.hpp): one status op and its Halt. An
-  // agent's creation runs in its first turn, where the executor interprets
-  // the $create steps the VM cannot run, so the ABI initializer only
-  // reports that the image is whole.
-  {
-    auto &arena       = core.arena();
-    const auto truth  = arena.makeScalarCell(true);
-    const auto status = arena.makeScalarCell(false);
-    image.initializer = vm.mintOpcode(OpcodeKind::Eq, "vagent:init");
-    core.bindInput(image.initializer, truth);
-    core.bindInput(image.initializer, truth);
-    core.bindOutput(image.initializer, status);
-    const auto halt = vm.mintOpcode(OpcodeKind::Halt, "vagent:init-halt");
-    zigzag::expectWritten(
-        arena.link(image.initializer, core.dims().spin, DimVector::POS, halt));
-    image.ops.push_back(image.initializer);
-    image.ops.push_back(halt);
-  }
-  // The op record genesis (b) re-registers from rides the declaration
-  // table, so it is a module cell: an instance image carries its own
-  // record, naming the image's ops (module.hpp). By reference: the
-  // registration's home record links the image record directly, and a
-  // cell has one -d.values end.
-  image.imageRecord =
-      writeProgramImage(core, image.ops, lowerer.compiler.imageFloor());
-  if (const auto rec = varsRecord(core.arena(), core, image.declarations,
-                                  "imageRecord", true))
-    zigzag::expectWritten(
-        core.arena().link(*rec, core.dims().values, DimVector::POS,
-                          refCell(core.arena(), core, image.imageRecord)));
+      if (decl.kind == DeclKind::Agent && member.kind == DeclKind::Method)
+        image.signatures.emplace(
+            member.name,
+            publishedSignature(member.parameters |
+                                   std::views::transform(&Parameter::type) |
+                                   std::ranges::to<std::vector>(),
+                               member.result));
+  finishImage(core, vm, image);
   return std::move(lowerer.image);
 }
 

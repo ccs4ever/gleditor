@@ -237,7 +237,7 @@ bool Vlog::isUnbound(const CellRef ref) const noexcept {
   const auto cell       = deref(ref);
   const bool onVarsRank = m.linked(cell, vars, DimVector::NEG).has_value() ||
                           m.linked(cell, vars, DimVector::POS).has_value();
-  return onVarsRank && m.contentOf(cell).empty() &&
+  return onVarsRank && m.textOf(cell).empty() &&
          xanadu::ValueKind::None == m.valueKindOf(cell);
 }
 

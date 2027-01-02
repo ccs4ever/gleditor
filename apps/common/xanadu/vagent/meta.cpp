@@ -162,11 +162,15 @@ mintMetaBindSet(zigzag::ArenaManifold &arena, VortexCore &core,
              static_cast<std::int64_t>(zigzag::vortex::maximumInputCount(in)));
     }
     if (vagentImpure(row.kind)) append(impureTail, ordinal);
-    // Host-call Nops: one (Nop, in, 1) row per admitted input count. A BIND or
-    // RESOLVE of a whole register has a row of its own too.
-    for (std::size_t inputs = 0; inputs <= kHostCallMaxInputs; ++inputs)
-      if (vagentHostCallShape(row.kind, inputs, 1) ||
-          vagentWholeRegisterShape(row.kind, inputs, 1)) {
+    // A read of a link takes one operand less than a write of it.
+    if (vagentReadsLink(row.kind, kLinkReadInputs)) {
+      append(tableTail, ordinal);
+      append(tableTail, static_cast<std::int64_t>(kLinkReadInputs));
+      append(tableTail, out.fixed);
+    }
+    // Host-call Nops: one (Nop, in, 1) row per admitted input count.
+    if (row.kind == OpcodeKind::Nop)
+      for (std::size_t inputs = 0; inputs <= kHostCallMaxInputs; ++inputs) {
         append(tableTail, ordinal);
         append(tableTail, static_cast<std::int64_t>(inputs));
         append(tableTail, 1);
@@ -651,6 +655,9 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
   // The operands a row says must be computed, checked once every visited op's
   // outputs are known.
   std::set<CellRef> computed;
+  /// The cells that a four-input Value fills, each with what it fills them
+  /// from: computed when that is.
+  std::vector<std::pair<CellRef, CellRef>> filled;
   std::vector<std::pair<CellRef, std::int64_t>> mustBeComputed;
   while (!frontier.empty()) {
     const auto op = frontier.front();
@@ -668,30 +675,48 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
                           zigzag::vortex::opcodeInfo(zigzag::vortex::lastOpcode)
                               .identifier)};
     const auto shape = arity.find(*ordinal);
-    if (shape == arity.end())
-      return {false, std::format("validate: op kind {} absent from the arity "
-                                 "table",
-                                 *ordinal)};
+    const bool trusted =
+        options.compiled && vagentCompiles(static_cast<OpcodeKind>(*ordinal));
+    if (shape == arity.end() && !trusted)
+      return {false,
+              std::format(
+                  "validate: op kind {} ({}) absent from the arity "
+                  "table",
+                  *ordinal,
+                  zigzag::vortex::opcodeInfo(static_cast<OpcodeKind>(*ordinal))
+                      .identifier)};
     const auto opKind     = static_cast<OpcodeKind>(*ordinal);
     const auto inCells    = core_.inputsOf(op);
     const auto outCells   = core_.outputsOf(op);
     const auto variadic   = variadicShape.find(*ordinal);
-    const bool arityMatch = std::ranges::any_of(
-        shape->second, [&](const std::pair<std::size_t, std::size_t> &p) {
-          const auto [minIn, wantOut] = p;
-          const bool inputsFit =
-              variadic == variadicShape.end()
-                  ? inCells.size() == minIn
-                  : inCells.size() >= minIn &&
-                        inCells.size() <= variadic->second.maxInputs &&
-                        (inCells.size() - minIn) % variadic->second.stride == 0;
-          return inputsFit && outCells.size() == wantOut;
-        });
+    const bool arityMatch =
+        trusted ||
+        std::ranges::any_of(
+            shape->second, [&](const std::pair<std::size_t, std::size_t> &p) {
+              const auto [minIn, wantOut] = p;
+              const bool inputsFit =
+                  variadic == variadicShape.end()
+                      ? inCells.size() == minIn
+                      : inCells.size() >= minIn &&
+                            inCells.size() <= variadic->second.maxInputs &&
+                            (inCells.size() - minIn) %
+                                    variadic->second.stride ==
+                                0;
+              return inputsFit && outCells.size() == wantOut;
+            });
     if (!arityMatch)
       return {false, std::format("validate: op kind {} wing arity differs "
                                  "from the table",
                                  *ordinal)};
     for (const auto output : outCells) computed.insert(output);
+    if (opKind == OpcodeKind::Value && inCells.size() == 4)
+      filled.emplace_back(inCells[0], inCells[3]);
+    // A reference to a head, as a code literal's value is, is no number.
+    if (opKind == OpcodeKind::Value && inCells.size() == 4)
+      if (const auto head = arena.handleTarget(inCells[3]);
+          head && arena.contains(*head) &&
+          arena.linked(*head, binds_.dims.entry, Posward))
+        computed.insert(inCells[3]);
     if (const auto at =
             zigzag::vortex::opcodeInfo(static_cast<OpcodeKind>(*ordinal))
                 .computedOperand;
@@ -708,8 +733,11 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
         opKind == OpcodeKind::Value &&
         (inCells.size() == 1 ||
          (inCells.size() == 4 && internalCells.contains(inCells[0])));
-    if (options.expectPure && impure.contains(*ordinal) && !internalValueCopy)
-      return {false, "validate: impure op in a pure-flagged fragment"};
+    if (options.expectPure && impure.contains(*ordinal) && !internalValueCopy &&
+        !vagentReadsLink(opKind, inCells.size()))
+      return {false,
+              std::format("validate: impure op in a pure-flagged fragment ({})",
+                          zigzag::vortex::opcodeInfo(opKind).identifier)};
 
     const auto enqueue =
         [&](CellRef target) -> std::optional<MetaValidateReport> {
@@ -750,8 +778,16 @@ MetaValidateReport MetaRuntime::validate(CellRef graphRootCell,
       if (const auto fail = enqueue(inCells.back())) return *fail;
     }
   }
+  for (bool grew = !mustBeComputed.empty(); grew;) {
+    grew = false;
+    for (const auto &[cell, from] : filled)
+      if (computed.contains(from)) grew |= computed.insert(cell).second;
+  }
   for (const auto &[operand, ordinal] : mustBeComputed)
-    if (!computed.contains(operand))
+    if (!computed.contains(operand) ||
+        std::ranges::any_of(filled, [&](const auto &fill) {
+          return fill.first == operand && !computed.contains(fill.second);
+        }))
       return {false,
               std::format(
                   "validate: {} operand is a constant, which would "
@@ -1741,7 +1777,7 @@ MetaRuntime::tryNextPlan(CellRef intention, std::size_t whereFuel,
   if (const auto held = varsRecord(intention, "owner", /*mint=*/false))
     if (arena.linked(*held, core_.dims().values, Posward))
       zigzag::expectWritten(arena.unlink(*held, core_.dims().values, Posward));
-  if (owner != noCell) setIntentionRef(intention, "owner", owner);
+  if (owner) setIntentionRef(intention, "owner", *owner);
   if (const auto name = varsRecord(intention, "bodyName", /*mint=*/true)) {
     if (arena.linked(*name, core_.dims().values, Posward))
       zigzag::expectWritten(arena.unlink(*name, core_.dims().values, Posward));
@@ -3581,7 +3617,8 @@ MetaRuntime::collectCoveredOps(CellRef head) const {
   return std::vector<CellRef>(reachableOps.begin(), reachableOps.end());
 }
 
-std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
+std::expected<CellRef, std::string>
+MetaRuntime::registerCode(CellRef head, const bool compiled) {
   const auto reg = registration(head);
   if (reg == "committed" || reg == "pending") {
     return head;
@@ -3601,8 +3638,9 @@ std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
   const auto entry = arena().linked(head, binds_.dims.entry, Posward);
   if (!entry) return std::unexpected("register: missing entry");
   const auto sig = signatureOf(head);
-  const auto val =
-      validate(head, {.runReachable = true, .expectPure = sig.pure});
+  const auto val = validate(
+      head,
+      {.runReachable = true, .expectPure = sig.pure, .compiled = compiled});
   if (!val.ok) {
     if (arena().contains(head) && !imageRef(head)) {
       if (const auto rec = varsRecord(head, "$validate_error", /*mint=*/true)) {
@@ -3682,6 +3720,13 @@ std::expected<CellRef, std::string> MetaRuntime::registerCode(CellRef head) {
   }
 
   return head;
+}
+
+void MetaRuntime::giveToModule(const CellRef head) {
+  for (const auto dim : {binds_.dims.kindRegistered, binds_.dims.code})
+    if (zigzag::present(dim)) unlinkRank(head, dim);
+  if (arena().linked(head, binds_.dims.recipe, Posward))
+    zigzag::expectWritten(arena().unlink(head, binds_.dims.recipe, Posward));
 }
 
 std::expected<std::vector<CellRef>, std::string>
@@ -3965,13 +4010,6 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
   const auto &dims = core_.dims();
   if (!arena.contains(spec)) return std::nullopt;
 
-  const auto head  = arena.makeCell();
-  const auto label = arena.textOf(spec);
-  if (!label.empty()) {
-    zigzag::expectWritten(
-        arena.link(head, dims.name, Posward, arena.makeCell(label)));
-  }
-
   // The spec names its cells by reference cells: an integer is never a
   // cell, so a number in a cell field names nothing.
   const auto referent = [&](CellRef value) -> std::optional<CellRef> {
@@ -3979,38 +4017,60 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
     if (!target || !arena.contains(*target)) return std::nullopt;
     return target;
   };
-  const auto entryVal = varOf(spec, "entry");
-  if (!entryVal) return std::nullopt;
-  const auto entryRef = referent(*entryVal);
-  if (!entryRef) return std::nullopt;
-  const CellRef entryOp = *entryRef;
-  zigzag::expectWritten(arena.link(head, binds_.dims.entry, Posward, entryOp));
+  const auto named = [&](std::string_view field) -> std::optional<CellRef> {
+    const auto value = varOf(spec, field);
+    return value ? referent(*value) : std::nullopt;
+  };
+  const auto entry = named("entry");
+  if (!entry) return std::nullopt;
 
-  std::vector<CellRef> specParams;
-  if (const auto pFirst = arena.linked(spec, dims.grab, Posward)) {
-    for (const auto p : zigzag::rank(arena, *pFirst, dims.step)) {
-      specParams.push_back(p);
+  FragmentParts parts{.label    = std::string{arena.textOf(spec)},
+                      .head     = std::nullopt,
+                      .entry    = *entry,
+                      .result   = named("result_slot").value_or(*entry),
+                      .produced = named("produced_slot").value_or(*entry),
+                      .params   = {},
+                      .refs     = {},
+                      .locals   = {}};
+  if (const auto type = varOf(spec, "result_type"))
+    parts.resultType = arena.textOf(*type);
+  if (const auto pure = varOf(spec, "pure"))
+    parts.pure = arena.asInt64(*pure).value_or(0) != 0;
+  if (const auto closed = varOf(spec, "closed"))
+    parts.closed = arena.asInt64(*closed).value_or(1) != 0;
+  if (const auto first = arena.linked(spec, dims.grab, Posward))
+    for (const auto param : zigzag::rank(arena, *first, dims.step)) {
+      const auto type = arena.linked(param, dims.values, Posward);
+      parts.params.push_back(
+          {.name = std::string{arena.textOf(param)},
+           .type = type ? std::string{arena.textOf(*type)} : "Any"});
     }
-  }
+  if (const auto first = arena.linked(spec, binds_.dims.refs, Posward))
+    for (const auto ref : zigzag::rank(arena, *first, dims.step)) {
+      // A spec's ref entry names its cell by reference.
+      const auto cell = referent(ref);
+      if (!cell) continue;
+      const auto text = [&](const DimRef dim) -> std::optional<std::string> {
+        const auto at = arena.linked(ref, dim, Posward);
+        return at ? std::optional{std::string{arena.textOf(*at)}}
+                  : std::nullopt;
+      };
+      parts.refs.push_back(
+          {.cell = *cell, .name = text(dims.name), .role = text(dims.grab)});
+    }
+  return buildFragment(parts);
+}
 
-  CellRef resultSlot = entryOp;
-  if (const auto r = varOf(spec, "result_slot"))
-    if (const auto slot = referent(*r)) resultSlot = *slot;
-  CellRef producedSlot = entryOp;
-  if (const auto p = varOf(spec, "produced_slot"))
-    if (const auto slot = referent(*p)) producedSlot = *slot;
-  std::string resultType = "()";
-  if (const auto rt = varOf(spec, "result_type")) {
-    resultType = arena.textOf(*rt);
-  }
-  std::int64_t pureVal = 0;
-  if (const auto pu = varOf(spec, "pure")) {
-    pureVal = arena.asInt64(*pu).value_or(0);
-  }
-  std::int64_t closedVal = 1;
-  if (const auto cl = varOf(spec, "closed")) {
-    closedVal = arena.asInt64(*cl).value_or(1);
-  }
+CellRef MetaRuntime::buildFragment(const FragmentParts &parts) {
+  auto &arena      = core_.arena();
+  const auto &dims = core_.dims();
+
+  const auto head = parts.head ? *parts.head : arena.makeCell();
+  if (!parts.label.empty())
+    zigzag::expectWritten(
+        arena.link(head, dims.name, Posward, arena.makeCell(parts.label)));
+  zigzag::expectWritten(
+      arena.link(head, binds_.dims.entry, Posward, parts.entry));
 
   // The descriptor follows the fragment schema (fragment.hpp): every field
   // record hangs on its own dimension, and the caller-bindable signature is
@@ -4048,29 +4108,25 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
   };
 
   const auto resRec =
-      field(dims.fragmentResult, resultSlot, "d.fragment-result");
-  aLink(resRec, dims.name, aCell(arena.makeCell(resultType)), "d.name");
-  field(dims.fragmentProduced, producedSlot, "d.fragment-produced");
-  field(fdims.pure, aCell(arena.makeScalarCell(pureVal != 0)),
+      field(dims.fragmentResult, parts.result, "d.fragment-result");
+  aLink(resRec, dims.name, aCell(arena.makeCell(parts.resultType)), "d.name");
+  field(dims.fragmentProduced, parts.produced, "d.fragment-produced");
+  field(fdims.pure, aCell(arena.makeScalarCell(parts.pure)),
         fragmentPureDimensionName);
-  field(fdims.closed, aCell(arena.makeScalarCell(closedVal != 0)),
+  field(fdims.closed, aCell(arena.makeScalarCell(parts.closed)),
         fragmentClosedDimensionName);
-  field(
-      fdims.arity,
-      aCell(arena.makeScalarCell(static_cast<std::int64_t>(specParams.size()))),
-      fragmentArityDimensionName);
+  field(fdims.arity,
+        aCell(arena.makeScalarCell(
+            static_cast<std::int64_t>(parts.params.size()))),
+        fragmentArityDimensionName);
 
-  struct SpecParam {
-    std::string name;
-    std::string type;
-  };
-  std::vector<SpecParam> params;
-  for (const auto p : specParams) {
-    std::string pType = "Any";
-    if (const auto tCell = arena.linked(p, dims.values, Posward))
-      pType = arena.textOf(*tCell);
-    params.push_back({std::string(arena.textOf(p)), pType});
+  // What the body reads after a call, for RunCall to keep.
+  for (CellRef last = descriptor; const auto local : parts.locals) {
+    aLink(last, fdims.locals, local, zigzag::vortex::bodyLocalsDimensionName);
+    last = local;
   }
+
+  const auto &params = parts.params;
   for (const auto &param : params) {
     const auto rec = field(fdims.param, aCell(arena.makeCell(param.type)),
                            fragmentParamDimensionName);
@@ -4093,27 +4149,6 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
     paramTail = cell;
   }
 
-  struct RefItem {
-    CellRef cell;
-    std::optional<std::string> name;
-    std::optional<std::string> role;
-  };
-  std::vector<RefItem> refItems;
-  if (const auto rFirst = arena.linked(spec, binds_.dims.refs, Posward)) {
-    for (const auto r : zigzag::rank(arena, *rFirst, dims.step)) {
-      // A spec's ref entry names its cell by reference.
-      if (const auto cell = referent(r)) {
-        std::optional<std::string> rName;
-        if (const auto nCell = arena.linked(r, dims.name, Posward))
-          rName = arena.textOf(*nCell);
-        std::optional<std::string> rRole;
-        if (const auto gCell = arena.linked(r, dims.grab, Posward))
-          rRole = arena.textOf(*gCell);
-        refItems.push_back({*cell, rName, rRole});
-      }
-    }
-  }
-
   // Recipe members: a member naming a cell is a reference cell, which promote
   // relocates by what it names; a tuple's direction is a number, and its
   // dimension anchor names the dimension with its name beside it.
@@ -4123,7 +4158,7 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
     recipeMembers.push_back(m);
     return m;
   };
-  for (const auto &item : refItems) member(item.cell);
+  for (const auto &item : parts.refs) member(item.cell);
   for (const auto c : apparatusCells) member(c);
   const auto addTuple = [&](CellRef from, DimRef dim, bool neg, CellRef to,
                             std::string_view dimName) {
@@ -4134,7 +4169,7 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
     recipeMembers.push_back(arena.makeScalarCell(std::int64_t{neg ? -1 : 1}));
     member(to);
   };
-  addTuple(head, binds_.dims.entry, false, entryOp, "d.entry");
+  addTuple(head, binds_.dims.entry, false, parts.entry, "d.entry");
   for (const auto &al : appLinks)
     addTuple(al.from, al.dim, al.neg, al.to, al.dimName);
 
@@ -4149,7 +4184,7 @@ std::optional<CellRef> MetaRuntime::buildFragmentFromSpec(CellRef spec) {
   // The refs inventory holds name-records only (label/call/run/dim). A
   // nameless ref is a reference cell and needs no record.
   std::vector<CellRef> refRecords;
-  for (const auto &item : refItems) {
+  for (const auto &item : parts.refs) {
     if (!item.name) continue;
     const auto rec = arena.makeCell();
     zigzag::expectWritten(arena.link(rec, binds_.dims.ref, Posward, item.cell));

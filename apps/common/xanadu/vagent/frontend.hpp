@@ -18,6 +18,9 @@ struct FrontendLimits {
   ParseLimits parse{};
   ResolveLimits resolve{};
   CheckLimits check{};
+  /// Refuses everything outside the bootstrap subset (subset.hpp), by name and
+  /// place, before the source is read any further.
+  bool subset{false};
 };
 
 // Everything stage 4 leaves for phase 3's emission half: the merged,

@@ -1,0 +1,1554 @@
+module std:compiler:program
+
+import std:goal (upto, many, any, find)
+import std:zigzag as zz
+import std:opcode as vx
+
+// The declarations of a program: what its module holds besides code.
+//
+// `declare_program` takes the program tree, which std:compiler:exprparse read,
+// before its code is checked. It makes the module's declaration table and its
+// agents, each with a cell for every variable it has, and notes on the tree
+// what the code is compiled with: the names around the bodies of each agent,
+// the parameters of each body, and the cells its heads will be in. Each body of
+// code but a def's goes on a rank for the host, which has the other stages
+// compile it: the test and the rest of a handler or a plan, a goal's
+// conditions, an answer, and the terms of what an agent believes.
+//
+// `lower_program` takes the tree again once its code is made, with a table of
+// each agent's defs, each with its head. It puts a symbol in the declaration
+// table for every name in the order they are written, and each handler on the
+// rank of its event, as each plan on its goal's. The host reads the table and
+// builds the
+// module from it. The first agent is the one that a runner starts, and owns the
+// table. The others, which an agent spawns, follow it along +d.agents.
+//
+// A cell is named from another by a reference, not a link, wherever several
+// name it. What a program may not hold here is refused by name before anything
+// is made. This module is written in what it compiles.
+
+agent ProgramLowerer {
+
+  // --- The tree --------------------------------------------------------------
+
+  def kid(n: Cell): Cell { zz.follow(n, "d.grab") }
+
+  def sib(n: Cell): Cell { zz.follow(n, "d.step") }
+
+  def name_of(n: Cell): Str {
+    zz.text_of(zz.follow(n, "d.name")) | ""
+  }
+
+  // The value under `rk` on cur's record-key rank; fails when it has none.
+  def record_of(cur: Cell, rk: Str): Cell {
+    let r := zz.follow(cur, "d.record-key")
+    if zz.text_of(r) == rk then zz.follow(r, "d.values") else record_of(r, rk)
+  }
+
+  // The first agent in the chain from `n` on; fails when there is none.
+  def agent_from(n: Cell): Cell {
+    if zz.text_of(n) == "decl.agent" then n else agent_from(sib(n))
+  }
+
+  // --- What is refused -------------------------------------------------------
+
+  // Why the program is refused, with the place on +d.at; fails when it is not.
+  def refused(first: Cell): Cell {
+    refused_from(first) |
+      refusal(outside_def(first),
+              shown(outside_def(first)) ++ " outside of two agents") |
+      (if agent_from(first) then fail
+       else zz.make_cell(no_agent())) |
+      wrong_from(first, first)
+  }
+
+  def no_lowering(what: Str): Str {
+    "program.vagent has no lowering for " ++ what
+  }
+
+  def no_agent(): Str { no_lowering("a module without an agent") }
+
+  // The first def from n on that is outside of every agent.
+  def outside_def(n: Cell): Cell {
+    if zz.text_of(n) == "decl.fn" then n else outside_def(sib(n))
+  }
+
+  // What there is no lowering for, at n.
+  def refusal(n: Cell, what: Str): Cell { fault(n, no_lowering(what)) }
+
+  def fault(n: Cell, why: Str): Cell {
+    let c := zz.make_cell(why)
+    zz.set_link(c, "d.at", zz.make_cell(zz.text_of(zz.follow(n, "d.at")) | ""))
+    c
+  }
+
+  def refused_from(n: Cell): Cell {
+    refused_here(n) | refused_from(sib(n))
+  }
+
+  def refused_here(n: Cell): Cell {
+    match zz.text_of(n) with {
+      "import" => fail
+      "decl.template" => fail
+      "decl.agent" =>
+        refused_agent(n, agent_from(sib(n))) | refused_from(kid(n))
+      "decl.fn" => refusal(n, refused_def(n))
+      "decl.answer" => refusal(n, refused_def(n))
+      "decl.field" => fail
+      "decl.plan" => fail
+      "decl.belief" => fail
+      "decl.handler" => refusal(n, refused_handler(n))
+      _ => if is_global(n) then refusal(n, refused_shape(n, sib(n)))
+           else refusal(n, shown(n))
+    }
+  }
+
+  // An agent may have no other's name, nor may a def of each: `other` is the
+  // first agent after n.
+  def refused_agent(n: Cell, other: Cell): Cell {
+    let twice := shared_def(kid(n), kid(other)) | zz.make_cell("")
+    if name_of(other) == name_of(n) then refusal(other, "a second " ++ shown(n))
+    else if zz.text_of(twice) != "" then
+      refusal(twice, "a def '" ++ name_of(twice) ++ "' in two agents")
+    else refused_agent(n, agent_from(sib(other)))
+  }
+
+  // The first def among the members from `others` on with the name of one of
+  // those from n on.
+  def shared_def(n: Cell, others: Cell): Cell {
+    if zz.text_of(n) == "decl.fn" & def_named(others, name_of(n)) then
+      def_named(others, name_of(n))
+    else shared_def(sib(n), others)
+  }
+
+  def refused_def(n: Cell): Str {
+    if record_of(n, "effect") then "effect def '" ++ name_of(n) ++ "'"
+    else refused_part(kid(n), name_of(n))
+  }
+
+  // A record, an event or one of the others may have no other's name, nor a
+  // def's: `other` is the first declaration after it. One before it with its
+  // name is refused itself.
+  def refused_shape(n: Cell, other: Cell): Str {
+    if is_global(other) & name_of(other) == name_of(n) then
+      "a second " ++ shown(n)
+    else if zz.text_of(other) == "decl.agent" &
+            def_named(kid(other), name_of(n)) then
+      "a def with the name of " ++ shown(n)
+    else refused_shape(n, sib(other))
+  }
+
+  def is_global(n: Cell): () {
+    zz.text_of(n) == ("decl.record" | "decl.event" | "decl.predicate" |
+                      "decl.question" | "decl.goal")
+    ()
+  }
+
+  def is_shape(n: Cell): () {
+    zz.text_of(n) == ("decl.record" | "decl.event")
+    ()
+  }
+
+  // What a handler is of, where that is no event by its name.
+  def refused_handler(n: Cell): Str {
+    let k := zz.text_of(record_of(n, "trigger"))
+    if k == ("ident" | "term") then fail
+    else "a pattern for the event in 'on " ++ name_of(n) ++ "'"
+  }
+
+  def def_named(n: Cell, name: Str): Cell {
+    if zz.text_of(n) == "decl.fn" & name_of(n) == name then n
+    else def_named(sib(n), name)
+  }
+
+  // What is wrong in the names and types of the declarations from n on.
+  def wrong_from(n: Cell, first: Cell): Cell {
+    wrong_here(n, first) | wrong_from(sib(n), first)
+  }
+
+  def wrong_here(n: Cell, first: Cell): Cell {
+    match zz.text_of(n) with {
+      "decl.agent" => wrong_from(kid(n), first)
+      "decl.record" => wrong_part(kid(n), first, 0)
+      "decl.event" => wrong_part(kid(n), first, 0) | wrong_base(n, first)
+      "decl.field" => wrong_type(n, first, 0) | wrong_start(n) | wrong_member(n)
+      "decl.handler" => wrong_handler(n, first)
+      "decl.predicate" => wrong_part(kid(n), first, 0)
+      "decl.question" => wrong_type(n, first, 0) | wrong_part(kid(n), first, 0)
+      "decl.goal" =>
+        wrong_part(kid(n), first, 0) | wrong_goal(n) | wrong_member(n) |
+          wrong_symbol(n, first)
+      "decl.plan" => wrong_plan(n, first) | wrong_member(n)
+      "decl.answer" =>
+        wrong_type(n, first, 0) | wrong_part(kid(n), first, 0) |
+          wrong_answer(n, first) | wrong_member(n)
+      "decl.fn" =>
+        wrong_type(n, first, 2) | wrong_part(kid(n), first, 1) |
+          wrong_member(n)
+      _ => fail
+    }
+  }
+
+  // The same for the parameters or fields from n on.
+  def wrong_part(n: Cell, first: Cell, place: Int): Cell {
+    zz.text_of(n) == "param"
+    (if named_again(sib(n), name_of(n)) then
+       fault(n, "duplicate parameter/field '" ++ name_of(n) ++ "'")
+     else fail) | wrong_type(n, first, place) | wrong_part(sib(n), first, place)
+  }
+
+  def named_again(n: Cell, name: Str): Cell {
+    zz.text_of(n) == "param"
+    if name_of(n) == name then n else named_again(sib(n), name)
+  }
+
+  // `place` says where the type stands: 1 is a parameter of a def, 2 is the
+  // result of one, and 0 is anywhere else.
+  def wrong_type(n: Cell, first: Cell, place: Int): Cell {
+    let t := zz.text_of(zz.follow(n, "d.values"))
+    fault(n, misplaced(t, place) |
+               "unknown type '" ++ unknown_type(t, first) ++ "'")
+  }
+
+  // Why a lazy value or a function may not stand where the type t does. Both
+  // hold cells of the turn that made them.
+  def misplaced(t: Str, place: Int): Str {
+    let held := if str_slice(t ++ "     ", 0, 5) == "Lazy<" & place == 1 then
+                  str_slice(t, 5, str_len(t))
+                else t
+    if held ? find("Lazy<") then
+      "a Lazy<T> lives only in a local or a parameter of a def; anything " ++
+        "stored, sent or returned is its value"
+    else if place > 0 & held == t & str_slice(t, 0, 1) == "(" then fail
+    else if t ? find("->") then
+      "a function lives only in a local, or in a parameter or the result of " ++
+        "a def; it names cells of the turn that made it"
+    else fail
+  }
+
+  // No member may have another's name. Two defs of one are found later.
+  def wrong_member(n: Cell): Cell {
+    let other := member_named(sib(n), name_of(n))
+    not (zz.text_of(n) == "decl.fn" & zz.text_of(other) == "decl.fn")
+    fault(other, "duplicate member '" ++ name_of(n) ++ "'")
+  }
+
+  def member_named(n: Cell, name: Str): Cell {
+    if zz.text_of(n) == ("decl.fn" | "decl.field" | "decl.answer" |
+                         "decl.goal" | "decl.plan") & name_of(n) == name then n
+    else member_named(sib(n), name)
+  }
+
+  // A literal that a variable starts with and that is not of its type.
+  def wrong_start(n: Cell): Cell {
+    let t := zz.text_of(zz.follow(n, "d.values"))
+    let gives := type_of_plain(record_of(n, "initializer"))
+    if t == (gives | "Cell" | "CellValue") | gives == "" then fail
+    else fault(n, "expected " ++ t ++ ", got " ++ gives)
+  }
+
+  def type_of_plain(n: Cell): Str {
+    match zz.text_of(n) with {
+      "lit.str" => "Str"
+      "lit.int" => "Int"
+      "lit.float" => "Float"
+      _ => ""
+    }
+  }
+
+  // What is wrong with the event that n extends.
+  def wrong_base(n: Cell, first: Cell): Cell {
+    let base := base_of(n)
+    let decl := event_named(first, base) | zz.make_cell("")
+    if base == "Event" then fail
+    else if zz.text_of(decl) == "" then
+      fault(n, "unknown or invalid base type '" ++ base ++ "'")
+    else if extends_itself(decl, first, name_of(n), count_from(first)) then
+      fault(n, "inheritance cycle is reachable from '" ++ name_of(n) ++ "'")
+    else {
+      let twice := inherited_field(kid(n), decl, first)
+      fault(twice, "event field duplicates an inherited field '" ++
+                   name_of(twice) ++ "'")
+    }
+  }
+
+  def base_of(n: Cell): Str { zz.text_of(record_of(n, "name.0")) }
+
+  def event_named(n: Cell, name: Str): Cell {
+    if zz.text_of(n) == "decl.event" & name_of(n) == name then n
+    else event_named(sib(n), name)
+  }
+
+  def count_from(n: Cell): Int { if sib(n) then 1 + count_from(sib(n)) else 1 }
+
+  // Whether the event `decl` is the one called `name` or extends it, at most
+  // `left` others between them.
+  def extends_itself(decl: Cell, first: Cell, name: Str, left: Int): () {
+    if name_of(decl) == name | left == 0 & "" then ()
+    else extends_itself(event_named(first, base_of(decl)), first, name,
+                        left - 1)
+  }
+
+  // The first field from n on that the event `decl` has too, or one that it
+  // extends.
+  def inherited_field(n: Cell, decl: Cell, first: Cell): Cell {
+    zz.text_of(n) == "param"
+    if field_named(decl, first, name_of(n)) then n
+    else inherited_field(sib(n), decl, first)
+  }
+
+  def field_named(decl: Cell, first: Cell, name: Str): Cell {
+    named_again(kid(decl), name) |
+      field_named(event_named(first, base_of(decl)), first, name)
+  }
+
+  def wrong_handler(n: Cell, first: Cell): Cell {
+    if zz.text_of(record_of(n, "trigger")) == "term" then fail
+    else if is_raised(name_of(n)) | event_named(first, name_of(n)) & () then
+      fail
+    else fault(n, "unknown handled event '" ++ name_of(n) ++ "'")
+  }
+
+  // What is wrong with the conditions of the goal n.
+  def wrong_goal(n: Cell): Cell {
+    let kind := zz.text_of(record_of(n, "goalKind"))
+    wrong_clause(kid(n), kind) |
+      (if kind == "achieve" & not clause_of(kid(n), "succeed") then
+         fault(n, "an achieve goal requires succeed when")
+       else if kind == "maintain" & not clause_of(kid(n), "holds") then
+         fault(n, "a maintain goal requires holds")
+       else fail)
+  }
+
+  // A goal of an agent's has its symbol beside all others of the program.
+  def wrong_symbol(n: Cell, first: Cell): Cell {
+    if global_named(first, n, name_of(n)) then
+      fault(n, "duplicate symbol '" ++ name_of(n) ++ "'")
+    else fail
+  }
+
+  // The declaration `name` from n on, other than `but`, with a symbol.
+  def global_named(n: Cell, but: Cell, name: Str): Cell {
+    if n != but & is_global(n) & name_of(n) == name then n
+    else if zz.text_of(n) == "decl.agent" & goal_among(kid(n), but, name) then n
+    else global_named(sib(n), but, name)
+  }
+
+  def goal_among(n: Cell, but: Cell, name: Str): Cell {
+    let other := declared(n, "decl.goal", name)
+    if other == but then goal_among(sib(other), but, name) else other
+  }
+
+  // The condition of the kind `what` from c on.
+  def clause_of(c: Cell, what: Str): Cell {
+    if zz.text_of(c) == "goalclause" &
+       zz.text_of(zz.follow(c, "d.values")) == what then c
+    else clause_of(sib(c), what)
+  }
+
+  def wrong_clause(c: Cell, kind: Str): Cell {
+    let what := if zz.text_of(c) == "goalclause" then
+                  zz.text_of(zz.follow(c, "d.values")) else ""
+    if what != "" & clause_of(sib(c), what) then
+      fault(clause_of(sib(c), what), "duplicate goal clause")
+    else if what == "succeed" & kind != "achieve" then
+      fault(c, "succeed when belongs to an achieve goal")
+    else if what == "holds" & kind != "maintain" then
+      fault(c, "holds belongs to a maintain goal")
+    else if what == "holds" & asks_other(kid(c)) then
+      fault(asks_other(kid(c)),
+            "holds believes ... from <peer> queries a remote bank the turn " ++
+              "cannot evaluate")
+    else wrong_clause(sib(c), kind)
+  }
+
+  // Whom the condition e asks what it believes, if that is another agent.
+  def asks_other(e: Cell): Cell {
+    if zz.text_of(e) == "binary" & name_of(e) == "&" then
+      asks_other(kid(e)) | asks_other(sib(kid(e)))
+    else {
+      zz.text_of(e) == "believes"
+      let whom := record_of(e, "scope")
+      not (zz.text_of(whom) == "ident" & name_of(whom) == "self")
+      whom
+    }
+  }
+
+  // The goal `name` of the declaration n: one of its agent's, or one outside.
+  def goal_for(n: Cell, name: Str, first: Cell): Cell {
+    declared(kid(holder_of(agent_from(first), n)), "decl.goal", name) |
+      declared(first, "decl.goal", name)
+  }
+
+  def declared(n: Cell, kind: Str, name: Str): Cell {
+    if zz.text_of(n) == kind & name_of(n) == name then n
+    else declared(sib(n), kind, name)
+  }
+
+  // The agent from `agent_` on that n is a member of.
+  def holder_of(agent_: Cell, n: Cell): Cell {
+    if holds(kid(agent_), n) then agent_
+    else holder_of(agent_from(sib(agent_)), n)
+  }
+
+  def params_in(n: Cell): Int { count_params(kid(n)) | 0 }
+
+  def count_params(p: Cell): Int {
+    zz.text_of(p) == "param"
+    1 + (count_params(sib(p)) | 0)
+  }
+
+  // A plan takes what its goal does, by a pattern of names and literals.
+  def wrong_plan(n: Cell, first: Cell): Cell {
+    let aim := goal_for(n, zz.text_of(record_of(n, "target")), first) |
+                zz.make_cell("")
+    let pat := record_of(n, "goalPattern")
+    if zz.text_of(aim) == "" then
+      fault(n, "unknown goal for plan '" ++ name_of(n) ++ "'")
+    else
+      wrong_count(kid(pat), pat, params_in(aim), "plan goal pattern",
+                  " arguments for ", " goal parameters") |
+        wrong_element(kid(pat), "plan goal patterns support variable, " ++
+                                "wildcard and literal elements") |
+        wrong_arm(kid(n), params_in(aim))
+  }
+
+  def wrong_count(c: Cell, pat: Cell, count: Int, what: Str, of_: Str,
+                  in_: Str): Cell {
+    count_from(c) != count
+    fault(pat, what ++ " has " ++ int_to_str(count_from(c)) ++ of_ ++
+               int_to_str(count) ++ in_)
+  }
+
+  // The first part from c on that is no name, `_` or literal. A word without a
+  // `?` stands for anything, as `_` does.
+  def wrong_element(c: Cell, why: Str): Cell {
+    if bound_name(c) | is_literal(c) | is_word(c) |
+       zz.text_of(c) == "pattern.wildcard" & "" then wrong_element(sib(c), why)
+    else fault(c, why)
+  }
+
+  // What the part c of a plan's pattern binds; fails for one that is no name.
+  def bound_name(c: Cell): Str {
+    zz.text_of(c) == "ident"
+    name_of(c)
+  }
+
+  def is_word(c: Cell): Str {
+    zz.text_of(c) == "pattern.ctor"
+    not kid(c)
+    str_slice(name_of(c), 0, 1) ? any("abcdefghijklmnopqrstuvwxyz")
+    ""
+  }
+
+  def is_literal(c: Cell): Str {
+    zz.text_of(c) == ("lit.int" | "lit.float" | "lit.str")
+    ""
+  }
+
+  def wrong_arm(arm: Cell, count: Int): Cell {
+    zz.text_of(arm) == "plan.arm"
+    let pat := record_of(arm, "pattern") | arm
+    (if pat == arm then fail
+     else if count == 0 then
+       fault(pat, "Cannot match pattern on nullary goal; use where or default")
+     else
+       wrong_count(parts_of(pat), pat, count, "case pattern",
+                   " elements for ", " parameters") |
+         wrong_element(parts_of(pat), "plan case patterns support literal, " ++
+                                      "wildcard and variable elements")) |
+      wrong_arm(sib(arm), count)
+  }
+
+  // The first part of what an arm matches: one for each parameter.
+  def parts_of(pat: Cell): Cell {
+    if zz.text_of(pat) == "pattern.tuple" then kid(pat) else pat
+  }
+
+  // An answer takes and gives what its question says.
+  def wrong_answer(n: Cell, first: Cell): Cell {
+    let asked := declared(first, "decl.question", name_of(n)) | n
+    if asked == n then
+      fault(n, "answer has no declared question '" ++ name_of(n) ++ "'")
+    else if params_in(asked) != params_in(n) then
+      fault(n, "answer argument count differs from question")
+    else other_type(kid(n), kid(asked)) |
+      (if gives(n) != gives(asked) then
+         fault(n, "answer result type differs from question")
+       else fail)
+  }
+
+  def gives(n: Cell): Str { zz.text_of(zz.follow(n, "d.values")) | "()" }
+
+  def other_type(p: Cell, asked: Cell): Cell {
+    zz.text_of(asked) == "param"
+    if gives(p) != gives(asked) then
+      fault(p, "answer argument type differs from question")
+    else other_type(sib(p), sib(asked))
+  }
+
+  // Whether the runtime raises events of this name, which no program declares.
+  def is_raised(name: Str): () {
+    name == ("Event" | "Initialize" | "Destroy" | "GoalAchieved" |
+             "GoalFailed" | "GoalDropped" | "PlanFailed" | "EffectFailed" |
+             "EffectDone" | "ConditionFault" | "ChildDown" | "ChildStopping" |
+             "SpawnFailed" | "DeliveryFailed" | "Moved")
+    ()
+  }
+
+  // The first name in the type t that is not a type's; fails when all are.
+  def unknown_type(t: Str, first: Cell): Str {
+    let letters := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    let rest := str_slice(t, (t ? upto(letters)) - 1, str_len(t))
+    let n := (rest ? many(letters ++ "_0123456789")) - 1
+    let name := str_slice(rest, 0, n)
+    if is_type(name, first) then
+      unknown_type(str_slice(rest, n, str_len(rest)), first)
+    else name
+  }
+
+  def is_type(name: Str, first: Cell): () {
+    if name == ("Int" | "Float" | "Str" | "Cell" | "List" | "Map" | "Tuple" |
+                "Lazy" | "Code" | "Result" | "MicroVersion" | "CellValue" |
+                "ZigzagError" | "Duration" | "Time" | "Agent" | "Space" |
+                "Intention" | "Timer" | "Event") then ()
+    else {
+      let decl := shape_named(first, name)
+      ()
+    }
+  }
+
+  def shape_named(n: Cell, name: Str): Cell {
+    if is_shape(n) & name_of(n) == name then n else shape_named(sib(n), name)
+  }
+
+  // A def is its parameters and then its body.
+  def refused_part(n: Cell, name: Str): Str {
+    let k := zz.text_of(n) | ""
+    if k == "param" then refused_part(sib(n), name)
+    else if k == "contract" then "a contract on '" ++ name ++ "'"
+    else if k == "" then "def '" ++ name ++ "' without a body"
+    else fail
+  }
+
+  // A declaration as a reader would name it: its kind and its name.
+  def shown(n: Cell): Str {
+    let k := zz.text_of(n)
+    let len := str_len(k)
+    let word := if len > 5 & str_slice(k, 0, 5) == "decl." then
+                  str_slice(k, 5, len) else k
+    word ++ " '" ++ name_of(n) ++ "'"
+  }
+
+  // --- The cells -------------------------------------------------------------
+
+  // The last cell of the rank from `c` along `dim`.
+  def last_along(c: Cell, dim: Str): Cell {
+    last_along(zz.follow(c, dim), dim) | c
+  }
+
+  // A keyed record of `owner`, which it names, as records.hpp has them.
+  def add_record(owner: Cell, rk: Str, value: Cell): () {
+    let rec := zz.make_cell(rk)
+    zz.set_link(last_along(owner, "d.record-key"), "d.record-key", rec)
+    zz.set_link(rec, "d.owner", vx.cell(owner))
+    zz.set_link(rec, "d.values", value)
+  }
+
+  // The store layout an agent is written in: records.hpp's
+  // kLineageShapeVersion.
+  def shape_version(): Int { 6 }
+
+  // The agent's cell, with the counters a turn keeps.
+  def make_agent(name: Str): Cell {
+    let made := vx.cell("")
+    zz.set_link(made, "d.name", zz.make_cell(name))
+    add_record(made, "$lineageShape", vx.cell(shape_version()))
+    add_record(made, "$turn", vx.cell(0))
+    add_record(made, "$step", vx.cell(0))
+    add_record(made, "$stats", vx.cell(0))
+    made
+  }
+
+  // --- Variables -------------------------------------------------------------
+
+  // The first of the names that stand around every body of the agent `owner`:
+  // the agents and spaces that the runtime knows, and the variables from n on,
+  // each with the type on +d.values, how it is bound on +d.name, and its cell
+  // on +d.vars.
+  def names_around(n: Cell, owner: Cell): Cell {
+    let first := around("self", "Agent", "fixed")
+    let parent := around("parent", "Agent", "fixed")
+    let inner := around("inner", "Space", "fixed")
+    let outer := around("outer", "Space", "fixed")
+    zz.set_link(first, "d.step", parent)
+    zz.set_link(parent, "d.step", inner)
+    zz.set_link(inner, "d.step", outer)
+    add_variables(n, outer, owner)
+    first
+  }
+
+  def around(name: Str, type_: Str, kind: Str): Cell {
+    let c := zz.make_cell(name)
+    zz.set_link(c, "d.values", zz.make_cell(type_))
+    zz.set_link(c, "d.name", zz.make_cell(kind))
+    c
+  }
+
+  // A cell of `owner` for each variable from n on. The mark says that the cell
+  // itself is the variable: a value is put in it, and no other in its place.
+  def add_variables(n: Cell, last: Cell, owner: Cell): () {
+    let end := if zz.text_of(n) != "decl.field" then last else {
+      let init := record_of(n, "initializer")
+      let place := start_cell(init, owner) | vx.empty()
+      let name := around(name_of(n), zz.text_of(zz.follow(n, "d.values")),
+                         if is_none(init) == 1 then "maybe field" else "field")
+      add_record(owner, name_of(n), place)
+      zz.set_link(place, "d.var-slot", vx.cell(""))
+      zz.set_link(name, "d.vars", vx.cell(place))
+      zz.set_link(last, "d.step", name)
+      name
+    }
+    if sib(n) then add_variables(sib(n), end, owner)
+  }
+
+  def is_none(n: Cell): Int {
+    if zz.text_of(n) == "lit.unit" & name_of(n) == "none" then 1 else 0
+  }
+
+  // A cell of the value that is written out as n; fails for one that code has
+  // to make. A number in hex digits is one of those.
+  def start_cell(n: Cell, owner: Cell): Cell {
+    match zz.text_of(n) with {
+      "lit.str" => zz.make_cell(name_of(n))
+      "lit.int" => vx.cell(str_to_int(whole_number(n)))
+      "lit.float" => vx.cell(vx.float_of(name_of(n)))
+      "lit.unit" => if is_none(n) == 1 then vx.empty() else zz.make_cell("")
+      "unary" => {
+        name_of(n) == "-"
+        if zz.text_of(kid(n)) == "lit.float" then
+          vx.cell(vx.float_of("-" ++ name_of(kid(n))))
+        else vx.cell(str_to_int("-" ++ whole_number(kid(n))))
+      }
+      "call" => {
+        name_of(kid(n)) == "agent_cell"
+        not sib(kid(n))
+        vx.cell(owner)
+      }
+      _ => fail
+    }
+  }
+
+  // Whether start_cell() gives a cell of n.
+  def starts_plain(n: Cell): () {
+    let k := zz.text_of(n)
+    if k == ("lit.str" | "lit.float" | "lit.unit") then ()
+    else if k == "lit.int" then {
+      let digits := whole_number(n)
+      ()
+    }
+    else if k == "unary" then {
+      name_of(n) == "-"
+      zz.text_of(kid(n)) == "lit.float" | whole_number(kid(n)) != ""
+      ()
+    } else {
+      k == "call"
+      name_of(kid(n)) == "agent_cell"
+      not sib(kid(n))
+      ()
+    }
+  }
+
+  def whole_number(n: Cell): Str {
+    zz.text_of(n) == "lit.int"
+    let digits := without_bars(name_of(n))
+    (digits ? many("0123456789")) == str_len(digits) + 1
+    digits
+  }
+
+  def without_bars(s: Str): Str {
+    let bar := (s ? upto("_")) - 1 | -1
+    if bar < 0 then s
+    else str_slice(s, 0, bar) ++
+         without_bars(str_slice(s, bar + 1, str_len(s)))
+  }
+
+  // --- Starting values that code makes ---------------------------------------
+  //
+  // They are a def of the agent's, $start_fields, which its creation calls. A
+  // program that imports a def creates no agent, so each def that reads such a
+  // variable, or calls one that does, first has them made unless they are. The
+  // variable $fields_started is 1 once they are.
+
+  def add_starts(agent_: Cell): () {
+    let body := node("block", "", agent_)
+    add_child(body, assign(node("ident", "$fields_started", agent_),
+                           node("lit.int", "1", agent_), agent_))
+    add_start_values(kid(agent_), body)
+    if sib(kid(body)) then {
+      let started := node("decl.field", "$fields_started", agent_)
+      zz.set_link(started, "d.values", zz.make_cell("Int"))
+      add_record(started, "initializer", node("lit.int", "0", agent_))
+      let def_ := node("decl.fn", "$start_fields", agent_)
+      add_child(def_, body)
+      add_child(agent_, started)
+      guard_readers(agent_, agent_)
+      add_child(agent_, def_)
+    }
+  }
+
+  // `x := e` in `body` for each variable from n on that starts with an e that
+  // code has to make.
+  def add_start_values(n: Cell, body: Cell): () {
+    if zz.text_of(n) == "decl.field" &
+       not starts_plain(record_of(n, "initializer")) then {
+      let init := record_of(n, "initializer")
+      add_record(n, "computed", zz.make_cell("1"))
+      let sets := assign(node("ident", name_of(n), n), init, n)
+      add_record(sets, "starts", zz.make_cell("1"))
+      add_child(body, sets)
+    }
+    if sib(n) then add_start_values(sib(n), body)
+  }
+
+  def node(kind: Str, name: Str, at: Cell): Cell {
+    let n := zz.make_cell(kind)
+    zz.set_link(n, "d.name", zz.make_cell(name))
+    zz.set_link(n, "d.at", zz.make_cell(zz.text_of(zz.follow(at, "d.at")) | ""))
+    n
+  }
+
+  def assign(target: Cell, value: Cell, at: Cell): Cell {
+    let n := node("assign", ":=", at)
+    zz.set_link(n, "d.grab", target)
+    zz.set_link(target, "d.step", value)
+    n
+  }
+
+  def add_child(n: Cell, child: Cell): () {
+    if kid(n) then zz.set_link(last_along(kid(n), "d.step"), "d.step", child)
+    else zz.set_link(n, "d.grab", child)
+  }
+
+  // Marks the defs that need the starting values, until no other does, and has
+  // each of them see to it that they are there.
+  def guard_readers(agent_: Cell, at: Cell): () {
+    let more := mark_reader(kid(agent_), agent_) | 0
+    if more == 1 then guard_readers(agent_, at)
+    else guard_marked(kid(agent_), at)
+  }
+
+  // 1 when a def from n on that had no mark got one; fails when none did.
+  def mark_reader(n: Cell, agent_: Cell): Int {
+    if zz.text_of(n) == "decl.fn" & not record_of(n, "computed") &
+       reads_computed(kid(n), agent_) then {
+      add_record(n, "computed", zz.make_cell("1"))
+      1
+    } else mark_reader(sib(n), agent_)
+  }
+
+  // Whether a name from n on, or under one, is that of a marked member.
+  def reads_computed(n: Cell, agent_: Cell): () {
+    if zz.text_of(n) == "ident" &
+       marked_member(kid(agent_), name_of(n)) then ()
+    else if reads_computed(kid(n), agent_) then ()
+    else if in_records(zz.follow(n, "d.record-key"), agent_) then ()
+    else reads_computed(sib(n), agent_)
+  }
+
+  def in_records(r: Cell, agent_: Cell): () {
+    if zz.text_of(r) == ("guard" | "recovery") &
+       reads_computed(zz.follow(r, "d.values"), agent_) then ()
+    else in_records(zz.follow(r, "d.record-key"), agent_)
+  }
+
+  def marked_member(n: Cell, name: Str): Cell {
+    if zz.text_of(n) == ("decl.fn" | "decl.field") & name_of(n) == name &
+       record_of(n, "computed") then n
+    else marked_member(sib(n), name)
+  }
+
+  def guard_marked(n: Cell, at: Cell): () {
+    if zz.text_of(n) == "decl.fn" & record_of(n, "computed") then {
+      let body := last_along(kid(n), "d.step")
+      let call := node("call", "", at)
+      zz.set_link(call, "d.grab", node("ident", "$start_fields", at))
+      let test := node("binary", "==", at)
+      add_child(test, node("ident", "$fields_started", at))
+      add_child(test, node("lit.int", "0", at))
+      let once := node("if", "", at)
+      add_child(once, test)
+      add_child(once, call)
+      let own := node("block", "", body)
+      let before := last_param(kid(n)) | n
+      if before == n then zz.set_link(n, "d.grab", own)
+      else zz.set_link(before, "d.step", own)
+      add_child(own, once)
+      add_child(own, body)
+    }
+    if sib(n) then guard_marked(sib(n), at)
+  }
+
+  def last_param(n: Cell): Cell {
+    zz.text_of(n) == "param"
+    last_param(sib(n)) | n
+  }
+
+  // --- Events and handlers ---------------------------------------------------
+
+  // The fields of each event from n on that extends another, its own and then
+  // the other's, in its record "fields".
+  def add_inherited(n: Cell, first: Cell): () {
+    if zz.text_of(n) == "decl.event" & record_of(n, "name.0") then {
+      let head := zz.make_cell("")
+      copy_fields(n, first, head)
+      if kid(head) then add_record(n, "fields", kid(head))
+    }
+    if sib(n) then add_inherited(sib(n), first)
+  }
+
+  def copy_fields(decl: Cell, first: Cell, head: Cell): () {
+    if kid(decl) then copy_params(kid(decl), head)
+    if event_named(first, base_of(decl)) then
+      copy_fields(event_named(first, base_of(decl)), first, head)
+  }
+
+  def copy_params(p: Cell, head: Cell): () {
+    let c := node("param", name_of(p), p)
+    zz.set_link(c, "d.values", zz.make_cell(zz.text_of(zz.follow(p,
+                                                               "d.values"))))
+    add_child(head, c)
+    if sib(p) then copy_params(sib(p), head)
+  }
+
+  // --- The code of handlers, goals, plans and answers ------------------------
+  //
+  // Each body of code is a cell of the rank `list`, whose text is the name that
+  // an error gives it. It has a label on +d.name, and refers to its tree, to
+  // the first of its parameters, where it has any, to the cell of its head, to
+  // the cell whose rank its steps go on, where it may act, and to its agent.
+  // One with a record "apart" is outside of it, and sees none of what is the
+  // agent's. Its record "place" says what it is: a "condition", a "handler", a
+  // "plan" or an "answer". The term of a "fact" or of a "pattern" becomes cells
+  // instead, on +d.values of the head's cell.
+
+  // Goes through the declarations from n on, the first of which is `first`.
+  // Those outside an agent go with `agent_`, the last before them or else the
+  // first.
+  def add_all_code(n: Cell, agent_: Cell, first: Cell, list: Cell): () {
+    let now := if zz.text_of(n) == "decl.agent" then n else agent_
+    let before := last_along(list, "d.step")
+    if now != n then {
+      add_code(n, agent_, first, list)
+      if sib(before) then set_apart(sib(before))
+    } else if kid(n) then add_member_code(kid(n), n, first, list)
+    if sib(n) then add_all_code(sib(n), now, first, list)
+  }
+
+  def add_member_code(n: Cell, agent_: Cell, first: Cell, list: Cell): () {
+    add_code(n, agent_, first, list)
+    if sib(n) then add_member_code(sib(n), agent_, first, list)
+  }
+
+  def set_apart(w: Cell): () {
+    add_record(w, "apart", zz.make_cell("1"))
+    if sib(w) then set_apart(sib(w))
+  }
+
+  def add_code(n: Cell, agent_: Cell, first: Cell, list: Cell): () {
+    match zz.text_of(n) with {
+      "decl.handler" => handler_code(n, agent_, first, list)
+      "decl.goal" => goal_code(n, agent_, first, list)
+      "decl.plan" => {
+        let aim := goal_for(n, zz.text_of(record_of(n, "target")), first)
+        plan_code(n, aim, agent_, list)
+      }
+      "decl.answer" => {
+        let params := zz.make_cell("")
+        if zz.text_of(kid(n)) == "param" then copy_names(kid(n), params)
+        let w := add_body(list, n, name_of(n), "", last_along(kid(n), "d.step"),
+                          params, "answer", agent_)
+        add_record(w, "gives", zz.make_cell(gives(n)))
+        add_record(n, "head", zz.make_cell(""))
+        zz.set_link(record_of(n, "head"), "d.grab", vx.cell(head_for(w)))
+      }
+      "decl.belief" => {
+        let about := declared(first, "decl.predicate", name_of(n)) | n
+        let w := add_body(list, n, name_of(n), "", record_of(n, "initializer"),
+                          zz.make_cell(""), "fact", agent_)
+        add_record(n, "fact", vx.cell(head_for(w)))
+        add_record(n, "keys", vx.cell(count_keys(kid(about)) | 0))
+      }
+      _ => ()
+    }
+  }
+
+  def count_keys(p: Cell): Int {
+    zz.text_of(p) == "param"
+    (if record_of(p, "key") then 1 else 0) + (count_keys(sib(p)) | 0)
+  }
+
+  // `params` has the parameters on its +d.grab rank.
+  def add_body(list: Cell, at: Cell, name: Str, part: Str, tree: Cell,
+               params: Cell, place: Str, agent_: Cell): Cell {
+    let w := zz.make_cell(name)
+    let head := zz.make_cell("")
+    zz.set_link(w, "d.name",
+                zz.make_cell(if part == "" then name else name ++ ":" ++ part))
+    zz.set_link(w, "d.at",
+                zz.make_cell(zz.text_of(zz.follow(at, "d.at")) | ""))
+    add_record(w, "tree", vx.cell(tree))
+    add_record(w, "head", vx.cell(head))
+    if kid(params) then add_record(w, "params", vx.cell(kid(params)))
+    add_record(w, "place", zz.make_cell(place))
+    add_record(w, "agent", vx.cell(agent_))
+    zz.set_link(last_along(list, "d.step"), "d.step", w)
+    w
+  }
+
+  def head_for(w: Cell): Cell { vx.held(record_of(w, "head")) }
+
+  // The two bodies of a clause, which tests and then does what it says. Notes
+  // on n, the handler, plan or arm that it is of, its name and its cells.
+  def add_clause_code(list: Cell, n: Cell, name: Str, test: Cell, body: Cell,
+                      params: Cell, place: Str, agent_: Cell): () {
+    let clause := zz.make_cell("")
+    let t := add_body(list, n, name, "guard", test, params, "condition", agent_)
+    let b := add_body(list, n, name, "body", body, params, place, agent_)
+    add_record(b, "root", vx.cell(clause))
+    add_record(n, "label", zz.make_cell(name))
+    add_record(n, "clause", vx.cell(clause))
+    add_record(n, "test", vx.cell(head_for(t)))
+    add_record(n, "does", vx.cell(head_for(b)))
+  }
+
+  def nothing(at: Cell): Cell {
+    let n := node("lit.unit", "", at)
+    zz.set_link(n, "d.values", zz.make_cell("()"))
+    n
+  }
+
+  def handler_code(n: Cell, agent_: Cell, first: Cell, list: Cell): () {
+    let heard_ := heard(n)
+    let term := record_of(n, "trigger")
+    let params := zz.make_cell("")
+    let i := 1 + (if zz.text_of(term) == "term" then
+                    count_handlers(kid(agent_), n, heard_, 0)
+                  else handlers_before(agent_from(first), n, heard_))
+    let name := "on:" ++ heard_ ++ (if i == 1 then "" else "#" ++ int_to_str(i))
+    if zz.text_of(term) == "term" then {
+      capture(term, first, params)
+      let w := add_body(list, n, name, "", term, zz.make_cell(""), "pattern",
+                        agent_)
+      add_record(n, "pattern", vx.cell(head_for(w)))
+    } else handler_params(n, first, params)
+    add_clause_code(list, n, name, record_of(n, "guard") | nothing(n),
+                    last_along(kid(n), "d.step") | nothing(n), params,
+                    "handler", agent_)
+  }
+
+  // The name of the event that the handler n hears, or `+p` for a belief of p
+  // that comes and `-p` for one that goes.
+  def heard(n: Cell): Str {
+    let term := record_of(n, "trigger")
+    if zz.text_of(term) == "term" then name_of(n) ++ name_of(term)
+    else name_of(n)
+  }
+
+  // Adds a parameter for each variable of `term`, with the type that the
+  // predicate or the record around it says.
+  def capture(term: Cell, first: Cell, params: Cell): () {
+    let about := declared(first, "decl.predicate", name_of(term)) | term
+    if zz.text_of(kid(about)) == "param" & kid(term) then
+      capture_from(kid(term), kid(about), first, params)
+  }
+
+  def capture_from(c: Cell, p: Cell, first: Cell, params: Cell): () {
+    capture_in(c, gives(p), first, params)
+    if sib(c) & zz.text_of(sib(p)) == "param" then
+      capture_from(sib(c), sib(p), first, params)
+  }
+
+  def capture_in(c: Cell, t: Str, first: Cell, params: Cell): () {
+    let name := name_of(c)
+    if zz.text_of(c) == "variable" then {
+      if name != "_" & not param_named(kid(params), name) then
+        add_param(name, t, params)
+    } else if zz.text_of(c) == "record" & kid(c) then
+      capture_fields(kid(c), c, 0,
+                     kid(declared(first, "decl.record", name)) | c, first,
+                     params)
+  }
+
+  def capture_fields(c: Cell, whole: Cell, i: Int, field: Cell, first: Cell,
+                     params: Cell): () {
+    let own := zz.text_of(record_of(whole, "name." ++ int_to_str(i)))
+    let as_ := named_again(field, own) | field
+    if name_of(as_) == own then capture_in(c, gives(as_), first, params)
+    if sib(c) then capture_fields(sib(c), whole, i + 1, field, first, params)
+  }
+
+  def add_param(name: Str, t: Str, params: Cell): () {
+    let c := zz.make_cell(name)
+    zz.set_link(c, "d.values", zz.make_cell(t))
+    add_child(params, c)
+  }
+
+  def copy_names(p: Cell, params: Cell): () {
+    add_param(name_of(p), gives(p), params)
+    if zz.text_of(sib(p)) == "param" then copy_names(sib(p), params)
+  }
+
+  // --- Goals -----------------------------------------------------------------
+
+  def goal_code(n: Cell, agent_: Cell, first: Cell, list: Cell): () {
+    let params := zz.make_cell("")
+    if zz.text_of(kid(n)) == "param" then copy_names(kid(n), params)
+    if clauses_from(kid(n)) then
+      clause_code(clauses_from(kid(n)), n, params, agent_, first, list)
+  }
+
+  def clauses_from(c: Cell): Cell {
+    if zz.text_of(c) == "goalclause" then c else clauses_from(sib(c))
+  }
+
+  def clause_code(c: Cell, n: Cell, params: Cell, agent_: Cell, first: Cell,
+                  list: Cell): () {
+    let next := sib(c) | c
+    let what := gives(c)
+    if what == "holds" then holds_code(c, n, params, agent_, first, list)
+    else test_code(c, kid(c), n, what, params, agent_, list)
+    if next != c then clause_code(next, n, params, agent_, first, list)
+  }
+
+  def test_code(c: Cell, tree: Cell, n: Cell, what: Str, params: Cell,
+                agent_: Cell, list: Cell): () {
+    let w := add_body(list, c, name_of(n), what ++ "Test", tree, params,
+                      "condition", agent_)
+    add_record(c, "head", zz.make_cell(""))
+    zz.set_link(record_of(c, "head"), "d.grab", vx.cell(head_for(w)))
+  }
+
+  // `holds believes p(?x) & x > 3`: the runtime looks for the facts, whose
+  // patterns are on the record "facts", and then runs the rest as code, with a
+  // parameter for each variable of theirs after the goal's own.
+  def holds_code(c: Cell, n: Cell, params: Cell, agent_: Cell, first: Cell,
+                 list: Cell): () {
+    let facts := zz.make_cell("")
+    let rest := zz.make_cell("")
+    let own := zz.make_cell("")
+    if kid(params) then copy_cells(kid(params), own)
+    take_apart(kid(c), facts, rest)
+    if sib(facts) then {
+      let heads := zz.make_cell("")
+      pattern_code(sib(facts), c, n, own, heads, agent_, first, list)
+      add_record(c, "facts", heads)
+      if sib(rest) then
+        test_code(c, all_of(sib(rest)), n, "holds", own, agent_, list)
+    } else test_code(c, kid(c), n, "holds", own, agent_, list)
+  }
+
+  def copy_cells(p: Cell, params: Cell): () {
+    add_param(zz.text_of(p), gives(p), params)
+    if sib(p) then copy_cells(sib(p), params)
+  }
+
+  // Puts a reference to each part of the condition e, the queries of what the
+  // agent believes on `facts` and the others on `rest`.
+  def take_apart(e: Cell, facts: Cell, rest: Cell): () {
+    if zz.text_of(e) == "binary" & name_of(e) == "&" then {
+      take_apart(kid(e), facts, rest)
+      take_apart(sib(kid(e)), facts, rest)
+    } else {
+      let to_ := if zz.text_of(e) == "believes" then facts else rest
+      zz.set_link(last_along(to_, "d.step"), "d.step", vx.cell(e))
+    }
+  }
+
+  // The trees that the cells from c on refer to, as one condition.
+  def all_of(c: Cell): Cell {
+    if sib(c) then both(vx.held(c), all_of(sib(c))) else alone(vx.held(c))
+  }
+
+  // `a & b`. A cell has one link each way along a dimension, so this takes each
+  // from where it was.
+  def both(a: Cell, b: Cell): Cell {
+    let n := node("binary", "&", a)
+    zz.set_link(n, "d.grab", a)
+    zz.set_link(a, "d.step", b)
+    n
+  }
+
+  def alone(n: Cell): Cell {
+    if sib(n) then zz.set_link(zz.make_cell(""), "d.step", sib(n))
+    n
+  }
+
+  def pattern_code(c: Cell, clause: Cell, n: Cell, params: Cell, heads: Cell,
+                   agent_: Cell, first: Cell, list: Cell): () {
+    let query := vx.held(c)
+    capture(kid(query), first, params)
+    let w := add_body(list, query, name_of(n), "holdsBelief", kid(query),
+                      zz.make_cell(""), "pattern", agent_)
+    zz.set_link(last_along(heads, "d.step"), "d.step", vx.cell(head_for(w)))
+    if sib(c) then
+      pattern_code(sib(c), clause, n, params, heads, agent_, first, list)
+  }
+
+  // --- Plans -----------------------------------------------------------------
+
+  // A plan is a clause of its goal's, and one with arms a clause for each, the
+  // k-th called `name$k`. Its pattern names the goal's parameters, and tests
+  // those that it has a literal for.
+  def plan_code(n: Cell, aim: Cell, agent_: Cell, list: Cell): () {
+    if zz.text_of(kid(n)) == "plan.arm" then
+      arm_code(kid(n), n, 1, aim, agent_, list)
+    else {
+      add_record(kid(n), "stepwise", zz.make_cell("1"))
+      way_code(n, n, name_of(n), aim, agent_, list)
+    }
+  }
+
+  def arm_code(arm: Cell, n: Cell, k: Int, aim: Cell, agent_: Cell,
+               list: Cell): () {
+    way_code(arm, n, name_of(n) ++ (if k == 1 then ""
+                                    else "$" ++ int_to_str(k)),
+             aim, agent_, list)
+    if sib(arm) then arm_code(sib(arm), n, k + 1, aim, agent_, list)
+  }
+
+  // `way` is the arm, or the plan n itself where it has none.
+  def way_code(way: Cell, n: Cell, name: Str, aim: Cell, agent_: Cell,
+               list: Cell): () {
+    let pat := kid(record_of(n, "goalPattern")) | n
+    let own := if way == n then n else parts_of(record_of(way, "pattern")) | n
+    let params := zz.make_cell("")
+    let tests := zz.make_cell("")
+    if zz.text_of(kid(aim)) == "param" then
+      plan_params(kid(aim), 0, n, pat, own, params, tests)
+    let guard := record_of(way, "guard") | n
+    let test := if guard != n & sib(tests) then
+                  both(all_of(sib(tests)), guard)
+                else if guard != n then guard
+                else if sib(tests) then all_of(sib(tests))
+                else nothing(way)
+    add_clause_code(list, way, name, test, kid(way), params, "plan", agent_)
+  }
+
+  // The goal's parameters from p on, the i-th and up. `pat` and `own` are the
+  // first parts of the plan's pattern and of the arm's, n where there is none.
+  // Code calls a parameter what the arm calls it, or what the plan does, or by
+  // its own name, where that means nothing else.
+  def plan_params(p: Cell, i: Int, n: Cell, pat: Cell, own: Cell, params: Cell,
+                  tests: Cell): () {
+    let c := zz.make_cell(name_of(p))
+    let names := zz.make_cell("")
+    let whole := nth(pat, i, n)
+    let part := nth(own, i, n)
+    let by_arm := bound_name(part) | ""
+    let by_plan := bound_name(whole) | ""
+    zz.set_link(c, "d.values", zz.make_cell(gives(p)))
+    if by_arm != "" then add_name(names, by_arm)
+    if by_plan != "" & not binds(own, n, by_plan) then add_name(names, by_plan)
+    let shown_ := if pat == n then zz.int_of(record_of(n, "planBindings")) | 1
+                  else 1
+    if shown_ > 0 & not binds(own, n, name_of(p)) &
+       not binds(pat, n, name_of(p)) then
+      add_name(names, name_of(p))
+    if is_literal(whole) then add_test(whole, i, names, tests)
+    if is_literal(part) then add_test(part, i, names, tests)
+    zz.set_link(c, "d.name", sib(names) | zz.make_cell(""))
+    add_child(params, c)
+    if zz.text_of(sib(p)) == "param" then
+      plan_params(sib(p), i + 1, n, pat, own, params, tests)
+  }
+
+  def add_name(names: Cell, name: Str): () {
+    zz.set_link(last_along(names, "d.step"), "d.step", zz.make_cell(name))
+  }
+
+  // The i-th from c on, or `none_`.
+  def nth(c: Cell, i: Int, none_: Cell): Cell {
+    if c == none_ then none_
+    else if i == 0 then c
+    else nth(sib(c), i - 1, none_) | none_
+  }
+
+  // Whether one of the parts from c on binds `name`.
+  def binds(c: Cell, none_: Cell, name: Str): () {
+    c != none_
+    if bound_name(c) == name then () else binds(sib(c), none_, name)
+  }
+
+  // The test that the i-th parameter is the literal `lit`. It has a name of its
+  // own for that, which the plan cannot give to another.
+  def add_test(lit: Cell, i: Int, names: Cell, tests: Cell): () {
+    let called := "$" ++ int_to_str(i)
+    let test := node("binary", "==", lit)
+    if not zz.find(names, "d.step", called) then add_name(names, called)
+    add_child(test, node("ident", called, lit))
+    add_child(test, node(zz.text_of(lit), name_of(lit), lit))
+    zz.set_link(last_along(tests, "d.step"), "d.step", vx.cell(test))
+  }
+
+  // How many handlers of the event `name` are before `till` in the agents from
+  // `agent_` on.
+  def handlers_before(agent_: Cell, till: Cell, name: Str): Int {
+    (count_handlers(kid(agent_), till, name, 0) | 0) +
+      (if holds(kid(agent_), till) then 0
+       else handlers_before(agent_from(sib(agent_)), till, name) | 0)
+  }
+
+  def holds(n: Cell, member: Cell): () {
+    if n == member then () else holds(sib(n), member)
+  }
+
+  // i more than the handlers of `name` from n on, and before `till`.
+  def count_handlers(n: Cell, till: Cell, name: Str, i: Int): Int {
+    if n == till then i
+    else {
+      let now := if zz.text_of(n) == "decl.handler" & heard(n) == name then
+                   i + 1 else i
+      if sib(n) then count_handlers(sib(n), till, name, now) else now
+    }
+  }
+
+  // Adds the fields of the event, which the runtime binds by name and a handler
+  // reads of the event alone, and the event itself, under the name
+  // `occurrence` and under the handler's own.
+  def handler_params(n: Cell, first: Cell, head: Cell): () {
+    if kid(event_named(first, name_of(n))) then
+      hidden_params(kid(event_named(first, name_of(n))), head)
+    let whole := event_param("occurrence", "occurrence", name_of(n))
+    let own := zz.text_of(record_of(n, "binding")) | "occurrence"
+    let taken := if param_named(kid(head), own) then "$event" else own
+    add_child(head, whole)
+    if own != "occurrence" then
+      zz.set_link(whole, "d.step", event_param(taken, own, name_of(n)))
+  }
+
+  def hidden_params(p: Cell, head: Cell): () {
+    let c := zz.make_cell(name_of(p))
+    zz.set_link(c, "d.values",
+                zz.make_cell(zz.text_of(zz.follow(p, "d.values"))))
+    zz.set_link(c, "d.name", zz.make_cell(""))
+    add_child(head, c)
+    if sib(p) then hidden_params(sib(p), head)
+  }
+
+  def event_param(name: Str, called: Str, type_: Str): Cell {
+    let c := zz.make_cell(name)
+    zz.set_link(c, "d.values", zz.make_cell("Cell"))
+    zz.set_link(c, "d.name", zz.make_cell(called))
+    zz.set_link(c, "d.vars", zz.make_cell(type_))
+    zz.set_link(c, "d.spin", zz.make_cell("event"))
+    c
+  }
+
+  def param_named(p: Cell, name: Str): Cell {
+    if zz.text_of(p) == name then p else param_named(sib(p), name)
+  }
+
+  // --- The table -------------------------------------------------------------
+
+  // The symbols of the declarations from n on, in `table`. A record's holds
+  // nothing: it is a shape that the compiler reads. `i` clauses are before n,
+  // and `agent_` is the first agent, if that is before n too, or else n.
+  def add_symbols(n: Cell, table: Cell, first: Cell, agent_: Cell, i: Int): () {
+    let k := zz.text_of(n)
+    let has_agent := if agent_ == first then 0 else 1
+    let now := if k == "decl.agent" then add_members(n, table, first, i)
+               else if k == "decl.plan" then
+                 add_plan(n, symbol_of(table, zz.text_of(record_of(n,
+                                                                  "target"))),
+                          agent_, has_agent, i)
+               else i
+    if is_global(n) then {
+      let sym := symbol_of(table, name_of(n))
+      fill_symbol(sym, n, first)
+    }
+    if sib(n) then
+      add_symbols(sib(n), table, first,
+                  if k == "decl.agent" & has_agent == 0 then
+                    vx.held(record_of(n, "cell")) else agent_, now)
+  }
+
+  def symbol_of(table: Cell, name: Str): Cell {
+    zz.find(zz.follow(table, "d.decl"), "d.decl", name) |
+      add_symbol(table, zz.make_cell(name))
+  }
+
+  // What the symbol of the declaration n says.
+  def fill_symbol(sym: Cell, n: Cell, first: Cell): () {
+    let k := zz.text_of(n)
+    if k == "decl.event" & record_of(n, "name.0") then add_bases(n, first, sym)
+    else if k == "decl.predicate" then {
+      let keys := count_keys(kid(n)) | 0
+      if keys > 0 then add_record(sym, "keys", vx.cell(keys))
+      zz.set_link(sym, "d.predicate-symbol", zz.make_cell(""))
+    } else if k == "decl.goal" then {
+      let kind := zz.text_of(record_of(n, "goalKind"))
+      add_record(sym, "goalKind",
+                 vx.cell(if kind == "achieve" then 1
+                         else if kind == "maintain" then 2 else 0))
+      if clauses_from(kid(n)) then add_tests(clauses_from(kid(n)), sym)
+    }
+  }
+
+  // The conditions of a goal from c on, in the records where the runtime looks
+  // for them.
+  def add_tests(c: Cell, sym: Cell): () {
+    if record_of(c, "facts") then {
+      let held := zz.make_cell("holdsBeliefs")
+      add_facts(sib(record_of(c, "facts")), held)
+      add_record(sym, "holdsBelief", held)
+    }
+    if record_of(c, "head") then
+      add_record(sym, gives(c) ++ "Test",
+                 vx.held(kid(record_of(c, "head"))))
+    if sib(c) then add_tests(sib(c), sym)
+  }
+
+  def add_facts(c: Cell, last: Cell): () {
+    let fact := zz.follow(vx.held(c), "d.values")
+    zz.set_link(last, "d.step", fact)
+    if sib(c) then add_facts(sib(c), fact)
+  }
+
+  // The defs of the agent n, whose table the host has put on its record "defs",
+  // and its handlers, goals, plans and answers. Gives the number of clauses up
+  // to the last of them.
+  def add_members(n: Cell, table: Cell, first: Cell, i: Int): Int {
+    let defs := vx.held(record_of(n, "defs"))
+    let owner := vx.held(record_of(n, "cell"))
+    let starts := def_entry(sib(defs), "$start_fields") | zz.make_cell("")
+    if sib(defs) then add_defs(sib(defs), last_along(table, "d.decl"))
+    if zz.text_of(starts) != "" then {
+      let clause := zz.make_cell("$create")
+      zz.set_link(clause, "d.step", create_step(starts))
+      add_record(owner, "$create", clause)
+    }
+    if kid(n) then
+      add_clauses(kid(n), table, owner, several_ranks(first), first, i)
+    else i
+  }
+
+  // What the creation of an agent does to give its variables their values: the
+  // head of the def that `starts` is the entry of, or a call of it where it
+  // acts.
+  def create_step(starts: Cell): Cell {
+    let symbol := record_of(starts, "symbol") | starts
+    if symbol == starts then zz.follow(starts, "d.vars")
+    else {
+      let step := zz.make_cell("")
+      zz.set_link(step, "d.host-membercall", zz.make_cell(""))
+      add_record(step, "target", vx.cell(vx.held(symbol)))
+      add_record(step, "payload", zz.make_cell(zz.text_of(starts)))
+      step
+    }
+  }
+
+  def add_symbol(table: Cell, sym: Cell): Cell {
+    zz.set_link(last_along(table, "d.decl"), "d.decl", sym)
+    sym
+  }
+
+  def def_entry(n: Cell, name: Str): Cell { zz.find(n, "d.step", name) }
+
+  // A symbol for each def from `def_` on, which holds its head.
+  def add_defs(def_: Cell, last: Cell): () {
+    let sym := vx.held(record_of(def_, "symbol")) |
+               zz.make_cell(zz.text_of(def_))
+    zz.set_link(last, "d.decl", sym)
+    zz.set_link(sym, "d.values", zz.follow(def_, "d.vars"))
+    if sib(def_) then add_defs(sib(def_), sym)
+  }
+
+  // The names of the events that n extends, the nearest first, along
+  // +d.extends from `last`.
+  def add_bases(n: Cell, first: Cell, last: Cell): () {
+    let base := zz.make_cell(base_of(n))
+    let next := event_named(first, base_of(n)) | zz.make_cell("")
+    zz.set_link(last, "d.extends", base)
+    if record_of(next, "name.0") then add_bases(next, first, base)
+  }
+
+  // 1 when an event may have handlers on more than one rank: its own, and that
+  // of an event it extends.
+  def several_ranks(n: Cell): Int {
+    if zz.text_of(n) == "decl.event" & record_of(n, "name.0") then 1
+    else if zz.text_of(n) == "decl.agent" & handles_any(kid(n)) then 1
+    else if sib(n) then several_ranks(sib(n)) else 0
+  }
+
+  def handles_any(n: Cell): () {
+    if zz.text_of(n) == "decl.handler" & name_of(n) == "Event" then ()
+    else handles_any(sib(n))
+  }
+
+  // Puts what each member from n on has for the runtime in its place. `i`
+  // clauses are before n in the program, and the answer is the number of them
+  // up to the last of these.
+  def add_clauses(n: Cell, table: Cell, owner: Cell, several: Int, first: Cell,
+                  i: Int): Int {
+    let k := zz.text_of(n)
+    let at := if several == 1 then i + 1 else 0
+    let now := if k == "decl.plan" then {
+      let sym := symbol_of(table, zz.text_of(record_of(n, "target")))
+      hold(sym, owner)
+      add_plan(n, sym, owner, 1, i)
+    } else if k != "decl.handler" then i
+    else if record_of(n, "pattern") then {
+      add_clause(n, believed_table(owner, heard(n)), owner, 1, at)
+      add_record(vx.held(record_of(n, "clause")), "pattern",
+                 vx.cell(zz.follow(vx.held(record_of(n, "pattern")),
+                                   "d.values")))
+      i + 1
+    } else {
+      let sym := symbol_of(table, name_of(n))
+      hold(sym, owner)
+      add_clause(n, sym, owner, 1, at)
+      i + 1
+    }
+    if k == "decl.goal" then {
+      let sym := symbol_of(table, name_of(n))
+      fill_symbol(sym, n, first)
+      hold(sym, owner)
+    } else if k == "decl.answer" then
+      zz.set_link(symbol_of(table, name_of(n)), "d.values",
+                  vx.held(kid(record_of(n, "head"))))
+    if sib(n) then add_clauses(sib(n), table, owner, several, first, now)
+    else now
+  }
+
+  // The symbol of an event or a goal is the first agent's that has a clause of
+  // it.
+  def hold(sym: Cell, owner: Cell): () {
+    if not zz.follow(sym, "d.holder") then
+      zz.set_link(sym, "d.holder", vx.cell(owner))
+  }
+
+  // The cell for the clauses of `of_` in the agent's table of what it does when
+  // a belief comes or goes.
+  def believed_table(owner: Cell, of_: Str): Cell {
+    if not record_of(owner, "beliefHandlers") then
+      add_record(owner, "beliefHandlers", zz.make_cell("beliefHandlers"))
+    let held := record_of(owner, "beliefHandlers")
+    zz.find(held, "d.step", of_) | {
+      let c := zz.make_cell(of_)
+      zz.set_link(last_along(held, "d.step"), "d.step", c)
+      c
+    }
+  }
+
+  // The clauses of the plan n, on the rank of `sym`. Gives their number and i.
+  def add_plan(n: Cell, sym: Cell, owner: Cell, has_owner: Int, i: Int): Int {
+    if zz.text_of(kid(n)) == "plan.arm" then
+      add_arms(kid(n), sym, owner, has_owner, i)
+    else {
+      add_clause(n, sym, owner, has_owner, 0)
+      i + 1
+    }
+  }
+
+  def add_arms(arm: Cell, sym: Cell, owner: Cell, has_owner: Int,
+               i: Int): Int {
+    add_clause(arm, sym, owner, has_owner, 0)
+    if sib(arm) then add_arms(sib(arm), sym, owner, has_owner, i + 1) else i + 1
+  }
+
+  // Puts the clause that add_clause_code() noted on n at the end of the rank of
+  // `host`. Where that matters, `at` is its number among all clauses, or 0.
+  def add_clause(n: Cell, host: Cell, owner: Cell, has_owner: Int,
+                 at: Int): () {
+    let clause := vx.held(record_of(n, "clause"))
+    zz.set_link(clause, "d.name",
+                zz.make_cell(zz.text_of(record_of(n, "label"))))
+    zz.set_link(clause, "d.grab", vx.held(record_of(n, "test")))
+    zz.set_link(clause, "d.spin", vx.held(record_of(n, "does")))
+    if has_owner == 1 then zz.set_link(clause, "d.holder", vx.cell(owner))
+    if record_of(n, "priority") then
+      add_record(clause, "priority",
+                 vx.cell(zz.int_of(record_of(n, "priority"))))
+    if at > 0 then add_record(clause, "position", vx.cell(at))
+    zz.set_link(last_along(host, "d.clause"), "d.clause", clause)
+  }
+
+  // --- The stage's entries ---------------------------------------------------
+
+  // A cell that refers to the declaration table on +d.grab and has the bodies
+  // of add_code() on its rank, or one whose text is why the program is refused.
+  def declare_program(program: Cell): Cell {
+    if kid(program) then place_defs(program, kid(program))
+    let why := if kid(program) then refused(kid(program)) | zz.make_cell("")
+               else zz.make_cell(no_agent())
+    if zz.text_of(why) != "" then why else {
+      let first := kid(program)
+      let name := name_of(program)
+      let table := zz.make_cell(if name == "" then "vagent:main" else name)
+      let made := zz.make_cell("")
+      add_inherited(first, first)
+      zz.set_link(table, "d.holder",
+                  vx.cell(declare_agents(agent_from(first), first)))
+      if agent_from(first) then
+        add_all_code(first, agent_from(first), first, made)
+      zz.set_link(made, "d.grab", vx.cell(table))
+      made
+    }
+  }
+
+  // A def outside of every agent is one of the agent's, but sees none of what
+  // is its own. A program of defs alone gets an agent to hold them.
+  def place_defs(program: Cell, first: Cell): () {
+    if outside_def(first) & not agent_from(sib(agent_from(first))) then {
+      if not agent_from(first) then
+        zz.set_link(last_along(first, "d.step"), "d.step",
+                    node("decl.agent", "$defs", outside_def(first)))
+      place_from(program, "d.grab", first, agent_from(first))
+    }
+  }
+
+  // Moves the defs from n on, which `before` has along `dim`, to the end of the
+  // agent's members.
+  def place_from(before: Cell, dim: Str, n: Cell, agent_: Cell): () {
+    let next := sib(n) | n
+    if zz.text_of(n) != "decl.fn" then {
+      if next != n then place_from(n, "d.step", next, agent_)
+    } else {
+      if next != n then {
+        // This takes `next` off n, which its link along another dimension
+        // would not.
+        zz.set_link(zz.make_cell(""), "d.step", next)
+        zz.set_link(before, dim, next)
+      }
+      if kid(agent_) then
+        zz.set_link(last_along(kid(agent_), "d.step"), "d.step", n)
+      else zz.set_link(agent_, "d.grab", n)
+      add_record(n, "outside", zz.make_cell("1"))
+      if next != n then place_from(before, dim, next, agent_)
+    }
+  }
+
+  // Makes the agent that `agent_` declares and those after it, and gives the
+  // first. Each is on record "cell" of its declaration, and the first of
+  // names_around() on record "around".
+  def declare_agents(agent_: Cell, first: Cell): Cell {
+    let owner := make_agent(name_of(agent_))
+    if kid(agent_) then add_starts(agent_)
+    add_record(agent_, "cell", vx.cell(owner))
+    add_record(agent_, "around",
+               names_around(kid(agent_) | zz.make_cell(""), owner))
+    if agent_from(sib(agent_)) then
+      zz.set_link(owner, "d.agents",
+                  declare_agents(agent_from(sib(agent_)), first))
+    owner
+  }
+
+  // Fills `table`, which declare_program made. Each agent has the table of its
+  // defs, each with its head on +d.vars, and the first of their entries on
+  // +d.step.
+  def lower_program(program: Cell, table: Cell): Cell {
+    add_symbols(kid(program), table, kid(program), kid(program), 0)
+    zz.make_cell("")
+  }
+}

@@ -1,22 +1,10 @@
 module std:compiler:checker
 
-import std:meta
 import std:zigzag as zz
-import std:compiler:ast
-import std:goal (tab, upto)
-
-// The staged-pipeline contract, re-declared module-locally — see
-// lexer.vagent for why the percept name is the cross-module channel.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
-event StageCompleted { stage: Str, product: Cell }
+import std:opcode as vx
+import std:goal (tab, upto, many, find, any)
 
 agent AstChecker {
-  var error_msg: Str := ""
-  var pure_val: Int := 1
-  var closed_val: Int := 1
-  var capture_count: Int := 0
-  var check_product_text: Str := ""
-
   def is_reserved_param(name: Str) {
     name == ("result" | "produced" | "pure" | "closed" | "arity")
   }
@@ -125,171 +113,6 @@ agent AstChecker {
   }
 
   // -------------------------------------------------------------------------
-  // Structural validation on the resolved stream — the flat "f1\tf2\tf3"
-  // records carry enough signal for the checks that don't need an AST:
-  // per-bracket-kind depths (packed into one Int as db·10⁸+dp·10⁴+dk so
-  // `(}` mismatches can't net to zero) and meta-reserved decl names
-  // (checker.cpp's shadow
-  // refusal). Findings append `err\t<code>\t<detail>` records; the
-  // stream itself always passes through so downstream stages and the
-  // audit record stay intact. Every str_slice end stays <= str_len
-  // (StrSlice backtracks past the end) and each def body stays under
-  // the ~6 member-call-site budget — the per-line dispatch splits
-  // across defs like expand.vagent.
-  // -------------------------------------------------------------------------
-
-  // Field slicing is inlined as let scan expressions and the open/close
-  // classifiers fused into one bracket_delta match — the old
-  // token_line/line_f*/check_line member-call chain cost ~9 invocations
-  // per line, and a turn affords only ~55 member calls TOTAL. Per-line
-  // cost is now ~4 (line_next, the kind classifier, the recursion).
-  def line_next(pos: Int, linelen: Int, len: Int): Int {
-    let np := pos + linelen + 1
-    if np > len then len else np
-  }
-
-  // Per-bracket-kind depths packed into one Int — db·10⁸ + dp·10⁴ + dk
-  // (each counter bounded by 10⁴, far beyond any real source). The
-  // shared counter this replaces let `(}` net to zero; now a close
-  // checks ITS kind's component. Signed slot: +n open, -n close.
-  def bracket_slot(kind: Str): Int {
-    match kind with {
-      "OpenBrace" => 1
-      "OpenParen" => 2
-      "OpenBracket" => 3
-      "CloseBrace" => -1
-      "CloseParen" => -2
-      "CloseBracket" => -3
-      _ => 0
-    }
-  }
-
-  // `sym` records: a decl name that collides with a meta verb is the
-  // shadow refusal checker.cpp performs — flag it in-band.
-  def check_sym(src: Str, pos: Int, len: Int, acc: Str, line: Str,
-                depth: Int): Str {
-    let f1 := line ? (tab(upto("\t")) | "")
-    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
-    let name := r1 ? (tab(upto("\t")) | "")
-    if is_meta_reserved(name) then {
-      check_stream(src, pos, len,
-                   acc ++ line ++ "\n" ++ "err\tmeta_reserved\t" ++ name ++
-                       "\n",
-                   depth)
-    } else {
-      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
-    }
-  }
-
-  // One bracket token against the packed depth: opens add their
-  // radix, closes subtract it — a close whose component is already
-  // zero is an unbalanced_close finding and leaves the depth alone.
-  def check_bracket(src: Str, pos: Int, len: Int, acc: Str, line: Str,
-                    kind: Str, s: Int, depth: Int): Str {
-    let r := match abs(s) with {
-      1 => 100000000
-      2 => 10000
-      3 => 1
-      _ => 0
-    }
-    let comp := (depth / r) % 10000
-    if s > 0 then {
-      check_stream(src, pos, len, acc ++ line ++ "\n", depth + r)
-    } else {
-      if comp == 0 then {
-        check_stream(src, pos, len,
-                     acc ++ line ++ "\n" ++ "err\tunbalanced_close\t" ++
-                         kind ++ "\n",
-                     depth)
-      } else {
-        check_stream(src, pos, len, acc ++ line ++ "\n", depth - r)
-      }
-    }
-  }
-
-  // `tok` records: bracket kinds route to check_bracket, everything
-  // else passes with the depth unchanged.
-  def check_tok(src: Str, pos: Int, len: Int, acc: Str, line: Str,
-                depth: Int): Str {
-    let f1 := line ? (tab(upto("\t")) | "")
-    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
-    let kind := r1 ? (tab(upto("\t")) | "")
-    let s := bracket_slot(kind)
-    if s == 0 then {
-      check_stream(src, pos, len, acc ++ line ++ "\n", depth)
-    } else {
-      check_bracket(src, pos, len, acc, line, kind, s, depth)
-    }
-  }
-
-  // End of stream: any nonzero packed component means opens never
-  // closed — the detail stays the total residue so `unbalanced_depth\t1`
-  // keeps its shape. int_to_str renders it.
-  def check_stream(src: Str, pos: Int, len: Int, acc: Str,
-                   depth: Int): Str {
-    if pos >= len then {
-      let db := depth / 100000000
-      let dp := (depth / 10000) % 10000
-      let dk := depth % 10000
-      let total := db + dp + dk
-      if total == 0 then {
-        acc
-      } else {
-        acc ++ "err\tunbalanced_depth\t" ++ int_to_str(total) ++ "\n"
-      }
-    } else {
-      let rest := str_slice(src, pos, len)
-      let line := rest ? (tab(upto("\n")) | "")
-      let next := line_next(pos, str_len(line), len)
-      let f1 := line ? (tab(upto("\t")) | "")
-      if f1 == "sym" then {
-        check_sym(src, next, len, acc, line, depth)
-      } else {
-        if f1 == "tok" then {
-          check_tok(src, next, len, acc, line, depth)
-        } else {
-          check_stream(src, next, len, acc ++ line ++ "\n", depth)
-        }
-      }
-    }
-  }
-
-  // Refusal propagation: has_err scans the finished product for the
-  // first `err` record (early exit — ~2 calls/line), and the handler
-  // renders the StageCompleted stage field from it. Emitting
-  // StageCompleted{stage: "check-failed"} instead of "check" lets the
-  // orchestrator refuse WITHOUT a conditional emit — clause bodies are
-  // flat statement sequences and `emit` inside `if` stubs silently, so
-  // the verdict rides the stage string the way `st` already does.
-  def has_err(src: Str, pos: Int, len: Int): Str {
-    pos < len
-    let rest := str_slice(src, pos, len)
-    let line := rest ? (tab(upto("\n")) | "")
-    let f1 := line ? (tab(upto("\t")) | "")
-    f1 == "err" | has_err(src, line_next(pos, str_len(line), len), len)
-  }
-
-  // Stage-entry: the check stage's real body — structural validation
-  // over the resolved stream. check_product_text keeps the
-  // serialization on the agent record for audit.
-  def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
-    let t := zz.text_of(c)
-    let acc := check_stream(t, 0, str_len(t), "", 0)
-    let cell := zz.make_cell(acc ++ "")
-    cell
-  }
-
-  on StageRequest as a where a.agent == "AstChecker" {
-    let src := a.input
-    let product := run_stage(src)
-    check_product_text := zz.text_of(product)
-    let t := zz.text_of(product)
-    let out := if has_err(t, 0, str_len(t)) then "check-failed" else "check"
-    emit StageCompleted{stage: out, product: product}
-  }
-
-  // -------------------------------------------------------------------------
   // Stage 6: In-Language R1 AST Checker (Pass 1, Pass 2, Pass 3)
   // Walks 2-degree R1 AST cell trees (+d.grab first child, +d.step sibling
   // chain, +d.name tag/text, +d.values type annotation, +d.vars metadata).
@@ -337,6 +160,8 @@ agent AstChecker {
   }
 
   def r1_next_cap(st: Cell): Int {
+    if not r1_find_var(st, "unbound") then
+      r1_add_var(st, "unbound", r1_mk("1"))
     zz.set_text(zz.follow(st, "d.step"), "0")
     let cc := zz.follow(st, "d.spin")
     let nxt := (zz.int_of(cc) | 0) + 1
@@ -361,13 +186,9 @@ agent AstChecker {
   }
 
   // The value recorded under vkey; fails when the chain has none.
-  def r1_find_var_in(c: Cell, vkey: Str): Cell {
-    if zz.text_of(c) == vkey then zz.follow(c, "d.values")
-    else r1_find_var_in(zz.follow(c, "d.record-key"), vkey)
-  }
-
   def r1_find_var(owner: Cell, vkey: Str): Cell {
-    r1_find_var_in(zz.follow(owner, "d.record-key"), vkey)
+    zz.follow(zz.find(zz.follow(owner, "d.record-key"), "d.record-key", vkey),
+              "d.values")
   }
 
   // --- String & Type Algebra Helpers ---
@@ -421,6 +242,9 @@ agent AstChecker {
         } else {
           r1_find_comma(s, pos + 1, len, depth)
         }
+      } else if ch == "-" then {
+        // The arrow of a function's type closes nothing.
+        r1_find_comma(s, pos + 2, len, depth)
       } else {
         let nd := if ch == "<" | ch == "[" | ch == "(" then depth + 1
                   else if ch == ">" | ch == "]" | ch == ")" then depth - 1
@@ -442,7 +266,12 @@ agent AstChecker {
     }
   }
 
+  // `s` the one way that types are compared in. Most are a name and have it.
   def r1_norm_type(s: Str): Str {
+    if s ? upto("[<( ") then r1_norm_parts(s) else s
+  }
+
+  def r1_norm_parts(s: Str): Str {
     let t := r1_trim(s)
     let lt := str_len(t)
     if lt >= 2 & str_slice(t, 0, 1) == "[" & str_slice(t, lt - 1, lt) == "]" then {
@@ -455,6 +284,13 @@ agent AstChecker {
       "Map<" ++ r1_norm_type_list(r1_strip_wrap(t, "Map<")) ++ ">"
     } else if r1_starts_with(t, "Tuple<") & r1_ends_with(t, ">") then {
       "Tuple<" ++ r1_norm_type_list(r1_strip_wrap(t, "Tuple<")) ++ ">"
+    } else if r1_starts_with(t, "Lazy<") & r1_ends_with(t, ">") then {
+      "Lazy<" ++ r1_norm_type(r1_strip_wrap(t, "Lazy<")) ++ ">"
+    } else if r1_is_function(t) then {
+      let till := r1_close(t, 1, 0)
+      let takes := str_slice(t, 1, till)
+      "(" ++ (if takes == "" then "" else r1_norm_type_list(takes)) ++
+        ") -> " ++ r1_norm_type(str_slice(t, till + 5, lt))
     } else if lt > 2 & str_slice(t, 0, 1) == "(" & str_slice(t, lt - 1, lt) == ")" then {
       let inner := str_slice(t, 1, lt - 1)
       if r1_find_comma(inner, 0, str_len(inner), 0) != -1 then {
@@ -465,6 +301,20 @@ agent AstChecker {
     } else {
       t
     }
+  }
+
+  // Whether t is the type of a function, `(Int) -> Int`.
+  def r1_is_function(t: Str) {
+    str_slice(t, 0, 1) == "("
+    t ? find(") -> ")
+  }
+
+  // Where the parenthesis that is open at i closes.
+  def r1_close(s: Str, i: Int, depth: Int): Int {
+    let ch := str_slice(s, i, i + 1)
+    if ch == ")" & depth == 0 then i
+    else r1_close(s, i + 1, if ch == "(" then depth + 1
+                            else if ch == ")" then depth - 1 else depth)
   }
 
   def r1_map_key_type(s: Str): Str {
@@ -525,6 +375,9 @@ agent AstChecker {
     if actual == expected then ()
     else if actual == ("<bottom>" | "<unknown>" | "<any>") then ()
     else if expected == ("<unknown>" | "<any>") then ()
+    // A value that is there is as good as one still to be worked out.
+    else if r1_starts_with(expected, "Lazy<") then
+      r1_is_compatible(r1_lazy_of(actual), r1_lazy_of(expected))
     else if r1_starts_with(actual, "List<") &
             r1_starts_with(expected, "List<") then {
       r1_is_compatible(r1_strip_wrap(actual, "List<"),
@@ -542,19 +395,45 @@ agent AstChecker {
       r1_is_compatible(r1_strip_wrap(actual, "Code<"),
                        r1_strip_wrap(expected, "Code<"))
     } else if expected == "Code" & r1_starts_with(actual, "Code<") then ()
-    else if expected == "CellValue" &
+    else if r1_is_function(actual) & r1_is_function(expected) then {
+      let a := r1_close(actual, 1, 0)
+      let b := r1_close(expected, 1, 0)
+      r1_tuple_compat(str_slice(actual, 1, a), str_slice(expected, 1, b))
+      r1_is_compatible(str_slice(actual, a + 5, str_len(actual)),
+                       str_slice(expected, b + 5, str_len(expected)))
+    } else if expected == "CellValue" &
             actual == ("Str" | "Int" | "Float" | "CellValue") then ()
     else fail
   }
 
+  // A Cell may hold any value but a function, which has a type of its own.
   def r1_compat_or_cell(a: Str, b: Str): () {
-    if a == "Cell" | b == "Cell" then () else r1_is_compatible(a, b)
+    if a == b then ()
+    else if a == "Cell" | b == "Cell" then
+      (if r1_is_function(a) | r1_is_function(b) then fail else ())
+    else r1_is_compatible(a, b)
   }
 
-  // A place accepts `none` (it empties the place) as well as a value
-  // that fits its type.
-  def r1_place_accepts(actual: Str, expected: Str): () {
-    if actual == "<none>" then () else r1_compat_or_cell(actual, expected)
+  // What the type of a value that may be worked out later is a type of.
+  def r1_lazy_of(t: Str): Str {
+    if r1_starts_with(t, "Lazy<") then r1_strip_wrap(t, "Lazy<") else t
+  }
+
+  // `name` in front of env with the type `ty`. One that holds a lazy value has
+  // the type of what that is, and the kind "lazy".
+  def r1_env_bind(env: Cell, name: Str, ty: Str, kind: Str): Cell {
+    if r1_starts_with(ty, "Lazy<") then
+      r1_env_push(env, name, r1_lazy_of(ty), "lazy")
+    else r1_env_push(env, name, ty, kind)
+  }
+
+  // Has node, which stands where a lazy value may, be handed on as it is if it
+  // is one: its type says so then. Gives that type, or t.
+  def r1_hand_on(node: Cell, t: Str): Str {
+    if zz.text_of(node) == "ident.lazy" |
+       zz.text_of(node) == "unary" & r1_tag(node) == "lazy" then
+      r1_set_type(node, "Lazy<" ++ t ++ ">")
+    else t
   }
 
   def r1_unify(a: Str, b: Str): Str {
@@ -587,25 +466,31 @@ agent AstChecker {
   }
 
   def r1_env_find(env: Cell, name: Str): Str {
-    let ek := zz.text_of(env)
-    if ek == "__env_nil__" then ""
-    else if ek == name then (zz.text_of(zz.follow(env, "d.values")) | "Cell")
-    else (r1_env_find(zz.follow(env, "d.step"), name) | "")
+    let found := zz.find(env, "d.step", name) | env
+    if zz.text_of(found) != name then ""
+    else zz.text_of(zz.follow(found, "d.values")) | "Cell"
+  }
+
+  // How `name` is bound: "param", "let", "closed" for a `let` whose value is
+  // known before the code runs, or "maybe" for one that may hold none; "" when
+  // the body does not bind it.
+  def r1_env_kind(env: Cell, name: Str): Str {
+    zz.text_of(zz.follow(zz.find(env, "d.step", name), "d.name")) | ""
   }
 
   // Succeeds when name's nearest binding is a `let`.
   def r1_env_is_local(env: Cell, name: Str): () {
-    let ek := zz.text_of(env)
-    ek != "__env_nil__"
-    if ek == name then {
-      zz.text_of(zz.follow(env, "d.name")) == "let"
-      ()
-    } else r1_env_is_local(zz.follow(env, "d.step"), name)
+    not (r1_env_kind(env, name) ==
+           ("" | "param" | "event" | "field" | "maybe field" | "fixed"))
   }
 
+  // The parameters from cur on. One of a handler or a plan has on +d.name what
+  // code calls it, no text where code has no name for it, on +d.step of that any
+  // other names of it, on +d.vars its type there, and on +d.spin how it is
+  // bound.
   def r1_bind_param_chain(cur: Cell, im: Int, st: Cell, env: Cell,
                           ar_cnt: Int): Cell {
-    let pn := zz.text_of(cur)
+    let pn := if zz.follow(cur, "d.name") then r1_tag(cur) else zz.text_of(cur)
     if is_reserved_param(pn) then {
       let e := r1_err(st, "parameter name '" ++ pn ++ "' is reserved descriptor key")
       env
@@ -617,8 +502,12 @@ agent AstChecker {
       }
       env
     } else {
-      let pt := r1_norm_type(zz.text_of(zz.follow(cur, "d.values"))) | "Cell"
-      let env2 := r1_env_push(env, pn, pt, "param")
+      let pt := r1_norm_type(zz.text_of(zz.follow(cur, "d.vars") |
+                                        zz.follow(cur, "d.values"))) | "Cell"
+      let env2 := if pn == "" then env
+                  else r1_bind_names(zz.follow(cur, "d.name") | cur, pn, pt,
+                                     zz.text_of(zz.follow(cur, "d.spin")) |
+                                       "param", env)
       zz.set_value(zz.follow(st, "d.vars"), ar_cnt + 1)
       if zz.follow(cur, "d.step") then {
         r1_bind_param_chain(zz.follow(cur, "d.step"), im, st, env2, ar_cnt + 1)
@@ -626,33 +515,38 @@ agent AstChecker {
     }
   }
 
-  // --- Cells path helpers ---
-
-  // Succeeds when s holds a ':' outside quotes.
-  def r1_scan_colon(s: Str, pos: Int, len: Int, in_q: Int): () {
-    pos < len
-    let ch := str_slice(s, pos, pos + 1)
-    if ch == ("\"" | "'") then {
-      r1_scan_colon(s, pos + 1, len, if in_q == 0 then 1 else 0)
-    } else if ch == ":" & in_q != 1 then ()
-    else r1_scan_colon(s, pos + 1, len, in_q)
-  }
-
-  def r1_read_ident(s: Str, pos: Int, len: Int, acc: Str): Str {
-    if pos >= len then {
-      acc
-    } else {
-      let ch := str_slice(s, pos, pos + 1)
-      if ch == " " | ch == "+" | ch == "-" | ch == "." | ch == "[" |
-         ch == ":" | ch == "{" then {
-        acc
-      } else {
-        r1_read_ident(s, pos + 1, len, acc ++ ch)
-      }
+  // Binds `name` and the names after the cell `named`, if that is no parameter.
+  def r1_bind_names(named: Cell, name: Str, t: Str, kind: Str,
+                    env: Cell): Cell {
+    let own := r1_env_bind(env, name, t, kind)
+    if zz.follow(named, "d.values") then own
+    else if not zz.follow(named, "d.step") then own
+    else {
+      let next := zz.follow(named, "d.step")
+      r1_bind_names(next, zz.text_of(next), t, kind, own)
     }
   }
 
-  // --- Argument inspection helpers for Call ---
+  // The names that stand around every body of the agent, from n on: its
+  // variables, each with its cell, and those that name an agent or a space. A
+  // body that is `apart` from the agent sees only the latter.
+  def r1_bind_around(n: Cell, apart: Int, env: Cell): Cell {
+    if apart == 1 & zz.follow(n, "d.vars") then
+      (if zz.follow(n, "d.step") then
+         r1_bind_around(zz.follow(n, "d.step"), apart, env)
+       else env)
+    else r1_bind_around_one(n, apart, env)
+  }
+
+  def r1_bind_around_one(n: Cell, apart: Int, env: Cell): Cell {
+    let own := r1_env_push(env, zz.text_of(n), r1_norm_type(r1_node_type(n)),
+                           r1_tag(n))
+    if zz.follow(n, "d.vars") then
+      r1_link(own, "d.vars", vx.cell(vx.held(zz.follow(n, "d.vars"))))
+    if zz.follow(n, "d.step") then
+      r1_bind_around(zz.follow(n, "d.step"), apart, own)
+    else own
+  }
 
   // --- Argument inspection helpers for Call ---
 
@@ -672,6 +566,12 @@ agent AstChecker {
   // Any expression may stand as a condition: a condition holds when it
   // produces a value and does not hold when it fails, whatever its type.
 
+  // `none` empties a `let` or a `var` that may be empty, and is no value
+  // anywhere else.
+  def r1_is_none(node: Cell): Int {
+    if zz.text_of(node) == "lit.unit" & r1_tag(node) == "none" then 1 else 0
+  }
+
   def r1_infer_lit(node: Cell, kind: Str): Str {
     let t := match kind with {
       "lit.int" => "Int"
@@ -679,7 +579,6 @@ agent AstChecker {
       "lit.str" => "Str"
       "lit.duration" => "Duration"
       "lit.microversion" => "MicroVersion"
-      "lit.none" => "<none>"
       "lit.unit" => if r1_tag(node) == "none" then "<none>" else "()"
       _ => ""
     }
@@ -689,25 +588,354 @@ agent AstChecker {
   def r1_infer_ident(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let tag := r1_tag(node)
     let found := r1_env_find(env, tag)
-    if found != "" then {
+    if found != "" & r1_env_kind(env, tag) != "fixed" then {
+      r1_attach(node, env, tag)
       r1_set_type(node, found)
     } else if im != 1 & is_meta_reserved(tag) then {
       r1_err(st, "unimported std:meta identifier '" ++ tag ++ "' reserved")
-    } else {
+    } else if found == "" & r1_def_named(zz.follow(st, "d.values"), tag) then
+      r1_def_value(node, r1_def_named(zz.follow(st, "d.values"), tag), env, st)
+    else if found == "" & r1_imported(st, tag) then
+      r1_import_value(node, r1_imported(st, tag))
+    else {
       let cap_n := r1_next_cap(st)
       r1_add_var(node, "capture", r1_mk("cap$" ++ int_to_str(cap_n)))
       r1_set_type(node, "Cell")
     }
   }
 
+  // --- Functions -------------------------------------------------------------
+  //
+  // The name of a def stands for a function: a closure that the host makes
+  // once all code is there, since its frame has the cells of every def it
+  // calls. The function of another module calls it as its own. What it changed
+  // is undone then, so the values it gave the agent's variables go by way of
+  // the host (kept_values.hpp).
+
+  // The type of the def as a value, whose entry in the table is def_.
+  def r1_def_value(node: Cell, def_: Cell, env: Cell, st: Cell): Str {
+    let name := zz.text_of(def_)
+    let level := r1_def_level(def_, 1, st)
+    let in_code := zz.text_of(r1_find_var(st, "in code"))
+    if level > 1 & r1_reads_only(st) == 1 then
+      r1_err(st, "'" ++ name ++ "' changes what the agent holds, which a " ++
+                 "condition or an answer does not")
+    else if level > 2 then
+      r1_err(st, "'" ++ name ++ "' makes cells or changes a list, and what " ++
+                 "a function changes there is undone when another language " ++
+                 "has called it; pass a def that changes only plain values")
+    else if level > 1 & in_code == "1" then
+      r1_err(st, "'" ++ name ++ "' changes what the agent holds, and " ++
+                 "code\"…\" cannot pass it on")
+    else {
+      if level > 1 then
+        r1_keep_changes(vx.held(r1_find_var(def_, "body")), r1_mk(""), env, st)
+      zz.set_text(node, "ident.def")
+      let takes := if zz.follow(def_, "d.grab") then
+                     r1_types_from(zz.follow(def_, "d.grab"))
+                   else ""
+      r1_set_type(node, "(" ++ takes ++ ") -> " ++
+                        r1_norm_type(zz.text_of(zz.follow(def_, "d.values"))))
+    }
+  }
+
+  // The types that the texts from c on name. A lazy value is passed as what it
+  // is, so a function takes that.
+  def r1_types_from(c: Cell): Str {
+    let t := r1_lazy_of(r1_norm_type(zz.text_of(c)))
+    if zz.follow(c, "d.step") then
+      t ++ ", " ++ r1_types_from(zz.follow(c, "d.step"))
+    else t
+  }
+
+  // --- Names from other modules ----------------------------------------------
+  //
+  // The host puts them on the record "imports" of the table of defs, each like
+  // a def: the types of its arguments along +d.grab and that of its answer on
+  // +d.values. An argument of `<any>` takes any value. For each number of
+  // arguments that a call may have, the record "at N" says how it is made.
+
+  def r1_imported(st: Cell, name: Str): Cell {
+    let table := vx.held(r1_find_var(st, "table"))
+    zz.find(vx.held(r1_find_var(table, "imports")), "d.step", name)
+  }
+
+  def r1_import_value(node: Cell, entry: Cell): Str {
+    let takes := if zz.follow(entry, "d.grab") then
+                   r1_types_from(zz.follow(entry, "d.grab"))
+                 else ""
+    zz.set_text(node, "ident.import")
+    r1_set_type(node, "(" ++ takes ++ ") -> " ++
+                      r1_norm_type(zz.text_of(zz.follow(entry, "d.values"))))
+  }
+
+  // What `_` is in a call of an imported predicate: an argument it asks for.
+  def r1_mark_open(c: Cell): () {
+    if zz.text_of(c) == "ident" & r1_tag(c) == "_" then
+      zz.set_text(c, "ident.open")
+    if zz.follow(c, "d.step") then r1_mark_open(zz.follow(c, "d.step"))
+  }
+
+  def r1_count_open(c: Cell): Int {
+    (if zz.text_of(c) == "ident.open" then 1 else 0) +
+      (r1_count_open(zz.follow(c, "d.step")) | 0)
+  }
+
+  // A call of an export of another module, whose entry is `entry`.
+  def r1_check_import_call(node: Cell, callee: Cell, entry: Cell, env: Cell,
+                           st: Cell, im: Int): Str {
+    let first := zz.follow(callee, "d.step") | callee
+    let given := if first == callee then 0 else r1_count(first)
+    let holds := if r1_find_var(entry, "predicate") then 1 else 0
+    let open := if given == 0 then 0 else r1_count_open(first)
+    if not r1_find_var(entry, "pure") then r1_set_impure(st)
+    if not r1_find_var(entry, "at " ++ int_to_str(given)) then
+      r1_err(st, if holds == 1 then
+                   "no predicate of this name takes this many arguments"
+                 else "wrong number of call arguments")
+    else {
+      let info := r1_find_var(entry, "at " ++ int_to_str(given))
+      let takes := zz.follow(entry, "d.grab") | entry
+      let any_term := if r1_find_var(entry, "signed") then 0 else holds
+      let why := if given == 0 then ""
+                 else r1_unfit(takes, first, info, 0, any_term)
+      if why != "" then r1_err(st, why)
+      else {
+        r1_add_var(node, "import", vx.cell(info))
+        if first != callee then
+          r1_settle_args(takes, first, info, 0, r1_tag(callee))
+        let gives := if holds == 1 & open == 0 then "()"
+                     else if r1_find_var(entry, "signed") then
+                       zz.text_of(zz.follow(entry, "d.values"))
+                     else if open > 1 then "Cell"
+                     else if r1_find_var(entry, "same") then
+                       r1_nth_type(first, zz.int_of(r1_find_var(entry, "same")))
+                     else zz.text_of(zz.follow(entry, "d.values"))
+        let t := if gives == "<any>" then "Cell" else r1_norm_type(gives)
+        if r1_find_var(node, "recovery") then
+          r1_check_otherwise(node, t, env, st, im)
+        t
+      }
+    }
+  }
+
+  def r1_nth_type(c: Cell, i: Int): Str {
+    if i == 0 then r1_node_type(c)
+    else r1_nth_type(zz.follow(c, "d.step"), i - 1)
+  }
+
+  // Whether the i-th mark of the record `name` of info is 1.
+  def r1_marked(info: Cell, name: Str, i: Int): () {
+    str_slice(zz.text_of(r1_find_var(info, name)), i, i + 1) == "1"
+    ()
+  }
+
+  // Why the arguments from arg on do not fit the types from param on; fails
+  // where they do. There is no argument where arg is a call's callee.
+  def r1_unfit(param: Cell, arg: Cell, info: Cell, i: Int,
+               holds: Int): Str {
+    let want := r1_norm_type(zz.text_of(param))
+    let t := r1_passed_type(arg, want)
+    let why := if zz.text_of(arg) == "ident.open" then ""
+               else if zz.text_of(arg) == "ident.import" &
+                       r1_marked(info, "takes", i) then ""
+               else if want == "<any>" then {
+                 if holds == 0 then ""
+                 else if t == ("Int" | "Float" | "Str" | "Cell") then ""
+                 else "a predicate takes an Int, a Float, a Str or a Cell"
+               } else if r1_compat_or_cell(t, want) then ""
+               else "expected " ++ want ++ ", got " ++ t
+    if why != "" then why
+    else if zz.follow(arg, "d.step") then
+      r1_unfit(zz.follow(param, "d.step"), zz.follow(arg, "d.step"), info,
+               i + 1, holds)
+    else ""
+  }
+
+  // The type of arg where `want` is: the name of an import stands for a
+  // function that gives its answers one by one, or all in a list.
+  def r1_passed_type(arg: Cell, want: Str): Str {
+    let t := r1_node_type(arg)
+    if zz.text_of(arg) == "ident.import" & r1_ends_with(want, "*") then {
+      let till := r1_close(t, 1, 0) + 5
+      let gives := str_slice(t, till, str_len(t))
+      if r1_starts_with(gives, "List<") then
+        str_slice(t, 0, till) ++ r1_strip_wrap(gives, "List<") ++ "*"
+      else t
+    } else t
+  }
+
+  // Each argument, that fits, as it goes to the call: an import's name has the
+  // type that is wanted, and a lazy value goes as it is where that is taken.
+  def r1_settle_args(param: Cell, arg: Cell, info: Cell, i: Int,
+                     name: Str): () {
+    let want := r1_norm_type(zz.text_of(param))
+    if zz.text_of(arg) == "ident.import" & r1_marked(info, "takes", i) then
+      r1_add_var(arg, "for", r1_mk(int_to_str(i) ++ " " ++ name))
+    else r1_settle(arg, want)
+    if r1_marked(info, "lazies", i) then {
+      let given := r1_hand_on(arg, r1_node_type(arg))
+      ()
+    }
+    if zz.follow(arg, "d.step") then
+      r1_settle_args(zz.follow(param, "d.step"), zz.follow(arg, "d.step"),
+                     info, i + 1, name)
+  }
+
+  def r1_settle(node: Cell, want: Str): () {
+    if zz.text_of(node) == "ident.import" & r1_is_function(want) then {
+      let given := r1_set_type(node, want)
+      ()
+    }
+  }
+
+  def r1_reads_only(st: Cell): Int {
+    if r1_place(st) == ("condition" | "answer") then 1
+    else if zz.text_of(r1_find_var(st, "testing")) == "1" then 1 else 0
+  }
+
+  // Notes on the table of defs each variable of the agent's that the tree n
+  // gives a value, in the defs it names as well: +d.grab refers to its cell.
+  // The bodies of the agent hand these over before they call a function.
+  def r1_keep_changes(n: Cell, seen: Cell, env: Cell, st: Cell): () {
+    let k := zz.text_of(n)
+    let name := r1_tag(n)
+    if k == "assign" then r1_keep(r1_tag(zz.follow(n, "d.grab")), env, st)
+    if k == ("ident" | "ident.def") & name != "$start_fields" &
+       (not zz.find(seen, "d.step", name)) &
+       r1_def_named(zz.follow(st, "d.values"), name) then {
+      let def_ := r1_def_named(zz.follow(st, "d.values"), name)
+      r1_link(r1_chain_end(seen), "d.step", r1_mk(name))
+      r1_keep_changes(vx.held(r1_find_var(def_, "body")), seen, env, st)
+    }
+    if r1_find_var(n, "guard") then
+      r1_keep_changes(r1_find_var(n, "guard"), seen, env, st)
+    if r1_find_var(n, "recovery") then
+      r1_keep_changes(r1_find_var(n, "recovery"), seen, env, st)
+    if zz.follow(n, "d.grab") & not k == ("ident" | "ident.lazy") then
+      r1_keep_among(zz.follow(n, "d.grab"), seen, env, st)
+  }
+
+  def r1_keep_among(c: Cell, seen: Cell, env: Cell, st: Cell): () {
+    r1_keep_changes(c, seen, env, st)
+    if zz.follow(c, "d.step") then
+      r1_keep_among(zz.follow(c, "d.step"), seen, env, st)
+  }
+
+  def r1_keep(name: Str, env: Cell, st: Cell): () {
+    let table := vx.held(r1_find_var(st, "table"))
+    if not r1_find_var(table, "kept") then
+      r1_add_var(table, "kept", r1_mk("kept"))
+    let kept := r1_find_var(table, "kept")
+    if r1_variable(env, name) & not zz.find(kept, "d.step", name) then {
+      let c := r1_mk(name)
+      r1_link(c, "d.grab",
+              vx.cell(vx.held(zz.follow(r1_variable(env, name), "d.vars"))))
+      r1_link(r1_chain_end(kept), "d.step", c)
+    }
+  }
+
+  // The agent's variable `name`, whatever else has that name in env.
+  def r1_variable(env: Cell, name: Str): Cell {
+    let found := zz.find(env, "d.step", name)
+    if r1_env_kind(found, name) == ("field" | "maybe field") then found
+    else r1_variable(zz.follow(found, "d.step"), name)
+  }
+
+  // The answer of a call of the function of type t that the callee's name
+  // holds. In a condition, what it changed is undone once it has answered.
+  def r1_check_held_call(node: Cell, callee: Cell, t: Str, env: Cell,
+                         st: Cell, im: Int): Str {
+    let till := r1_close(t, 1, 0)
+    let each := str_slice(t, till + 5, str_len(t))
+    let gives := if r1_ends_with(each, "*") then
+                   "List<" ++ str_slice(each, 0, str_len(each) - 1) ++ ">"
+                 else each
+    if gives != each then r1_add_var(node, "several", r1_mk("1"))
+    let name := r1_tag(callee)
+    let why := r1_unheld(str_slice(t, 1, till), callee) | ""
+    if why != "" then r1_err(st, why)
+    else if r1_place(st) == "answer" &
+            zz.text_of(r1_find_var(st, "testing")) != "1" then
+      r1_err(st, "what a function given at run time changes is not known, " ++
+                 "so only a statement or a condition calls one")
+    else if r1_def_named(zz.follow(st, "d.values"), name) then
+      r1_err(st, "'" ++ name ++ "' names both a function held here and a " ++
+                 "def or an import")
+    else {
+      r1_set_impure(st)
+      r1_add_var(node, "held", r1_mk("1"))
+      if zz.follow(callee, "d.step") then
+        r1_settle_held(str_slice(t, 1, till), zz.follow(callee, "d.step"))
+      if zz.text_of(r1_find_var(st, "testing")) == "1" then
+        r1_add_var(node, "tested", r1_mk("1"))
+      if r1_find_var(node, "recovery") then
+        r1_check_otherwise(node, gives, env, st, im)
+      gives
+    }
+  }
+
+  def r1_settle_held(takes: Str, arg: Cell): () {
+    let at := r1_find_comma(takes, 0, str_len(takes), 0)
+    r1_settle(arg, if at == -1 then takes else str_slice(takes, 0, at))
+    if zz.follow(arg, "d.step") then
+      r1_settle_held(str_slice(takes, at + 2, str_len(takes)),
+                     zz.follow(arg, "d.step"))
+  }
+
+  // `call else other`: what the call is worth when it gives no answer, where
+  // that is read.
+  def r1_check_otherwise(call: Cell, t: Str, env: Cell, st: Cell,
+                         im: Int): () {
+    let other := r1_find_var(call, "recovery")
+    let gives := r1_infer(other, env, st, im)
+    if gives != "" & not r1_find_var(call, "unread") &
+       not r1_compat_or_cell(gives, t) then
+      r1_wrong(other, st, "expected " ++ t ++ ", got " ++ gives)
+  }
+
+  // Why the arguments after `last` do not fit the types in `takes`; fails where
+  // they do.
+  def r1_unheld(takes: Str, last: Cell): Str {
+    let at := r1_find_comma(takes, 0, str_len(takes), 0)
+    let first := if at == -1 then takes else str_slice(takes, 0, at)
+    let rest := if at == -1 then ""
+                else str_slice(takes, at + 2, str_len(takes))
+    let arg := zz.follow(last, "d.step") | last
+    let given := if arg == last then 0 else 1
+    let wanted := if first == "" then 0 else 1
+    if given == 0 & wanted == 0 then fail
+    else if given != wanted then "wrong number of call arguments"
+    else if r1_compat_or_cell(r1_passed_type(arg, first), first) then
+      r1_unheld(rest, arg)
+    else "expected " ++ first ++ ", got " ++ r1_node_type(arg)
+  }
+
+  // Has the name `node` of a variable of the agent's refer to its cell, for
+  // the emitter: one that may hold none says so on +d.name.
+  def r1_attach(node: Cell, env: Cell, name: Str): () {
+    let kind := r1_env_kind(env, name)
+    if kind == "lazy" then zz.set_text(node, "ident.lazy")
+    if kind == ("field" | "maybe field") then {
+      let place := vx.cell(vx.held(zz.follow(zz.find(env, "d.step", name),
+                                             "d.vars")))
+      if kind == "maybe field" then r1_link(place, "d.name", r1_mk("maybe"))
+      r1_link(node, "d.grab", place)
+    }
+  }
+
   def r1_infer_unary(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let op := r1_tag(node)
-    let t := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
-             r1_err(st, "unary expression missing operand")
+    if op == "lazy" then r1_check_lazy(node, st)
+    let t := if r1_has_err(st) then ""
+             else r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+                  r1_err(st, "unary expression missing operand")
     if t == "" then {
       ""
     } else if op == "-" then {
-      if is_numeric(t) | t == ("Duration" | "Cell") then {
+      if t == "Cell" & r1_unsure(st) == 0 then {
+        r1_err(st, "unary '-' requires numeric or Duration operand, got " ++ t)
+      } else if is_numeric(t) | t == ("Duration" | "Cell") then {
         r1_set_type(node, t)
       } else {
         r1_err(st, "unary '-' requires numeric or Duration operand, got " ++ t)
@@ -730,21 +958,47 @@ agent AstChecker {
       } else {
         r1_err(st, "unary '*' requires Str, List or Map operand")
       }
-    } else {
+    } else if op == "force" then r1_set_type(node, t)
+    else if op == "lazy" then r1_set_type(node, t)
+    else {
       r1_err(st, "unknown unary operator: " ++ op)
     }
+  }
+
+  // A lazy expression runs at any time after this, or never.
+  def r1_check_lazy(node: Cell, st: Cell): () {
+    let in_code := zz.text_of(r1_find_var(st, "in code"))
+    let level := r1_level(zz.follow(node, "d.grab"), 0, r1_mk(""), st)
+    if in_code == "1" then
+      r1_wrong(node, st, "'lazy' is not supported inside a code\"…\" fragment")
+    else if level > 0 then
+      r1_wrong(node, st, "'lazy' takes a pure expression: it runs when its " ++
+                         "value is first needed, or not at all")
+  }
+
+  // A Cell is no number and no Str. But the checker says Cell of what it has no
+  // type for as well: in a code literal, where no program is around the tree,
+  // and after a name that nothing binds.
+  def r1_unsure(st: Cell): Int {
+    if zz.text_of(r1_find_var(st, "in code")) == "1" then 1
+    else if r1_find_var(st, "unbound") then 1
+    else if r1_find_var(st, "program") then 0
+    else 1
   }
 
   def r1_is_num_or_cell(t: Str) {
     is_numeric(t) | t == "Cell"
   }
 
-  def r1_is_str_or_list_or_cell(t: Str) {
-    t == ("Str" | "Cell") | r1_starts_with(t, "List<")
+  def r1_is_str_or_cell(t: Str) {
+    t == ("Str" | "Cell")
   }
 
   def r1_infer_arith(op: Str, tl: Str, tr: Str, st: Cell): Str {
-    if op == ("+" | "-") & tl == "Time" & tr == "Duration" then {
+    if tl == "Cell" & r1_unsure(st) == 0 then {
+      r1_err(st, "arithmetic requires numeric operands, got " ++ tl ++
+                 " and " ++ tr)
+    } else if op == ("+" | "-") & tl == "Time" & tr == "Duration" then {
       "Time"
     } else if op == "-" & tl == "Time" & tr == "Time" then {
       "Duration"
@@ -757,7 +1011,8 @@ agent AstChecker {
         r1_err(st, "'%' requires Int operands")
       }
     } else if not (r1_is_num_or_cell(tl) & r1_is_num_or_cell(tr)) then {
-      r1_err(st, "arithmetic requires numeric operands, got " ++ tl ++ " and " ++ tr)
+      r1_err(st, "arithmetic requires numeric operands, got " ++ tl ++
+                 " and " ++ tr)
     } else if tl != "Cell" & tr != "Cell" & tl != tr then {
       r1_err(st, "numeric types do not coerce: " ++ tl ++ " vs " ++ tr)
     } else {
@@ -775,6 +1030,12 @@ agent AstChecker {
   def r1_infer_binary_op(op: Str, tl: Str, tr: Str, st: Cell): Str {
     if is_arithmetic_op(op) then {
       r1_infer_arith(op, tl, tr, st)
+    } else if is_comparison_op(op) & r1_starts_with(tl, "List<") then {
+      r1_err(st, "lists do not support comparison; compare elements")
+    } else if is_comparison_op(op) &
+              r1_decl_named(r1_first_decl(st), "decl.record", tl) then {
+      // Two of the same fields are two cells.
+      r1_err(st, "records do not support comparison; compare their fields")
     } else if op == ("==" | "!=") then {
       if r1_types_comparable(tl, tr) then tr
       else r1_err(st, "cannot compare incompatible types " ++ tl ++ " and " ++ tr)
@@ -782,8 +1043,10 @@ agent AstChecker {
       if r1_types_comparable(tl, tr) & r1_is_ordered(tl) & r1_is_ordered(tr) then tr
       else r1_err(st, "ordered comparison requires compatible ordered operands")
     } else if op == "++" then {
-      if not (r1_is_str_or_list_or_cell(tl) & r1_is_str_or_list_or_cell(tr)) then {
-        r1_err(st, "'++' requires Str or List operands")
+      if tl == "Cell" & r1_unsure(st) == 0 then {
+        r1_err(st, "'++' requires Str operands")
+      } else if not (r1_is_str_or_cell(tl) & r1_is_str_or_cell(tr)) then {
+        r1_err(st, "'++' requires Str operands")
       } else {
         let u := r1_unify(tl, tr)
         if u != "" then u else r1_err(st, "'++' operand type mismatch")
@@ -836,8 +1099,18 @@ agent AstChecker {
     zz.text_of(zz.follow(node, "d.values")) | ""
   }
 
+  // The same for a tree that only says whether something holds.
+  def r1_infer_test(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let tests := r1_find_var(st, "testing")
+    let was := zz.text_of(tests)
+    zz.set_text(tests, "1")
+    let t := r1_infer(node, env, st, im)
+    zz.set_text(tests, was)
+    t
+  }
+
   def r1_infer_if(node: Cell, env: Cell, st: Cell, im: Int): Str {
-    let tc := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+    let tc := r1_infer_test(zz.follow(node, "d.grab"), env, st, im) |
               r1_err(st, "if missing condition")
     if tc == "" then {
       ""
@@ -854,7 +1127,8 @@ agent AstChecker {
           ""
         } else {
           let u := r1_unify(t_th, t_el)
-          if u != "" then r1_set_type(node, u)
+          if zz.follow(node, "d.vars") then r1_set_type(node, "()")
+          else if u != "" then r1_set_type(node, u)
           else r1_err(st, "if branches have incompatible types " ++ t_th ++ " and " ++ t_el)
         }
       } else if t_th == ("()" | "<bottom>" | "Cell") then {
@@ -882,6 +1156,7 @@ agent AstChecker {
     } else {
       let ann := r1_norm_type(zz.text_of(zz.follow(node, "d.values"))) | ""
       let c0 := zz.follow(node, "d.grab")
+      let empty := r1_is_none(c0)
       if lname == "" then {
         if not zz.follow(c0, "d.step") then {
           let e := r1_err(st, "destructuring let missing initializer")
@@ -892,41 +1167,149 @@ agent AstChecker {
             env
           } else {
             r1_set_type(node, "()")
-            r1_bind_pattern(c0, tv, env, st, im)
+            r1_check_let_else(node, c0, env, st, im)
+            if r1_has_err(st) then env
+            else r1_bind_pattern(c0, tv, env, st, im)
           }
         }
+      } else if empty == 1 then {
+        // `let x: T := none` declares a place that may be empty: reading it
+        // yields a T, or fails while it is.
+        if ann == "" then {
+          let e := r1_err(st, "none and an empty list require a local type annotation")
+          env
+        } else {
+          r1_set_type(c0, "<none>")
+          r1_set_type(node, "()")
+          r1_env_push(env, lname, ann, "maybe")
+        }
       } else {
-        let tv := r1_infer(c0, env, st, im)
-        if tv == "" then {
+        let waits := r1_is_await(c0)
+        let after := if waits == 1 then r1_check_await(c0, env, st, im) else env
+        let tv := if waits == 1 then r1_acted_type(c0, st)
+                  else r1_infer(c0, env, st, im)
+        r1_check_recovery(c0, tv, st)
+        if tv == "" | r1_has_err(st) then {
           env
         } else if ann != "" then {
-          // `let x: T := none` declares an emptiable place: reading it
-          // yields a T, or fails while it is empty.
-          if r1_place_accepts(tv, ann) then {
+          if r1_compat_or_cell(tv, ann) then {
             r1_set_type(node, "()")
-            r1_env_push(env, lname, ann, "let")
+            if r1_starts_with(ann, "Lazy<") then {
+              let given := r1_hand_on(c0, tv)
+              ()
+            }
+            r1_env_bind(after, lname, ann, r1_let_kind(c0, env))
           } else {
             let e := r1_err(st, "let annotation mismatch: expected " ++ ann ++ ", got " ++ tv)
             env
           }
-        } else if tv == ("<none>" | "List<<any>>" | "Map<<any>, <any>>") then {
-          let e := r1_err(st, "none and empty list/map require a type annotation")
+        } else if tv == ("List<<any>>" | "Map<<any>, <any>>") then {
+          let e := r1_err(st, "an empty list or map requires a type annotation")
           env
         } else {
           r1_set_type(node, "()")
-          r1_env_push(env, lname, tv, "let")
+          r1_env_bind(after, lname, r1_hand_on(c0, tv), r1_let_kind(c0, env))
         }
       }
     }
   }
 
+  // Whether the value of a `let` is known before the code runs: a literal's, a
+  // `static`'s, or that of a name of such a value.
+  def r1_let_kind(value: Cell, env: Cell): Str {
+    let k := zz.text_of(value)
+    if k == ("lit.int" | "lit.float" | "lit.str" | "lit.unit" | "static") then
+      "closed"
+    else if k == "ident" & r1_env_kind(env, r1_tag(value)) == "closed" then
+      "closed"
+    else "let"
+  }
+
+  // The `else` of `let pattern := value`: one that a value may not have needs
+  // it, and it may not go on to the next statement.
+  def r1_check_let_else(node: Cell, pat: Cell, env: Cell, st: Cell,
+                        im: Int): Str {
+    if not r1_find_var(node, "recovery") then {
+      if r1_refutable(pat) == 1 then
+        r1_err(st, "Refutable pattern in let binding requires else clause")
+      else ""
+    } else {
+      let other := r1_find_var(node, "recovery")
+      let t := r1_infer(other, env, st, im)
+      if t != ("" | "<bottom>") & r1_refutable(pat) == 1 &
+         r1_diverges(other) != 1 then {
+        r1_err(st, "else clause in refutable let must diverge")
+        r1_blame(other, st)
+      } else ""
+    }
+  }
+
+  // Whether a value of its type may not have the form of the pattern.
+  def r1_refutable(pat: Cell): Int {
+    let k := zz.text_of(pat)
+    if k == ("pattern.wildcard" | "ident") then 0
+    else if k == ("pattern.tuple" | "pattern.record") then
+      r1_any_refutable(zz.follow(pat, "d.grab")) | 0
+    else 1
+  }
+
+  def r1_any_refutable(c: Cell): Int {
+    if r1_refutable(c) == 1 then 1
+    else r1_any_refutable(zz.follow(c, "d.step")) | 0
+  }
+
+  // Whether what comes after the expression is never reached.
+  def r1_diverges(node: Cell): Int {
+    let k := zz.text_of(node)
+    if k == ("fail" | "return" | "terminate") then 1
+    else if k == "block" then r1_any_diverges(zz.follow(node, "d.grab")) | 0
+    else 0
+  }
+
+  def r1_any_diverges(c: Cell): Int {
+    if r1_diverges(c) == 1 then 1
+    else r1_any_diverges(zz.follow(c, "d.step")) | 0
+  }
+
+  // Notes that nothing reads the value of n, so that the branches of an `if`
+  // there need not give the same.
+  def r1_unread(n: Cell): () {
+    let k := zz.text_of(n)
+    if k == "if" then {
+      r1_link(n, "d.vars", r1_mk("unread"))
+      r1_unread_from(zz.follow(zz.follow(n, "d.grab"), "d.step"))
+    } else if k == "block" then
+      (r1_unread(r1_chain_end(zz.follow(n, "d.grab"))) | ())
+    else if k == ("match" | "while" | "for") then
+      r1_unread_from(zz.follow(zz.follow(n, "d.grab"), "d.step"))
+    else if k == "match.arm" then
+      (r1_unread(zz.follow(zz.follow(n, "d.grab"), "d.step")) | ())
+    else if k == "call" then {
+      if r1_find_var(n, "recovery") then
+        r1_add_var(n, "unread", r1_mk("1"))
+    }
+  }
+
+  def r1_unread_from(n: Cell): () {
+    r1_unread(n) | ()
+    r1_unread_from(zz.follow(n, "d.step")) | ()
+  }
+
   def r1_infer_block_seq(cur: Cell, env: Cell, st: Cell, im: Int): Str {
+    if zz.follow(cur, "d.step") & zz.text_of(cur) == ("if" | "call") then
+      r1_unread(cur)
     if zz.text_of(cur) == "let" then {
       let env2 := r1_check_let(cur, env, st, im)
       if r1_has_err(st) then ""
       else if zz.follow(cur, "d.step") then {
         r1_infer_block_seq(zz.follow(cur, "d.step"), env2, st, im)
       } else "()"
+    } else if r1_is_await(cur) == 1 then {
+      let after := r1_check_await(cur, env, st, im)
+      if r1_has_err(st) then ""
+      else if zz.follow(cur, "d.step") then
+        r1_infer_block_seq(zz.follow(cur, "d.step"), after, st, im)
+      else r1_node_type(cur)
     } else {
       let t := r1_infer(cur, env, st, im)
       if t == "" | r1_has_err(st) then ""
@@ -949,20 +1332,57 @@ agent AstChecker {
     if not zz.follow(node, "d.grab") then {
       r1_err(st, "'static' requires one operand")
     } else {
-      let pc := zz.follow(st, "d.grab")
-      let pure_before := zz.text_of(pc)
       let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
-      let pure_after := zz.text_of(pc)
+      let level := r1_level(zz.follow(node, "d.grab"), 0, r1_mk(""), st)
+      let open := r1_open_name(zz.follow(node, "d.grab"), env) | r1_mk("")
       if t == "" then {
         ""
-      } else if pure_before == "1" & pure_after == "0" then {
+      } else if level > 0 then {
         r1_err(st, "'static' operand must be pure")
+      } else if zz.text_of(open) != "" then {
+        let e := r1_err(st, "'static' operand reads '" ++ r1_tag(open) ++
+                            "', which has no value before the code runs")
+        r1_blame(open, st)
       } else if not r1_is_lit_expr(t) then {
         r1_err(st, "'static' result must be literal-expressible scalar, not " ++ t)
       } else {
         r1_set_type(node, t)
       }
     }
+  }
+
+  // The first thing under `node` that a `static` cannot read: a name bound
+  // outside of it to no known value, or a path of cells; fails when there is
+  // none.
+  def r1_open_name(node: Cell, env: Cell): Cell {
+    let k := zz.text_of(node)
+    if k == "ident" then {
+      r1_env_kind(env, r1_tag(node)) ==
+        ("param" | "let" | "maybe" | "event" | "awaited" | "field" |
+         "maybe field")
+      node
+    } else if k == ("cells" | "ident.lazy") then node
+    else r1_open_among(zz.follow(node, "d.grab"), env)
+  }
+
+  def r1_open_among(c: Cell, env: Cell): Cell {
+    if zz.text_of(c) == "let" & r1_tag(c) != "" then
+      r1_open_name(zz.follow(c, "d.grab"), env) |
+        r1_open_among(zz.follow(c, "d.step"),
+                      r1_env_push(env, r1_tag(c), "", "closed"))
+    else r1_open_name(c, env) | r1_open_among(zz.follow(c, "d.step"), env)
+  }
+
+  // The code `value` that a variable starts with changes nothing. A shape that
+  // is written out is a call of a `{` routine: it makes cells of its own.
+  def r1_check_start(value: Cell, st: Cell): () {
+    let routine := if zz.text_of(value) == "call" then
+                     r1_tag(zz.follow(value, "d.grab"))
+                   else ""
+    let level := if r1_starts_with(routine, "{") then 0
+                 else r1_level(value, 0, r1_mk(""), st)
+    if level > 0 then
+      r1_wrong(value, st, "called method is not transitively pure")
   }
 
   def r1_infer_assign(node: Cell, env: Cell, st: Cell, im: Int): Str {
@@ -973,16 +1393,30 @@ agent AstChecker {
     } else {
       let lhs := zz.follow(node, "d.grab")
       let lk := zz.text_of(lhs)
-      let tr := r1_infer(zz.follow(lhs, "d.step"), env, st, im)
-      if tr == "" then {
+      let empties := r1_is_none(zz.follow(lhs, "d.step"))
+      if r1_find_var(node, "starts") then
+        r1_check_start(zz.follow(lhs, "d.step"), st)
+      let tr := if empties == 1 then
+                  r1_set_type(zz.follow(lhs, "d.step"), "<none>")
+                else r1_infer(zz.follow(lhs, "d.step"), env, st, im)
+      r1_check_recovery(zz.follow(lhs, "d.step"), tr, st)
+      if tr == "" | r1_has_err(st) then {
         ""
+      } else if empties == 1 & not (lk == "ident" &
+                r1_env_kind(env, r1_tag(lhs)) ==
+                  ("maybe" | "maybe field" | "")) then {
+        r1_err(st, "none can only be assigned to a var or let initialised to none")
       } else if lk == "ident" then {
         let lname := r1_tag(lhs)
         let lt := r1_env_find(env, lname)
-        if lt != "" then {
+        if lt != "" & r1_env_kind(env, lname) == "fixed" then
+          r1_err(st, "assignment target is read-only")
+        else if lt != "" then {
           if not r1_env_is_local(env, lname) then r1_set_impure(st)
+          r1_attach(lhs, env, lname)
+          if zz.text_of(lhs) == "ident.lazy" then zz.set_text(lhs, "ident")
           r1_set_type(lhs, lt)
-          if r1_place_accepts(tr, lt) then {
+          if (tr == "<none>" & ()) | r1_compat_or_cell(tr, lt) then {
             r1_set_type(node, "()")
           } else {
             r1_err(st, "assignment type mismatch: expected " ++ lt ++ ", got " ++ tr)
@@ -1002,7 +1436,7 @@ agent AstChecker {
         let lt := r1_infer(lhs, env, st, im)
         if lt == "" then {
           ""
-        } else if r1_place_accepts(tr, lt) then {
+        } else if r1_compat_or_cell(tr, lt) then {
           r1_set_type(node, "()")
         } else {
           r1_err(st, "assignment type mismatch")
@@ -1024,9 +1458,514 @@ agent AstChecker {
       } else {
         r1_set_type(node, "Cell")
       }
+    } else if r1_detail_type(st, tb, fname) then {
+      if fname == ("source" | "ordinal" | "space" | "time") then
+        r1_read_detail(node, fname, env, st)
+      if r1_has_err(st) then ""
+      else r1_set_type(node, r1_detail_type(st, tb, fname))
+    } else if r1_shape_named(st, tb) then {
+      let ft := r1_field_type(r1_fields_of(r1_shape_named(st, tb)), fname) | ""
+      if ft != "" then r1_set_type(node, ft)
+      else r1_err(st, "unknown field '" ++ fname ++ "' on " ++ tb)
+    } else if r1_is_event(st, tb) then {
+      r1_err(st, "unknown field '" ++ fname ++ "' on " ++ tb)
     } else {
       r1_set_type(node, "Cell")
     }
+  }
+
+  // `e.source` and `e.ordinal` of the event that a handler heard are not in
+  // the event but in a parameter of their own, $details, which the handler has
+  // once its code reads one.
+  def r1_read_detail(node: Cell, fname: Str, env: Cell, st: Cell): () {
+    let base := zz.follow(node, "d.grab")
+    let params := r1_find_var(st, "params") | r1_mk("")
+    let kind := if zz.text_of(base) == "ident" then
+                  r1_env_kind(env, r1_tag(base)) else ""
+    if kind == ("event" | "awaited") then {
+      if fname == ("space" | "time") then {
+        let e := r1_err(st, "the '" ++ fname ++ "' of an event is not kept " ++
+                            "yet; its 'source' and 'ordinal' are")
+        ()
+      } else {
+        if kind == "awaited" then
+          r1_link(zz.find(env, "d.step", r1_tag(base)), "d.grab", r1_mk("1"))
+        zz.set_text(zz.follow(base, "d.name"), "$details")
+        if kind == "event" & zz.text_of(r1_chain_end(params)) != "$details"
+        then {
+          let p := r1_mk("$details")
+          r1_link(p, "d.values", r1_mk("Cell"))
+          r1_link(r1_chain_end(params), "d.step", p)
+        }
+      }
+    }
+  }
+
+  // The type of a field that every event of the type t has, or that one of
+  // those the runtime raises has; fails for any other.
+  def r1_detail_type(st: Cell, t: Str, name: Str): Str {
+    r1_is_event(st, t)
+    match name with {
+      "source" => "Agent"
+      "space" => "Space"
+      "time" => "Time"
+      "ordinal" => "Int"
+      _ => r1_raised_type(t, name)
+    }
+  }
+
+  def r1_raised_type(t: Str, name: Str): Str {
+    if t == ("GoalAchieved" | "GoalFailed" | "GoalDropped" | "PlanFailed" |
+             "ConditionFault") then {
+      if name == "intention" then "Intention"
+      else if name == ("goal" | "plan" | "cause") then "Str" else fail
+    } else if t == "EffectFailed" then {
+      name == ("capacity" | "method" | "cause")
+      "Str"
+    } else if t == ("ChildDown" | "ChildStopping" | "SpawnFailed") then {
+      if name == "child" then "Agent"
+      else if name == "cause" & t == "ChildStopping" then "Str" else fail
+    } else if t == "DeliveryFailed" then {
+      if name == "to" then "Agent"
+      else if name == ("kind" | "cause") then "Str" else fail
+    } else {
+      t == "Moved" & name == "name"
+      "Agent"
+    }
+  }
+
+  // Succeeds when events of the type t can come: the runtime raises them, or
+  // the program declares them.
+  def r1_is_event(st: Cell, t: Str): () {
+    if t == ("Event" | "Initialize" | "Destroy" | "GoalAchieved" |
+             "GoalFailed" | "GoalDropped" | "PlanFailed" | "EffectFailed" |
+             "EffectDone" | "ConditionFault" | "ChildDown" | "ChildStopping" |
+             "SpawnFailed" | "DeliveryFailed" | "Moved") then ()
+    else {
+      let decl := r1_decl_named(r1_first_decl(st), "decl.event", t)
+      ()
+    }
+  }
+
+  // --- Actions ---------------------------------------------------------------
+
+  // What an agent does in a statement of its own. The type of what it answers.
+  def r1_infer_action(node: Cell, kind: Str, env: Cell, st: Cell,
+                      im: Int): Str {
+    r1_set_impure(st)
+    if r1_place(st) == ("condition" | "answer") then
+      r1_err(st, "action is not allowed in a pure condition or read-only " ++
+                 "answer")
+    else match kind with {
+      "emit" => {
+        let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
+        if t != "" & not ((t == "Cell" & ()) | r1_is_event(st, t)) then
+          r1_wrong(node, st, "emit requires an event value")
+        r1_infer_place(node, env, st)
+        let whom := r1_find_var(node, "recipients") | r1_mk("")
+        let to_ := if zz.text_of(whom) == "" then "Agent"
+                   else r1_infer_peer(whom, env, st)
+        if to_ != "" & not (r1_compat_or_cell(to_, "Agent") |
+                            r1_compat_or_cell(to_, "List<Agent>")) then
+          r1_wrong(whom, st, "recipients must be an Agent or list of Agents")
+        r1_acted(node, "()", st)
+      }
+      "spawn" => {
+        r1_infer_place(node, env, st)
+        r1_check_spawned(zz.follow(node, "d.grab"), env, st, im)
+        r1_acted(node, "Agent", st)
+      }
+      "stop" => {
+        let t := r1_infer_peer(zz.follow(node, "d.grab"), env, st)
+        if t != "" & not (r1_compat_or_cell(t, "Agent") |
+                          r1_compat_or_cell(t, "List<Agent>")) then
+          r1_wrong(node, st, "expected Agent, got " ++ t)
+        r1_acted(node, "()", st)
+      }
+      "consume" => r1_acted(node, "()", st)
+      _ => r1_infer_meant(node, kind, env, st, im)
+    }
+  }
+
+  // What is done about a goal or a belief, here or with another agent.
+  def r1_infer_meant(node: Cell, kind: Str, env: Cell, st: Cell,
+                     im: Int): Str {
+    let first := zz.follow(node, "d.grab")
+    match kind with {
+      "adopt" => {
+        r1_check_goal(first, env, st, im)
+        r1_acted(node, "Intention", st)
+      }
+      "drop" => {
+        r1_check_reached(first, "Intention", env, st)
+        r1_acted(node, "()", st)
+      }
+      "achieve" => {
+        r1_check_waits(node, kind, st)
+        let whom := r1_find_var(node, "recipients") | node
+        if whom != node then r1_check_reached(whom, "Agent", env, st)
+        if whom != node | r1_find_var(node, "deadline") then
+          r1_check_deadline(node, env, st, im)
+        r1_check_goal(first, env, st, im)
+        r1_infer_recovery(node, env, st, im)
+        r1_acted(node, "()", st)
+      }
+      "ask" => {
+        r1_check_waits(node, kind, st)
+        r1_check_deadline(node, env, st, im)
+        let t := r1_check_asked(node, first, env, st, im)
+        r1_infer_recovery(node, env, st, im)
+        r1_acted(node, t, st)
+      }
+      _ => if kind == ("tell" | "untell") then {
+        r1_check_reached(first, "Agent", env, st)
+        let same := r1_infer_term(zz.follow(first, "d.step"), 0, env, st, im)
+        r1_acted(node, "()", st)
+      } else {
+        let same := r1_infer_term(first, if kind == "forget" then 1 else 0, env,
+                                  st, im)
+        r1_acted(node, "()", st)
+      }
+    }
+  }
+
+  // What the body is that the code is of: "def", "condition", "answer",
+  // "handler", "plan", "fact" or "pattern".
+  def r1_place(st: Cell): Str { zz.text_of(r1_find_var(st, "place")) }
+
+  // Only a plan may wait for what it does.
+  def r1_check_waits(node: Cell, kind: Str, st: Cell): () {
+    if r1_place(st) != "plan" then
+      r1_wrong(node, st, kind ++ " is a plan suspension statement")
+  }
+
+  // That the name `node` is of a `want`, or of a list of those.
+  def r1_check_reached(node: Cell, want: Str, env: Cell, st: Cell): () {
+    let t := r1_infer_peer(node, env, st)
+    if t != "" & not (r1_compat_or_cell(t, want) |
+                      r1_compat_or_cell(t, "List<" ++ want ++ ">")) then
+      r1_wrong(node, st, "expected " ++ want ++ ", got " ++ t)
+  }
+
+  def r1_check_deadline(node: Cell, env: Cell, st: Cell, im: Int): () {
+    let until := r1_find_var(node, "deadline") | node
+    let t := if until == node then "" else r1_infer(until, env, st, im)
+    if until == node then
+      r1_wrong(node, st, "an external wait requires a deadline")
+    else if t != "" & not r1_compat_or_cell(t, "Duration") then
+      r1_wrong(until, st, "expected Duration, got " ++ t)
+    else if r1_is_positive(until) == 0 then
+      r1_wrong(until, st, "a literal deadline must be positive")
+  }
+
+  // 0 for a literal that is not above zero.
+  def r1_is_positive(node: Cell): Int {
+    let k := zz.text_of(node)
+    if k == "unary" & zz.text_of(zz.follow(node, "d.grab")) == "lit.duration"
+    then 0
+    else if k != "lit.duration" then 1
+    else if r1_tag(node) ? any("123456789") then 1
+    else 0
+  }
+
+  // The goal `name` that a body of this agent's can name: one of the agent's,
+  // or one outside of any.
+  def r1_goal_named(st: Cell, name: Str): Cell {
+    r1_decl_named(zz.follow(r1_find_var(st, "agent"), "d.grab"), "decl.goal",
+                  name) |
+      r1_decl_named(r1_first_decl(st), "decl.goal", name)
+  }
+
+  // `G(x)`: G is a goal, and takes what it is given.
+  def r1_check_goal(call: Cell, env: Cell, st: Cell, im: Int): () {
+    let callee := zz.follow(call, "d.grab")
+    let aim := r1_goal_named(st, r1_tag(callee)) | call
+    if aim == call then
+      r1_wrong(callee, st, "unknown action target '" ++ r1_tag(callee) ++ "'")
+    else r1_check_given(aim, call, env, st, im)
+  }
+
+  // That the arguments of `call`, after its first part, fit the parameters of
+  // the declaration `decl`.
+  def r1_check_given(decl: Cell, call: Cell, env: Cell, st: Cell,
+                     im: Int): () {
+    let first := zz.follow(zz.follow(call, "d.grab"), "d.step") | call
+    let count := if first == call then 0
+                 else r1_infer_args(first, env, st, im, 0)
+    let wants := r1_count_params(zz.follow(decl, "d.grab")) | 0
+    if count >= 0 & count != wants then
+      r1_wrong(call, st, "wrong number of call arguments")
+    else if count > 0 then
+      r1_check_types(zz.follow(decl, "d.grab"), first, st)
+  }
+
+  def r1_count_params(p: Cell): Int {
+    zz.text_of(p) == "param"
+    1 + (r1_count_params(zz.follow(p, "d.step")) | 0)
+  }
+
+  def r1_check_types(p: Cell, arg: Cell, st: Cell): () {
+    let want := r1_norm_type(r1_node_type(p))
+    if not r1_compat_or_cell(r1_node_type(arg), want) then
+      r1_wrong(arg, st, "expected " ++ want ++ ", got " ++ r1_node_type(arg))
+    else if zz.follow(arg, "d.step") then
+      r1_check_types(zz.follow(p, "d.step"), zz.follow(arg, "d.step"), st)
+  }
+
+  // The type of what `ask peer.q(x)` answers.
+  def r1_check_asked(node: Cell, call: Cell, env: Cell, st: Cell,
+                     im: Int): Str {
+    let callee := zz.follow(call, "d.grab") | node
+    let about := r1_decl_named(r1_first_decl(st), "decl.question",
+                               r1_tag(callee)) | node
+    if zz.text_of(call) != "call" | zz.text_of(callee) != "field" then {
+      r1_wrong(node, st, "ask requires a peer.question(args) call")
+      ""
+    } else {
+      r1_check_reached(zz.follow(callee, "d.grab"), "Agent", env, st)
+      if about == node then {
+        r1_wrong(callee, st, "unknown question '" ++ r1_tag(callee) ++ "'")
+        ""
+      } else {
+        r1_check_given(about, call, env, st, im)
+        r1_norm_type(zz.text_of(zz.follow(about, "d.values"))) | "()"
+      }
+    }
+  }
+
+  // The `else` of an action that may fail, which knows why as `cause`.
+  def r1_infer_recovery(node: Cell, env: Cell, st: Cell, im: Int): () {
+    let other := r1_find_var(node, "recovery") | node
+    if other != node & not r1_has_err(st) then {
+      let was := r1_place(st)
+      zz.set_text(r1_find_var(st, "place"), "condition")
+      let t := r1_infer(other, r1_env_push(env, "cause", "Str", "param"), st,
+                        im)
+      zz.set_text(r1_find_var(st, "place"), was)
+      ()
+    }
+  }
+
+  // Where the value of the action `node` is used, its `else` gives a t too.
+  def r1_check_recovery(node: Cell, t: Str, st: Cell): () {
+    let other := if zz.text_of(node) ==
+                      ("ask" | "achieve" | "await.event" | "await.term") then
+                   (r1_find_var(node, "recovery") | node) else node
+    if other != node & not r1_has_err(st) then
+      if not r1_compat_or_cell(r1_node_type(other), t) then
+        r1_wrong(other, st, "expected " ++ t ++ ", got " ++ r1_node_type(other))
+  }
+
+  def r1_is_await(node: Cell): Int {
+    if zz.text_of(node) == ("await.event" | "await.term") then 1 else 0
+  }
+
+  // What the action `node`, which has been checked, gives; "" after an error.
+  def r1_acted_type(node: Cell, st: Cell): Str {
+    if r1_has_err(st) then "" else r1_node_type(node)
+  }
+
+  // `await`: gives the names that the statements after it have, which are also
+  // those of its test. A name for the event is "awaited" in that: what it has
+  // of every event comes with it, as `$details`.
+  def r1_check_await(node: Cell, env: Cell, st: Cell, im: Int): Cell {
+    r1_set_impure(st)
+    if r1_place(st) == ("condition" | "answer") then
+      r1_wrong(node, st, "action is not allowed in a pure condition or " ++
+                         "read-only answer")
+    r1_check_waits(node, "await", st)
+    r1_check_deadline(node, env, st, im)
+    let name := zz.text_of(r1_find_var(node, "binding")) | ""
+    let about := r1_tag(node)
+    let of_event := if zz.text_of(node) == "await.event" then 1 else 0
+    if of_event == 1 & not r1_is_event(st, about) then
+      r1_wrong(node, st, "unknown awaited event '" ++ about ++ "'")
+    let inner := if r1_has_err(st) then env
+                 else if of_event == 0 then
+                   r1_infer_term(zz.follow(node, "d.grab"), 1, env, st, im)
+                 else if name == "" then env
+                 else r1_env_push(env, name, about, "awaited")
+    let test := r1_find_var(node, "guard") | node
+    if test != node & not r1_has_err(st) then {
+      let was := r1_place(st)
+      zz.set_text(r1_find_var(st, "place"), "condition")
+      let t := r1_infer(test, inner, st, im)
+      zz.set_text(r1_find_var(st, "place"), was)
+      if zz.text_of(inner) == name & zz.follow(inner, "d.grab") then
+        r1_add_var(node, "details", r1_mk("1"))
+    }
+    r1_infer_recovery(node, inner, st, im)
+    let done := r1_acted(node, if of_event == 1 then about else "()", st)
+    if of_event == 1 & name != "" then r1_env_push(env, name, about, "let")
+    else inner
+  }
+
+  // --- Terms -----------------------------------------------------------------
+
+  // The belief `term`: what it says of is a predicate, whose parameters it
+  // fits. Where `binds` is 1 a variable of it stands for any value, and the
+  // answer is `env` with a name for each; where it is 0 it may have none.
+  def r1_infer_term(term: Cell, binds: Int, env: Cell, st: Cell,
+                    im: Int): Cell {
+    let about := r1_decl_named(r1_first_decl(st), "decl.predicate",
+                               r1_tag(term)) | term
+    let first := zz.follow(term, "d.grab") | term
+    let wants := r1_count_params(zz.follow(about, "d.grab")) | 0
+    let has_ := if first == term then 0 else r1_count(first)
+    if about == term then {
+      r1_wrong(term, st, "unknown predicate '" ++ r1_tag(term) ++ "'")
+      env
+    } else if wants != has_ then {
+      r1_wrong(term, st, "wrong number of predicate arguments")
+      env
+    } else {
+      r1_set_type(term, "()")
+      if first == term then env
+      else r1_infer_parts(first, zz.follow(about, "d.grab"), binds, env, st, im)
+    }
+  }
+
+  def r1_count(c: Cell): Int { 1 + (r1_count(zz.follow(c, "d.step")) | 0) }
+
+  def r1_infer_parts(c: Cell, p: Cell, binds: Int, env: Cell, st: Cell,
+                     im: Int): Cell {
+    let own := r1_infer_part(c, r1_norm_type(r1_node_type(p)), binds, env, st,
+                             im)
+    if zz.follow(c, "d.step") & not r1_has_err(st) then
+      r1_infer_parts(zz.follow(c, "d.step"), zz.follow(p, "d.step"), binds, own,
+                     st, im)
+    else own
+  }
+
+  // The part c of a belief, where that has a t.
+  def r1_infer_part(c: Cell, t: Str, binds: Int, env: Cell, st: Cell,
+                    im: Int): Cell {
+    let k := zz.text_of(c)
+    let name := r1_tag(c)
+    if k == ("variable" | "ident") & name == "_" then {
+      r1_set_type(c, t)
+      if binds == 0 then
+        r1_wrong(c, st, "asserted facts cannot contain a wildcard")
+      env
+    } else if k == "variable" then {
+      let known := r1_env_find(env, name)
+      r1_set_type(c, t)
+      if known == "" & binds == 1 then r1_env_push(env, name, t, "let")
+      else {
+        if known == "" then
+          r1_wrong(c, st, "asserted facts must be ground; unbound '" ++ name ++
+                          "'")
+        else if not r1_compat_or_cell(known, t) then
+          r1_wrong(c, st, "expected " ++ t ++ ", got " ++ known)
+        env
+      }
+    } else if k == "record" &
+              r1_decl_named(r1_first_decl(st), "decl.record", name) then {
+      let decl := r1_decl_named(r1_first_decl(st), "decl.record", name)
+      let lacks := r1_field_missing(c, r1_fields_of(decl)) | ""
+      r1_set_type(c, name)
+      if lacks != "" then
+        r1_wrong(c, st, "missing record field '" ++ lacks ++ "'")
+      if lacks == "" & zz.follow(c, "d.grab") then
+        r1_infer_named(zz.follow(c, "d.grab"), c, 0, r1_fields_of(decl), binds,
+                       env, st, im)
+      else env
+    } else {
+      let own := r1_infer(c, env, st, im)
+      if own != "" & not r1_compat_or_cell(own, t) then
+        r1_wrong(c, st, "expected " ++ t ++ ", got " ++ own)
+      env
+    }
+  }
+
+  // The fields from c on, the i-th of `whole`, each against its declaration.
+  def r1_infer_named(c: Cell, whole: Cell, i: Int, fields: Cell, binds: Int,
+                     env: Cell, st: Cell, im: Int): Cell {
+    let name := r1_name_at(whole, i) | ""
+    let t := r1_field_type(fields, name) | ""
+    let own := if t == "" then {
+      r1_wrong(whole, st, "unknown record field '" ++ name ++ "'")
+      env
+    } else r1_infer_part(c, t, binds, env, st, im)
+    if zz.follow(c, "d.step") & not r1_has_err(st) then
+      r1_infer_named(zz.follow(c, "d.step"), whole, i + 1, fields, binds, own,
+                     st, im)
+    else own
+  }
+
+  def r1_acted(node: Cell, t: Str, st: Cell): Str {
+    if r1_has_err(st) then "" else r1_set_type(node, t)
+  }
+
+  // Notes the error `what`, which is in `node`.
+  def r1_wrong(node: Cell, st: Cell, what: Str): () {
+    let e := r1_err(st, what)
+    let at := r1_blame(node, st)
+    ()
+  }
+
+  // The space an action is done in.
+  def r1_infer_place(node: Cell, env: Cell, st: Cell): () {
+    let place := r1_find_var(node, "scope") | r1_mk("")
+    let t := if zz.text_of(place) == "" then "Space"
+             else r1_infer_peer(place, env, st)
+    if t != "" & not r1_compat_or_cell(t, "Space") then
+      r1_wrong(place, st, "expected Space, got " ++ t)
+  }
+
+  // The type of a name that the runtime looks up when it acts, and no code
+  // reads.
+  def r1_infer_peer(node: Cell, env: Cell, st: Cell): Str {
+    let t := if zz.text_of(node) != "ident" then
+               r1_err(st, "the agent or space of an action is a name")
+             else if r1_env_find(env, r1_tag(node)) != "" then
+               r1_env_find(env, r1_tag(node))
+             else r1_err(st, "unknown name '" ++ r1_tag(node) ++ "'")
+    if t == "" then r1_blame(node, st) else r1_set_type(node, t)
+  }
+
+  // `spawn A(x)`: the agent is one of the program, and takes what it is given.
+  def r1_check_spawned(call: Cell, env: Cell, st: Cell, im: Int): () {
+    let callee := zz.follow(call, "d.grab")
+    let decl := r1_decl_named(r1_first_decl(st), "decl.agent", r1_tag(callee)) |
+                r1_mk("")
+    let given := if zz.follow(callee, "d.step") then
+                   r1_infer_args(zz.follow(callee, "d.step"), env, st, im, 0)
+                 else 0
+    if zz.text_of(decl) == "" then
+      r1_wrong(callee, st, "unknown action target '" ++ r1_tag(callee) ++ "'")
+    else if given > 0 then r1_wrong(call, st, "wrong number of call arguments")
+  }
+
+  // --- The declarations around the body ---
+
+  // The declaration of the kind `kind` and the name `name` in the chain from
+  // `decl` on; fails when there is none.
+  def r1_decl_named(decl: Cell, kind: Str, name: Str): Cell {
+    if zz.text_of(decl) == kind & r1_tag(decl) == name then decl
+    else r1_decl_named(zz.follow(decl, "d.step"), kind, name)
+  }
+
+  // The first declaration of the program the body is in; fails when it is in
+  // none.
+  def r1_first_decl(st: Cell): Cell { zz.follow(r1_find_var(st, "program"), "d.grab") }
+
+  // The record or event `name`, whose fields are its `param` children.
+  def r1_shape_named(st: Cell, name: Str): Cell {
+    r1_decl_named(r1_first_decl(st), "decl.record", name) |
+      r1_decl_named(r1_first_decl(st), "decl.event", name)
+  }
+
+  // The first field of the shape decl. An event that extends another has them
+  // all, and the other's, in its record "fields".
+  def r1_fields_of(decl: Cell): Cell {
+    r1_find_var(decl, "fields") | zz.follow(decl, "d.grab")
+  }
+
+  // The type of the field `name` in the chain of fields from `field` on.
+  def r1_field_type(field: Cell, name: Str): Str {
+    if r1_tag(field) == name then r1_norm_type(r1_node_type(field))
+    else r1_field_type(zz.follow(field, "d.step"), name)
   }
 
   // A list or map index that misses fails, so the result is the element
@@ -1040,11 +1979,18 @@ agent AstChecker {
       r1_starts_with(tc, "Tuple<")
   }
 
+  // Whether an Int's text is a zero: `0`, `0_0` or `0x00`.
+  def r1_is_zero(s: Str) {
+    not (s ? find("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "a" |
+                  "b" | "c" | "d" | "e" | "f" | "A" | "B" | "C" | "D" | "E" |
+                  "F"))
+  }
+
   // Whether a literal is zero, including a unary-minus zero. The C++
   // checker's isLiteralZero has the same shape.
   def r1_literal_zero(node: Cell): Int {
     let nk := zz.text_of(node)
-    if nk == "lit.int" & r1_tag(node) == "0" then 1
+    if nk == "lit.int" & r1_is_zero(r1_tag(node)) then 1
     else if nk == "unary" & r1_tag(node) == "-" then
       r1_literal_zero(zz.follow(node, "d.grab")) | 0
     else 0
@@ -1055,7 +2001,7 @@ agent AstChecker {
   def r1_negative_int_literal(node: Cell): Int {
     if zz.text_of(node) == "unary" & r1_tag(node) == "-" then {
       let operand := zz.follow(node, "d.grab")
-      if zz.text_of(operand) == "lit.int" & r1_tag(operand) != "0" then 1
+      if zz.text_of(operand) == "lit.int" & not r1_is_zero(r1_tag(operand)) then 1
       else 0
     } else 0
   }
@@ -1083,7 +2029,7 @@ agent AstChecker {
         if tc == "" | ti == "" then {
           ""
         } else if ik == "range" then {
-          if r1_is_str_or_list_or_cell(tc) then {
+          if r1_is_str_or_cell(tc) | r1_starts_with(tc, "List<") then {
             r1_set_type(node, tc)
           } else {
             r1_err(st, "range indexing supports Str and List only")
@@ -1204,23 +2150,151 @@ agent AstChecker {
     }
   }
 
-  // Succeeds when every field value in the chain from c types.
-  def r1_infer_record_kids(c: Cell, env: Cell, st: Cell, im: Int): () {
-    r1_infer(c, env, st, im) != ""
-    if zz.follow(c, "d.step") then {
-      r1_infer_record_kids(zz.follow(c, "d.step"), env, st, im)
-    } else ()
+  // The name of the i-th field that the record `node` or its pattern lists.
+  def r1_name_at(node: Cell, i: Int): Str {
+    zz.text_of(r1_find_var(node, "name." ++ int_to_str(i)))
+  }
+
+  // Whether one of the names of `node` from the i-th on is `name`.
+  def r1_lists_name(node: Cell, i: Int, name: Str): () {
+    let here := r1_name_at(node, i)
+    if here == name then () else r1_lists_name(node, i + 1, name)
+  }
+
+  // Types every field value from c on, the i-th of `node`, to the first that
+  // does not fit the field it is for. `fields` is empty outside of a program.
+  def r1_infer_fields(node: Cell, c: Cell, i: Int, fields: Cell, env: Cell,
+                      st: Cell, im: Int): () {
+    let t := r1_infer(c, env, st, im)
+    let name := r1_name_at(node, i) | ""
+    let want := if r1_tag(fields) != "" then
+                  (r1_field_type(fields, name) | "") else "Cell"
+    let e := if t == "" then ""
+             else if r1_lists_name(node, i + 1, name) then
+               r1_err(st, "duplicate record field '" ++ name ++ "'")
+             else if want == "" then
+               r1_err(st, "unknown or implicit record field '" ++ name ++ "'")
+             else if not r1_compat_or_cell(t, want) then
+               r1_err(st, "record field '" ++ name ++ "' expects " ++ want ++
+                          ", got " ++ t)
+             else ""
+    if zz.follow(c, "d.step") & not r1_has_err(st) then
+      r1_infer_fields(node, zz.follow(c, "d.step"), i + 1, fields, env, st, im)
+    else ()
+  }
+
+  // The first field from `field` on that `node` does not list; fails when it
+  // lists them all.
+  def r1_field_missing(node: Cell, field: Cell): Str {
+    r1_tag(field) != ""
+    if r1_lists_name(node, 0, r1_tag(field)) then
+      r1_field_missing(node, zz.follow(field, "d.step"))
+    else r1_tag(field)
   }
 
   def r1_infer_record(node: Cell, env: Cell, st: Cell, im: Int): Str {
     let rname := r1_tag(node)
-    let rt := if rname != "" then rname else "Cell"
-    if not zz.follow(node, "d.grab") then {
-      r1_set_type(node, rt)
-    } else {
-      (r1_infer_record_kids(zz.follow(node, "d.grab"), env, st, im) &
-         r1_set_type(node, rt)) | ""
+    let decl := if r1_first_decl(st) then (r1_shape_named(st, rname) | r1_mk(""))
+                else r1_mk("none")
+    let fields := r1_fields_of(decl) | r1_mk("")
+    if zz.text_of(decl) == "" then
+      r1_err(st, "unknown record/event type '" ++ rname ++ "'")
+    else if zz.text_of(decl) != "none" & r1_field_missing(node, fields) then
+      r1_err(st, "missing record field '" ++ r1_field_missing(node, fields) ++
+                 "'")
+    else if not zz.follow(node, "d.grab") then r1_set_type(node, rname)
+    else {
+      r1_infer_fields(node, zz.follow(node, "d.grab"), 0, fields, env, st, im)
+      if r1_has_err(st) then "" else r1_set_type(node, rname)
     }
+  }
+
+  // The parts of a record's pattern from cur on, the i-th, each against its
+  // field. `node` names the fields, or lists them in the order declared, and
+  // is then given their names, which the emitter reads.
+  def r1_bind_fields(node: Cell, cur: Cell, i: Int, fields: Cell, env: Cell,
+                     st: Cell, im: Int): Cell {
+    let name := r1_name_at(node, i) | ""
+    let t := r1_field_type(fields, name) | ""
+    let e := if t == "" then
+               r1_err(st, "unknown field '" ++ name ++ "' in the pattern") else ""
+    if t == "" then env
+    else {
+      let bound := r1_bind_pattern(cur, t, env, st, im)
+      if zz.follow(cur, "d.step") then
+        r1_bind_fields(node, zz.follow(cur, "d.step"), i + 1, fields, bound, st,
+                       im)
+      else bound
+    }
+  }
+
+  def r1_name_parts(node: Cell, i: Int, field: Cell): () {
+    r1_add_var(node, "name." ++ int_to_str(i), r1_mk(r1_tag(field)))
+    if zz.follow(field, "d.step") then
+      r1_name_parts(node, i + 1, zz.follow(field, "d.step"))
+  }
+
+  // `P{x: a}` or `P(a)` against a value of type tt.
+  def r1_bind_record(pat: Cell, tt: Str, env: Cell, st: Cell, im: Int): Cell {
+    let name := r1_tag(pat)
+    let decl := r1_shape_named(st, name) | r1_mk("")
+    let fields := r1_fields_of(decl) | r1_mk("")
+    let first := zz.follow(pat, "d.grab") | r1_mk("")
+    let e := if zz.text_of(decl) == "" then
+               r1_err(st, "unknown record/event type '" ++ name ++ "'")
+             else if not (tt == ("Cell" | name)) then
+               r1_err(st, "pattern '" ++ name ++ "' against a value of type " ++
+                          tt)
+             else if zz.text_of(pat) == "pattern.ctor" &
+                     not (if zz.text_of(first) == "" | r1_tag(fields) == "" then
+                            zz.text_of(first) == r1_tag(fields) & ()
+                          else r1_as_many(first, fields)) then
+               r1_err(st, "pattern '" ++ name ++ "' has another number of parts")
+             else ""
+    r1_set_type(pat, tt)
+    if r1_has_err(st) | zz.text_of(first) == "" then env
+    else {
+      if zz.text_of(pat) == "pattern.ctor" & not r1_name_at(pat, 0) then
+        r1_name_parts(pat, 0, fields)
+      r1_bind_fields(pat, first, 0, fields, env, st, im)
+    }
+  }
+
+  // The parts of a tuple pattern from cur on, each against its type in types,
+  // the comma-separated types of the tuple's elements from there on.
+  def r1_bind_tuple(cur: Cell, types: Str, env: Cell, st: Cell, im: Int): Cell {
+    let n := str_len(types)
+    let comma := r1_find_comma(types, 0, n, 0)
+    let own := if comma == -1 then types else str_slice(types, 0, comma)
+    let bound := r1_bind_pattern(cur, r1_trim(own), env, st, im)
+    if zz.follow(cur, "d.step") then {
+      if comma == -1 then {
+        let e := r1_err(st, "the pattern has more parts than the tuple")
+        env
+      } else {
+        r1_bind_tuple(zz.follow(cur, "d.step"),
+                      str_slice(types, comma + 1, n), bound, st, im)
+      }
+    } else if comma == -1 then bound
+    else {
+      let e := r1_err(st, "the pattern has fewer parts than the tuple")
+      env
+    }
+  }
+
+  // The parts of a pattern from cur on: `...p` stands for a list of type
+  // rest, every other part for a value of type each.
+  def r1_bind_parts(cur: Cell, each: Str, rest: Str, env: Cell, st: Cell,
+                    im: Int): Cell {
+    let spread := if zz.text_of(cur) == "unary" & r1_tag(cur) == "..." then 1
+                  else 0
+    let bound := if spread == 0 then r1_bind_pattern(cur, each, env, st, im)
+                 else if zz.follow(cur, "d.grab") then
+                   r1_bind_pattern(zz.follow(cur, "d.grab"), rest, env, st, im)
+                 else env
+    if zz.follow(cur, "d.step") then
+      r1_bind_parts(zz.follow(cur, "d.step"), each, rest, bound, st, im)
+    else bound
   }
 
   def r1_bind_pattern(pat: Cell, tt: Str, env: Cell, st: Cell, im: Int): Cell {
@@ -1229,6 +2303,23 @@ agent AstChecker {
     if pk == "pattern.wildcard" then {
       r1_set_type(pat, tt)
       env
+    } else if pk == "pattern.tuple" & r1_starts_with(tt, "Tuple<") then {
+      r1_set_type(pat, tt)
+      if zz.follow(pat, "d.grab") then
+        r1_bind_tuple(zz.follow(pat, "d.grab"), r1_strip_wrap(tt, "Tuple<"),
+                      env, st, im)
+      else env
+    } else if pk == ("pattern.record" | "pattern.ctor") & r1_first_decl(st) then {
+      r1_bind_record(pat, tt, env, st, im)
+    } else if pk == ("pattern.tuple" | "pattern.list" | "pattern.record") then {
+      r1_set_type(pat, tt)
+      let items := if pk == "pattern.list" & r1_starts_with(tt, "List<") then 1
+                   else 0
+      if zz.follow(pat, "d.grab") then
+        r1_bind_parts(zz.follow(pat, "d.grab"),
+                      if items == 1 then r1_strip_wrap(tt, "List<") else "Cell",
+                      if items == 1 then tt else "List<Cell>", env, st, im)
+      else env
     } else if pk == "ident" then {
       if ptag == ("_" | "") then {
         r1_set_type(pat, tt)
@@ -1240,8 +2331,7 @@ agent AstChecker {
         r1_set_type(pat, tt)
         r1_env_push(env, ptag, tt, "let")
       }
-    } else if pk == ("lit.int" | "lit.float" | "lit.str" | "lit.unit" |
-                     "lit.none") then {
+    } else if pk == ("lit.int" | "lit.float" | "lit.str" | "lit.unit") then {
       // A scrutinee is a value, and a value is never empty, so a none
       // pattern only ever matches an untyped cell.
       let lt := r1_infer_lit(pat, pk)
@@ -1271,7 +2361,8 @@ agent AstChecker {
       if r1_has_err(st) then {
         ""
       } else {
-        let tg := if r1_arm_guard(arm) then r1_infer(r1_arm_guard(arm), arm_env, st, im)
+        let tg := if r1_arm_guard(arm) then
+                    r1_infer_test(r1_arm_guard(arm), arm_env, st, im)
                   else "()"
         let tb := if tg == "" then ""
                   else if zz.follow(pat, "d.step") then r1_infer(zz.follow(pat, "d.step"), arm_env, st, im)
@@ -1306,7 +2397,7 @@ agent AstChecker {
   }
 
   def r1_infer_while(node: Cell, env: Cell, st: Cell, im: Int): Str {
-    let tc := r1_infer(zz.follow(node, "d.grab"), env, st, im) |
+    let tc := r1_infer_test(zz.follow(node, "d.grab"), env, st, im) |
               r1_err(st, "while missing condition")
     if tc == "" then {
       ""
@@ -1318,22 +2409,65 @@ agent AstChecker {
     }
   }
 
+  // `for x in e do body`, `for (k, v) in m do body`: a list's elements, a
+  // range's numbers, or a map's keys, each with its value.
+  def r1_infer_for(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let over := zz.follow(node, "d.grab")
+    let t := r1_infer(over, env, st, im)
+    let item := if r1_starts_with(t, "List<") then r1_strip_wrap(t, "List<")
+                else if r1_starts_with(t, "Map<") then r1_map_key_type(t)
+                else if t == ("Cell" | "<any>") then "Cell"
+                else ""
+    let pair := if r1_name_at(node, 1) then 1 else 0
+    if t == "" then ""
+    else if item == "" then
+      r1_err(st, "for-in requires a list, map or range, not an individual generated value")
+    else if pair == 1 & not (t == ("Cell" | "<any>") |
+                             r1_starts_with(t, "Map<")) then
+      r1_err(st, "destructuring loop variables (k, v) requires a Map")
+    else {
+      let each := if item == "<any>" then "Cell" else item
+      let own := if pair == 1 then
+                   r1_bind_loop(r1_name_at(node, 1),
+                                if r1_starts_with(t, "Map<") then
+                                  r1_map_val_type(t) else "Cell",
+                                r1_bind_loop(r1_name_at(node, 0), each, env, st,
+                                             im), st, im)
+                 else r1_bind_loop(zz.text_of(r1_find_var(node, "binding")),
+                                   each, env, st, im)
+      let tb := if r1_has_err(st) then ""
+                else r1_infer(zz.follow(over, "d.step"), own, st, im)
+      if tb != "" then r1_set_type(node, "()") else ""
+    }
+  }
+
+  def r1_bind_loop(name: Str, t: Str, env: Cell, st: Cell, im: Int): Cell {
+    if name == "_" then env
+    else if is_reserved_param(name) | im == 1 & is_meta_reserved(name) then {
+      let e := r1_err(st, "loop binding '" ++ name ++ "' is reserved")
+      env
+    } else r1_env_push(env, name, t, "let")
+  }
+
+  // A path that makes cells, with a `%`, writes. The name it may start from is
+  // read as any other.
   def r1_infer_cells(node: Cell, env: Cell, st: Cell): Str {
-    let path := r1_tag(node)
-    let len := str_len(path)
-    if r1_scan_colon(path, 0, len, 0) then r1_set_impure(st)
+    let path := r1_trim(r1_tag(node))
+    if path ? upto("%") then r1_set_impure(st)
     if r1_starts_with(path, "$") then {
-      let anchor := r1_read_ident(path, 1, len, "")
-      if anchor != "" then {
-        let found := r1_env_find(env, anchor)
-        if found == "" then {
-          let cap_n := r1_next_cap(st)
-          r1_add_var(node, "capture", r1_mk("cap$" ++ int_to_str(cap_n)))
-        } else if found != "Cell" then {
-          let e := r1_err(st, "cells anchor '$" ++ anchor ++ "' must be Cell, got " ++ found)
-          ()
-        }
-      }
+      let rest := str_slice(path, 1, str_len(path))
+      let word := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ++
+                  "_0123456789$"
+      let anchor := str_slice(rest, 0, (rest ? many(word)) - 1 | 0)
+      let found := r1_env_find(env, anchor)
+      if found == "" then
+        r1_add_var(node, "capture",
+                   r1_mk("cap$" ++ int_to_str(r1_next_cap(st))))
+      else if found != "Cell" then {
+        let e := r1_err(st, "cells anchor '$" ++ anchor ++
+                            "' must be Cell, got " ++ found)
+        ()
+      } else r1_attach(node, env, anchor)
     }
     if r1_has_err(st) then "" else r1_set_type(node, "List<Cell>")
   }
@@ -1505,6 +2639,7 @@ agent AstChecker {
     match name with {
       "text_of" => if argc == 1 then "Str" else r1_err(st, "zz.text_of expects 1 arg")
       "follow" => if argc == 2 then "Cell" else r1_err(st, "zz.follow expects 2 args")
+      "find" => if argc == 3 then "Cell" else r1_err(st, "zz.find expects 3 args")
       "step" => if argc == 2 then "Cell" else r1_err(st, "zz.step expects 2 args")
       "make_cell" => {
         r1_set_impure(st)
@@ -1534,13 +2669,30 @@ agent AstChecker {
         r1_set_impure(st)
         if argc == 2 then "MicroVersion" else r1_err(st, "zz.promote expects 2 args")
       }
-      "insert" => { r1_set_impure(st); "Cell" }
-      "unlink" => { r1_set_impure(st); "()" }
-      "link" => { r1_set_impure(st); "()" }
-      "delete" => { r1_set_impure(st); "()" }
-      "clone_chain" => { r1_set_impure(st); "Cell" }
-      "duplicate" => { r1_set_impure(st); "Cell" }
       _ => r1_err(st, "unknown std:zigzag builtin '" ++ name ++ "'")
+    }
+  }
+
+  // Instructions are cells, so every one of these writes.
+  def r1_check_opcode_builtin(name: Str, a1: Str, argc: Int, st: Cell): Str {
+    r1_set_impure(st)
+    match name with {
+      "mint" => if argc == 1 & r1_compat_or_cell(a1, "Str") then "Cell"
+                else r1_err(st, "vx.mint expects (Str)")
+      "cell" => if argc == 1 then "Cell"
+                else r1_err(st, "vx.cell expects 1 arg")
+      "float_of" => if argc == 1 & r1_compat_or_cell(a1, "Str") then "Float"
+                    else r1_err(st, "vx.float_of expects (Str)")
+      "dim" => if argc == 1 & r1_compat_or_cell(a1, "Str") then "Cell"
+               else r1_err(st, "vx.dim expects (Str)")
+      "empty" => if argc == 0 then "Cell"
+                 else r1_err(st, "vx.empty takes 0 args")
+      "held" => if argc == 1 then "Cell"
+                else r1_err(st, "vx.held expects 1 arg")
+      _ => if name == ("input" | "output" | "next") then {
+             if argc == 2 then "()"
+             else r1_err(st, "vx." ++ name ++ " expects 2 args")
+           } else r1_err(st, "unknown std:opcode builtin '" ++ name ++ "'")
     }
   }
 
@@ -1569,6 +2721,8 @@ agent AstChecker {
                               argc: Int, st: Cell, im: Int): Str {
     if qual == ("zz" | "std:zigzag") then {
       r1_check_zz_builtin(method, a1, a2, a3, argc, st)
+    } else if qual == ("vx" | "std:opcode") then {
+      r1_check_opcode_builtin(method, a1, argc, st)
     } else if qual == "std:meta" then {
       r1_check_meta_builtin(method, a1, argc, st, im)
     } else if qual == "std:map" then {
@@ -1592,23 +2746,26 @@ agent AstChecker {
     } else if qual == "Accepts" & method == "accepts" then {
       "()"
     } else if qual == "std:hypertime" then {
-      match method with {
-        "lca" => "MicroVersion"
-        "path" => "List<MicroVersion>"
-        "is_ancestor_of" => "()"
-        "depth" => "Int"
-        "jump_ancestor" => "MicroVersion"
-        "parent" => "MicroVersion"
-        "next" => "MicroVersion"
-        "children" => "List<MicroVersion>"
-        "branch" => "MicroVersion"
-        "branch_letters" => "Str"
-        "latest" => "MicroVersion"
-        "head" => "MicroVersion"
-        "heads" => "List<MicroVersion>"
-        "repoint_head" => { r1_set_impure(st); "()" }
-        "to_str" => "Str"
-        "parse" => "MicroVersion"
+      let mv := "MicroVersion"
+      if method == "repoint_head" then r1_set_impure(st)
+      if a3 != "" then r1_err(st, "std:hypertime takes at most 2 args")
+      else match method with {
+        "lca" => r1_takes(st, method, a1, mv, a2, mv, mv)
+        "path" => r1_takes(st, method, a1, mv, a2, "", "List<MicroVersion>")
+        "is_ancestor_of" => r1_takes(st, method, a1, mv, a2, mv, "()")
+        "depth" => r1_takes(st, method, a1, mv, a2, "", "Int")
+        "jump_ancestor" => r1_takes(st, method, a1, mv, a2, "Int", mv)
+        "parent" => r1_takes(st, method, a1, mv, a2, "", mv)
+        "next" => r1_takes(st, method, a1, mv, a2, "", mv)
+        "children" => r1_takes(st, method, a1, mv, a2, "", "List<MicroVersion>")
+        "branch" => r1_takes(st, method, a1, mv, a2, "Int", mv)
+        "branch_letters" => r1_takes(st, method, a1, "Int", a2, "", "Str")
+        "latest" => r1_takes(st, method, a1, "", a2, "", mv)
+        "head" => r1_takes(st, method, a1, "", a2, "", mv)
+        "heads" => r1_takes(st, method, a1, "", a2, "", "List<MicroVersion>")
+        "repoint_head" => r1_takes(st, method, a1, mv, a2, "", "()")
+        "to_str" => r1_takes(st, method, a1, mv, a2, "", "Str")
+        "parse" => r1_takes(st, method, a1, "Str", a2, "", mv)
         _ => r1_err(st, "unknown std:hypertime builtin '" ++ method ++ "'")
       }
     } else {
@@ -1616,10 +2773,23 @@ agent AstChecker {
     }
   }
 
+  // What a call of a function from std:hypertime gives, when its arguments, of
+  // types a1 and a2, are what it takes: t1 and t2. "" stands for none.
+  def r1_takes(st: Cell, method: Str, a1: Str, t1: Str, a2: Str, t2: Str,
+               gives: Str): Str {
+    if r1_arg_fits(a1, t1) & r1_arg_fits(a2, t2) then gives
+    else r1_err(st, "std:hypertime." ++ method ++ " expects (" ++ t1 ++
+                    (if t2 == "" then "" else ", " ++ t2) ++ ")")
+  }
+
+  def r1_arg_fits(a: Str, t: Str): () {
+    if a == "" | t == "" then a == t & () else r1_compat_or_cell(a, t)
+  }
+
   def r1_is_known_qual(q: Str) {
     q == ("zz" | "std:zigzag" | "std:meta" | "std:map" | "std:goal" |
-          "std:agent" | "std:hypertime" | "Clock" | "Schedules" |
-          "Logging" | "Accepts")
+          "std:agent" | "std:hypertime" | "std:opcode" | "vx" | "Clock" |
+          "Schedules" | "Logging" | "Accepts")
   }
 
   // A get whose key has no entry fails, so get yields the value type; has
@@ -1659,6 +2829,63 @@ agent AstChecker {
     else r1_err(st, "unknown method/function '" ++ name ++ "'")
   }
 
+  // The def `name` of the program this body belongs to. Each entry of the table
+  // holds the result type on +d.values and the parameters' types along
+  // +d.grab.
+  def r1_def_named(entry: Cell, name: Str): Cell {
+    zz.find(entry, "d.step", name)
+  }
+
+  // Why the arguments from arg on do not fit the parameters from param on;
+  // fails when they fit.
+  def r1_misfit(param: Cell, arg: Cell, name: Str): Str {
+    let t := r1_norm_type(zz.text_of(param))
+    if r1_compat_or_cell(r1_passed_type(arg, t), t) then
+      r1_misfit(zz.follow(param, "d.step"), zz.follow(arg, "d.step"), name)
+    else "'" ++ name ++ "' expects " ++ zz.text_of(param) ++ ", got " ++
+         r1_node_type(arg)
+  }
+
+  // Hands each lazy value from arg on to its parameter as it is, if that takes
+  // one, along the ranks of both.
+  def r1_hand_args(param: Cell, arg: Cell): () {
+    let t := r1_norm_type(zz.text_of(param))
+    r1_settle(arg, t)
+    if r1_starts_with(t, "Lazy<") then {
+      let given := r1_hand_on(arg, r1_node_type(arg))
+      ()
+    }
+    if zz.follow(param, "d.step") then
+      r1_hand_args(zz.follow(param, "d.step"), zz.follow(arg, "d.step"))
+  }
+
+  // Whether the ranks from a and from b have as many cells.
+  def r1_as_many(a: Cell, b: Cell): () {
+    if zz.follow(a, "d.step") then
+      r1_as_many(zz.follow(a, "d.step"), zz.follow(b, "d.step"))
+    else not zz.follow(b, "d.step")
+  }
+
+  // A call of a sibling def. What it does is not known here, so it may write.
+  def r1_check_def_call(def_: Cell, callee: Cell, st: Cell): Str {
+    let name := zz.text_of(def_)
+    r1_set_impure(st)
+    if not (if zz.follow(def_, "d.grab") then
+              r1_as_many(zz.follow(def_, "d.grab"), zz.follow(callee, "d.step"))
+            else not zz.follow(callee, "d.step")) then
+      r1_err(st, "'" ++ name ++ "' takes another number of arguments")
+    else {
+      let why := r1_misfit(zz.follow(def_, "d.grab"),
+                           zz.follow(callee, "d.step"), name) | ""
+      if why != "" then r1_err(st, why)
+      else {
+        if zz.follow(def_, "d.grab") then
+          r1_hand_args(zz.follow(def_, "d.grab"), zz.follow(callee, "d.step"))
+        r1_norm_type(zz.text_of(zz.follow(def_, "d.values")))
+      }
+    }
+  }
+
   // The argument count, or -1 when an argument fails to type.
   def r1_infer_args(c: Cell, env: Cell, st: Cell, im: Int, cnt: Int): Int {
     let t := r1_infer(c, env, st, im)
@@ -1670,11 +2897,57 @@ agent AstChecker {
     }
   }
 
+  // The import from `decl` on that the program calls `name`; fails when there
+  // is none.
+  def r1_import_as(decl: Cell, name: Str): Cell {
+    if zz.text_of(decl) == "import" &
+       (zz.text_of(r1_find_var(decl, "alias")) | r1_tag(decl)) == name then decl
+    else r1_import_as(zz.follow(decl, "d.step"), name)
+  }
+
+  // The import from `decl` on that lists `name`.
+  def r1_import_of(decl: Cell, name: Str): Cell {
+    if zz.text_of(decl) == "import" & r1_lists_name(decl, 0, name) then decl
+    else r1_import_of(zz.follow(decl, "d.step"), name)
+  }
+
+  // Has a callee name its module in full: `zz.f` where `zz` is what the program
+  // calls it, and `f` where it lists that name of std:hypertime.
+  def r1_name_module(callee: Cell, env: Cell, st: Cell): () {
+    let base := zz.follow(callee, "d.grab") | callee
+    if r1_env_find(env, r1_tag(base)) != "" | zz.text_of(base) != "ident" then ()
+    else if r1_def_named(zz.follow(st, "d.values"), r1_tag(callee)) then ()
+    else if zz.text_of(callee) == "field" then {
+      if r1_import_as(r1_first_decl(st), r1_tag(base)) then
+        zz.set_text(zz.follow(base, "d.name"),
+                    r1_tag(r1_import_as(r1_first_decl(st), r1_tag(base))))
+    } else if r1_tag(r1_import_of(r1_first_decl(st), r1_tag(callee))) ==
+              "std:hypertime" then {
+      let module_ := r1_mk("ident")
+      r1_link(module_, "d.name", r1_mk("std:hypertime"))
+      r1_link(callee, "d.grab", module_)
+      zz.set_text(callee, "field")
+    }
+  }
+
   def r1_infer_call(node: Cell, env: Cell, st: Cell, im: Int): Str {
     if not zz.follow(node, "d.grab") then {
       r1_err(st, "call has no callee")
     } else {
       let callee := zz.follow(node, "d.grab")
+      if r1_first_decl(st) then r1_name_module(callee, env, st)
+      let held := r1_env_find(env, r1_tag(callee))
+      let outside := if zz.text_of(callee) != "ident" then 0
+                     else if r1_def_named(zz.follow(st, "d.values"),
+                                          r1_tag(callee)) then 0
+                     else if r1_is_function(held) then 1
+                     else if r1_imported(st, r1_tag(callee)) then 2 else 0
+      if outside == 2 & zz.follow(callee, "d.step") &
+         r1_find_var(r1_imported(st, r1_tag(callee)), "predicate") then
+        r1_mark_open(zz.follow(callee, "d.step"))
+      if r1_find_var(node, "recovery") & outside == 0 then
+        r1_wrong(node, st, "effect recovery belongs only to a plan effect " ++
+                           "suspension statement")
       let argc := if zz.follow(callee, "d.step") then {
         r1_infer_args(zz.follow(callee, "d.step"), env, st, im, 0)
       } else {
@@ -1685,6 +2958,7 @@ agent AstChecker {
       } else if r1_has_err(st) then {
         ""
       } else {
+        r1_check_read_only(node, st)
         let a1 := r1_arg_t(callee, 0)
         let a2 := r1_arg_t(callee, 1)
         let a3 := r1_arg_t(callee, 2)
@@ -1711,8 +2985,22 @@ agent AstChecker {
               }
             }
           }
+        } else if not r1_def_named(zz.follow(st, "d.values"), r1_tag(callee)) &
+                  r1_imported(st, r1_tag(callee)) &
+                  not r1_is_function(held) then {
+          r1_set_type(node,
+                      r1_check_import_call(node, callee,
+                                           r1_imported(st, r1_tag(callee)), env,
+                                           st, im))
+        } else if r1_is_function(held) then {
+          r1_set_type(callee, held)
+          r1_set_type(node, r1_check_held_call(node, callee, held, env, st, im))
         } else {
-          let res := r1_check_unqualified_call(r1_tag(callee), a1, a2, a3, argc, st, im)
+          let res := r1_check_def_call(
+                       r1_def_named(zz.follow(st, "d.values"), r1_tag(callee)),
+                       callee, st) |
+                     r1_check_unqualified_call(r1_tag(callee), a1, a2, a3, argc,
+                                               st, im)
           r1_set_type(callee, res)
           r1_set_type(node, res)
         }
@@ -1720,12 +3008,221 @@ agent AstChecker {
     }
   }
 
+  // --- What code changes -----------------------------------------------------
+  //
+  // A level says what a run of some code may change: 0 is nothing. 1 is what
+  // code that is not known here does, which it calls: that of a function held
+  // by a name, or of another module. 2 is the numbers, Bools and strings in
+  // names as well, and 3 is anything else.
+
+  // The level of the tree n, with the defs it calls. Those on the rank of
+  // `seen` count already. With passed = 1, a def whose name is a value counts
+  // as if it were called.
+  def r1_level(n: Cell, passed: Int, seen: Cell, st: Cell): Int {
+    let k := zz.text_of(n)
+    let own := if k == "call" then r1_call_level(n, passed, seen, st)
+               else if k == "assign" then r1_assign_level(n, st)
+               else if k == "cells" then {
+                 if r1_tag(n) ? upto("%") then 3 else 0
+               } else if k == ("ident" | "ident.def") & passed == 1 then
+                 r1_named_level(r1_tag(n), passed, seen, st) | 0
+               else if r1_is_action(k) then 3 else 0
+    if own < 3 & k != "code" & zz.follow(n, "d.grab") then
+      r1_levels(zz.follow(n, "d.grab"), own, passed, seen, st)
+    else own
+  }
+
+  // The highest of `most` and the levels of the trees from n on.
+  def r1_levels(n: Cell, most: Int, passed: Int, seen: Cell, st: Cell): Int {
+    let here := r1_higher(most, r1_level(n, passed, seen, st))
+    let one := r1_beside_level(n, "guard", here, passed, seen, st)
+    let both := r1_beside_level(n, "recovery", one, passed, seen, st)
+    if both < 3 & zz.follow(n, "d.step") then
+      r1_levels(zz.follow(n, "d.step"), both, passed, seen, st)
+    else both
+  }
+
+  def r1_beside_level(n: Cell, name: Str, most: Int, passed: Int, seen: Cell,
+                      st: Cell): Int {
+    if most < 3 & r1_find_var(n, name) then
+      r1_higher(most, r1_level(r1_find_var(n, name), passed, seen, st))
+    else most
+  }
+
+  def r1_higher(a: Int, b: Int): Int { if a > b then a else b }
+
+  def r1_is_action(k: Str) {
+    k == ("emit" | "spawn" | "stop" | "consume" | "adopt" | "achieve" |
+          "drop" | "ask" | "tell" | "untell" | "believe" | "forget" |
+          "revise" | "await.event" | "await.term")
+  }
+
+  // The level of the def whose entry in the table is def_, which has it from
+  // then on.
+  def r1_def_level(def_: Cell, passed: Int, st: Cell): Int {
+    let mode := if passed == 1 then "asked" else "changes"
+    if r1_find_var(def_, mode) then zz.int_of(r1_find_var(def_, mode))
+    else {
+      let seen := r1_mk("")
+      let level := r1_named_level(zz.text_of(def_), passed, seen, st)
+      if level == 0 then
+        r1_changes_nothing(zz.follow(seen, "d.step"), mode, st)
+      else r1_add_var(def_, mode, r1_mk_int(level))
+      level
+    }
+  }
+
+  // Each def on the rank from c on is at level 0.
+  def r1_changes_nothing(c: Cell, mode: Str, st: Cell): () {
+    let def_ := r1_def_named(zz.follow(st, "d.values"), zz.text_of(c))
+    if not r1_find_var(def_, mode) then r1_add_var(def_, mode, r1_mk_int(0))
+    if zz.follow(c, "d.step") then
+      r1_changes_nothing(zz.follow(c, "d.step"), mode, st)
+  }
+
+  // The level of the def `name`; fails where it is none of the agent's.
+  def r1_named_level(name: Str, passed: Int, seen: Cell, st: Cell): Int {
+    let entry := r1_def_named(zz.follow(st, "d.values"), name)
+    let mode := if passed == 1 then "asked" else "changes"
+    if name == "$start_fields" then 0
+    else if zz.find(seen, "d.step", name) then 0
+    else if r1_find_var(entry, mode) then zz.int_of(r1_find_var(entry, mode))
+    else {
+      r1_link(r1_chain_end(seen), "d.step", r1_mk(name))
+      if r1_find_var(entry, "body") then
+        r1_level(vx.held(r1_find_var(entry, "body")), passed, seen, st)
+      else 3
+    }
+  }
+
+  // The type of the agent's variable `name`; fails where it has none.
+  def r1_variable_type(name: Str, st: Cell): Str {
+    let field := r1_decl_named(zz.follow(r1_find_var(st, "agent"), "d.grab"),
+                               "decl.field", name)
+    r1_norm_type(zz.text_of(zz.follow(field, "d.values"))) | "Cell"
+  }
+
+  def r1_import_level(name: Str, st: Cell): Int {
+    let entry := r1_imported(st, name)
+    if r1_find_var(entry, "pure") then 0 else 1
+  }
+
+  // An agent's variable of a list, a record or the like is more than a name.
+  def r1_assign_level(n: Cell, st: Cell): Int {
+    let target := zz.follow(n, "d.grab")
+    let t := r1_variable_type(r1_tag(target), st) | "Int"
+    if zz.text_of(target) == "ident" & t == ("Int" | "Float" | "Str" | "Bool")
+    then 2 else 3
+  }
+
+  // What the call n does besides what its arguments do.
+  def r1_call_level(n: Cell, passed: Int, seen: Cell, st: Cell): Int {
+    let callee := zz.follow(n, "d.grab")
+    let name := r1_tag(callee)
+    if zz.text_of(callee) == "field" then {
+      let base := r1_tag(zz.follow(callee, "d.grab"))
+      let module_ := r1_tag(r1_import_as(r1_first_decl(st), base)) | base
+      if r1_is_known_qual(module_) then r1_builtin_level(module_, name) else 1
+    } else r1_named_level(name, passed, seen, st) | r1_import_level(name, st) |
+           r1_builtin_level("", name)
+  }
+
+  def r1_builtin_level(module_: Str, name: Str): Int {
+    if r1_writes(module_, name) then 3
+    else if module_ == ("" | "std:meta") & name == ("run" | "reify") then 1
+    else if module_ != "" then 0
+    else {
+      // A name that no check knows is that of a function held by it.
+      let trial := r1_new_state()
+      let t := r1_check_unqualified_call(name, "", "", "", -1, trial, 1)
+      if r1_starts_with(zz.text_of(zz.follow(trial, "d.name")),
+                        "unknown method/function") then 1 else 0
+    }
+  }
+
+  // Whether the built-in `name` of a module changes anything.
+  def r1_writes(module_: Str, name: Str): () {
+    if module_ == ("vx" | "std:opcode") then {
+      if name == ("held" | "float_of") then fail
+    } else if module_ == ("zz" | "std:zigzag") then {
+      if name == ("text_of" | "follow" | "find" | "step") then fail
+    } else if module_ == ("" | "std:meta") then {
+      if not (is_impure_call(name) | name == "link_or") then fail
+    } else if not module_ == ("Schedules" | "Logging") then {
+      if name != "repoint_head" then fail
+    }
+  }
+
+  // A condition and an answer change nothing. A condition may ask code that is
+  // not known here, since what the call changes is undone once it answers.
+  def r1_check_read_only(node: Cell, st: Cell): () {
+    if r1_reads_only(st) == 1 then {
+      let callee := zz.follow(node, "d.grab")
+      let name := r1_tag(callee)
+      let tests := zz.text_of(r1_find_var(st, "testing"))
+      let level :=
+        if zz.text_of(callee) == "field" then {
+          if r1_writes(r1_tag(zz.follow(callee, "d.grab")), name) then 3 else 0
+        } else if r1_def_named(zz.follow(st, "d.values"), name) then
+          r1_def_level(r1_def_named(zz.follow(st, "d.values"), name),
+                       if tests == "1" then 1 else 0, st)
+        else r1_import_level(name, st) |
+               (if r1_writes("", name) then 3 else 0)
+      if level > (if tests == "1" then 1 else 0) then
+        r1_wrong(node, st, "called method is not transitively pure")
+      else if level == 1 then r1_add_var(node, "tested", r1_mk("1"))
+    }
+  }
+
   def r1_infer_return(node: Cell, env: Cell, st: Cell, im: Int): Str {
-    if zz.follow(node, "d.grab") then {
+    if r1_place(st) == ("handler" | "plan") then
+      r1_err(st, "return belongs to a bounded method/answer position")
+    else if zz.follow(node, "d.grab") then {
       let t := r1_infer(zz.follow(node, "d.grab"), env, st, im)
       if t == "" then "" else r1_set_type(node, "<bottom>")
     } else {
       r1_set_type(node, "<bottom>")
+    }
+  }
+
+  // A code literal is a pure value whatever its code does; that it is pure or
+  // not is noted on it. A body that never gives a value is Code<()>.
+  def r1_infer_code(node: Cell, env: Cell, st: Cell, im: Int): Str {
+    let first := zz.follow(node, "d.grab")
+    let own := r1_code_params(first, env, st, im)
+    let pure_c := zz.follow(st, "d.grab")
+    let before := zz.text_of(pure_c)
+    zz.set_text(pure_c, "1")
+    let inner := r1_find_var(st, "in code")
+    let outer := zz.text_of(inner)
+    zz.set_text(inner, "1")
+    let tests := r1_find_var(st, "testing")
+    let tested := zz.text_of(tests)
+    zz.set_text(tests, "0")
+    let t := if r1_has_err(st) then ""
+             else r1_infer(r1_chain_end(first), own, st, im)
+    zz.set_text(inner, outer)
+    zz.set_text(tests, tested)
+    r1_add_var(node, "pure", r1_mk_int(if zz.text_of(pure_c) == "1" then 1
+                                       else 0))
+    zz.set_text(pure_c, before)
+    if t == "" then "" else {
+      let gives := if t == "<bottom>" then "()" else t
+      r1_add_var(node, "result_type", r1_mk(gives))
+      r1_set_type(node, "Code<" ++ gives ++ ">")
+    }
+  }
+
+  def r1_code_params(p: Cell, env: Cell, st: Cell, im: Int): Cell {
+    let name := r1_tag(p)
+    if zz.text_of(p) != "param" then env
+    else if is_reserved_param(name) | is_meta_reserved(name) then {
+      let e := r1_err(st, "parameter name '" ++ name ++ "' is reserved")
+      env
+    } else {
+      let t := r1_norm_type(zz.text_of(zz.follow(p, "d.values"))) | "Cell"
+      r1_code_params(zz.follow(p, "d.step"), r1_env_push(env, name, t, "param"),
+                     st, im)
     }
   }
 
@@ -1745,10 +3242,24 @@ agent AstChecker {
       "record" => r1_infer_record(node, env, st, im)
       "match" => r1_infer_match(node, env, st, im)
       "while" => r1_infer_while(node, env, st, im)
+      "for" => r1_infer_for(node, env, st, im)
       "cells" => r1_infer_cells(node, env, st)
       "fail" => r1_set_type(node, "<bottom>")
+      "code" => r1_infer_code(node, env, st, im)
+      "once" => {
+        r1_set_impure(st)
+        r1_set_type(node, r1_infer(zz.follow(node, "d.grab"), env, st, im))
+      }
       "return" => r1_infer_return(node, env, st, im)
-      _ => r1_err(st, "unsupported R1 AST node kind '" ++ kind ++ "'")
+      "variable" => r1_err(st, "this construct has no compiled form")
+      _ => if r1_is_await(node) == 1 then {
+             let after := r1_check_await(node, env, st, im)
+             r1_acted_type(node, st)
+           } else if kind == ("emit" | "spawn" | "stop" | "consume" | "adopt" |
+                              "achieve" | "drop" | "ask" | "tell" | "untell" |
+                              "believe" | "forget" | "revise") then
+             r1_infer_action(node, kind, env, st, im)
+           else r1_err(st, "unsupported R1 AST node kind '" ++ kind ++ "'")
     }
   }
 
@@ -1758,11 +3269,15 @@ agent AstChecker {
       "lit.int" => r1_infer_lit(node, kind)
       "lit.float" => r1_infer_lit(node, kind)
       "lit.str" => r1_infer_lit(node, kind)
-      "lit.unit" => r1_infer_lit(node, kind)
-      "lit.none" => r1_infer_lit(node, kind)
+      "lit.unit" => if r1_is_none(node) == 1 then
+                      r1_err(st, "none only empties a var or let that may be empty")
+                    else r1_infer_lit(node, kind)
       "lit.duration" => r1_infer_lit(node, kind)
       "lit.microversion" => r1_infer_lit(node, kind)
       "ident" => r1_infer_ident(node, env, st, im)
+      "ident.def" => r1_node_type(node)
+      "ident.import" => r1_node_type(node)
+      "ident.open" => r1_set_type(node, "Cell")
       "unary" => r1_infer_unary(node, env, st, im)
       "binary" => r1_infer_binary(node, env, st, im)
       "call" => r1_infer_call(node, env, st, im)
@@ -1772,30 +3287,84 @@ agent AstChecker {
       }
       _ => r1_infer_compound(node, kind, env, st, im)
     }
-    if t == "" | r1_has_err(st) then "" else t
+    if t == "" | r1_has_err(st) then r1_blame(node, st) else t
+  }
+
+  // The node that gives the value of `node`: the last of a block's.
+  def r1_last(node: Cell): Cell {
+    if zz.text_of(node) == "block" then
+      r1_last(r1_chain_end(zz.follow(node, "d.grab"))) | node
+    else node
+  }
+
+  def r1_chain_end(c: Cell): Cell {
+    r1_chain_end(zz.follow(c, "d.step")) | c
+  }
+
+  // Notes that the error is in `node`, unless it is in one inside it: the
+  // message gets the node's place. Gives "", the type of what has none.
+  def r1_blame(node: Cell, st: Cell): Str {
+    let ec := zz.follow(st, "d.name")
+    if not zz.follow(ec, "d.at") then
+      zz.set_link(ec, "d.at",
+                  r1_mk(zz.text_of(zz.follow(node, "d.at")) | ""))
+    ""
+  }
+
+  def r1_new_state(): Cell {
+    let st := r1_mk("state")
+    r1_link(st, "d.name", r1_mk(""))
+    r1_link(st, "d.grab", r1_mk("1"))
+    r1_link(st, "d.step", r1_mk("1"))
+    r1_link(st, "d.spin", r1_mk_int(0))
+    r1_link(st, "d.vars", r1_mk_int(0))
+    st
   }
 
   // Entry point for R1 AST checking:
   // st carries: +d.name -> err_cell, +d.grab -> pure_cell ("1"/"0"),
   // +d.step -> closed_cell ("1"/"0"), +d.spin -> cap_count_cell (Int),
-  // +d.vars -> arity_cell (Int). import_meta is 1 when the program
+  // +d.vars -> arity_cell (Int), +d.values -> the first def the body may call,
+  // where the root names a table. The root's record "declared" is the result
+  // type its def names. import_meta is 1 when the program
   // imports std:meta, 0 otherwise.
   // Returns a report cell: text "ok"/"err", +d.name -> result_type or err,
   // +d.values -> pure (1/0), +d.grab -> closed (1/0), +d.step -> arity (Int).
+  // An error's place, "line:column", is on +d.at where it is known.
   def check_r1(root: Cell, params_node: Cell, has_params: Int,
                import_meta: Int): Cell {
-    let st := r1_mk("state")
-    let err_c := r1_mk("")
-    let pure_c := r1_mk("1")
-    let closed_c := r1_mk("1")
-    let cap_c := r1_mk_int(0)
-    let arity_c := r1_mk_int(0)
-    r1_link(st, "d.name", err_c)
-    r1_link(st, "d.grab", pure_c)
-    r1_link(st, "d.step", closed_c)
-    r1_link(st, "d.spin", cap_c)
-    r1_link(st, "d.vars", arity_c)
-    let nil_env := r1_mk("__env_nil__")
+    let st := r1_new_state()
+    let err_c := zz.follow(st, "d.name")
+    let pure_c := zz.follow(st, "d.grab")
+    let closed_c := zz.follow(st, "d.step")
+    let arity_c := zz.follow(st, "d.vars")
+    let beyond := if r1_find_var(root, "outside") then 1 else 0
+    let apart := if r1_find_var(root, "apart") then 1 else beyond
+    if beyond == 1 then
+      // A def outside of every agent sees the others of those.
+      r1_link(st, "d.values",
+              vx.held(r1_find_var(r1_find_var(root, "defs"), "outside")))
+    else if apart == 0 & zz.follow(r1_find_var(root, "defs"), "d.step") then
+      r1_link(st, "d.values", zz.follow(r1_find_var(root, "defs"), "d.step"))
+    if zz.follow(r1_find_var(root, "defs"), "d.grab") then
+      r1_add_var(st, "program",
+                 vx.held(zz.follow(r1_find_var(root, "defs"), "d.grab")))
+    if apart == 0 & r1_find_var(r1_find_var(root, "defs"), "agent") then
+      r1_add_var(st, "agent",
+                 vx.held(r1_find_var(r1_find_var(root, "defs"), "agent")))
+    let defs := r1_find_var(root, "defs") | r1_mk("")
+    let nil_env := if zz.follow(defs, "d.spin") then
+                     r1_bind_around(zz.follow(defs, "d.spin"), apart,
+                                    r1_mk("__env_nil__"))
+                   else r1_mk("__env_nil__")
+    if has_params == 1 then
+      r1_add_var(st, "params", zz.follow(params_node, "d.grab") | params_node)
+    let place := zz.text_of(r1_find_var(root, "place")) | "def"
+    r1_add_var(st, "place", r1_mk(place))
+    r1_add_var(st, "in code", r1_mk("0"))
+    r1_add_var(st, "testing", r1_mk(if place == "condition" then "1" else "0"))
+    r1_add_var(st, "table", vx.cell(defs))
+    if place == ("handler" | "plan") then r1_unread(root)
     let env := if has_params == 1 then {
       r1_bind_param_chain(zz.follow(params_node, "d.grab") | params_node,
                           import_meta, st, nil_env, 0)
@@ -1803,12 +3372,28 @@ agent AstChecker {
       nil_env
     }
     let res_t := if r1_has_err(st) then ""
-                 else r1_infer(root, env, st, import_meta)
+                 else if place == ("fact" | "pattern") then {
+                   let all := r1_infer_term(root, if place == "fact" then 0
+                                                  else 1,
+                                            env, st, import_meta)
+                   if r1_has_err(st) then "" else "()"
+                 } else r1_infer(root, env, st, import_meta)
+    let declared := r1_norm_type(zz.text_of(r1_find_var(root, "declared"))) | ""
+    if declared != "" & res_t != "" then {
+      if not r1_compat_or_cell(res_t, declared) then {
+        let e := r1_err(st, "the body gives " ++ res_t ++ " where " ++
+                            declared ++ " is declared")
+        let blamed := r1_blame(r1_last(root), st)
+        ()
+      }
+    }
     let msg := zz.text_of(err_c)
     if msg != "" | res_t == "" then {
       let rep := r1_mk("err")
       let emsg := if msg != "" then msg else "type checking failed"
       r1_link(rep, "d.name", r1_mk(emsg))
+      if zz.follow(err_c, "d.at") then
+        r1_link(rep, "d.at", r1_mk(zz.text_of(zz.follow(err_c, "d.at"))))
       rep
     } else {
       let pv := if zz.text_of(pure_c) == "1" then 1 else 0

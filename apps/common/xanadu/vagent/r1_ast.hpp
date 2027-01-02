@@ -1,6 +1,7 @@
 #pragma once
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -106,6 +107,8 @@ inline constexpr std::string_view kR1AstKinds[] = {
     "plan.arm",
     "contract",
     "goalclause",
+    // A variable of a term or a query, `?x`.
+    "variable",
 };
 
 /// Files the canonical R1 AST kind strings on `programRoot +d.ast.kinds`.
@@ -113,15 +116,41 @@ void ensureR1AstVocabulary(zigzag::ArenaManifold &arena,
                            zigzag::vortex::VortexCore &core,
                            zigzag::CellRef programRoot);
 
+/// Whether the record under @p key on a node's d.record-key rank holds a tree of
+/// its own, as a guard does, and not a text.
+[[nodiscard]] bool holdsTree(std::string_view key);
+
+/// Writes where @p node starts as the text "line:column" along its +d.at.
+void setPlace(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
+              zigzag::CellRef node, SourceLocation place);
+
+/// What setPlace() wrote; empty for a node that has none.
+[[nodiscard]] std::string placeOf(const zigzag::ArenaManifold &arena,
+                                  const zigzag::vortex::VortexCore &core,
+                                  zigzag::CellRef node);
+
+/// Takes what setPlace() wrote on @p node, if anything, into @p place.
+void readPlace(const zigzag::ArenaManifold &arena,
+               const zigzag::vortex::VortexCore &core, zigzag::CellRef node,
+               SourceLocation &place);
+
 /// Marshals a parsed VAgent `Expr` into the 2-degree-safe R1 AST cell schema:
 /// - Node cell text = canonical kind tag (`"lit.int"`, `"binary"`, etc.)
 /// - `node +d.name` -> token/operator/identifier text cell
 /// - `node +d.grab` -> first child, siblings chained on `+d.step`
 /// - `node +d.values` -> optional fresh type-annotation cell
-/// - `node +d.vars` -> optional `"line"` and `"col"` source coordinates
+/// - `node +d.at` -> where it starts, "line:column" (placeOf)
 [[nodiscard]] std::expected<zigzag::CellRef, std::string>
 marshalAstToR1(zigzag::ArenaManifold &arena, zigzag::vortex::VortexCore &core,
                const Expr &expr);
+
+/// The kind a node made of @p expression or of a declaration of @p kind has in
+/// the tree, "lit.int" or "decl.fn"; empty for what the tree has no kind for.
+[[nodiscard]] std::string_view r1KindTag(const Expr &expression);
+[[nodiscard]] std::string_view r1KindTag(DeclKind kind);
+
+/// The type a tree's `+d.values` text spells, or nothing for no text.
+[[nodiscard]] std::optional<Type> parseTypeString(std::string_view text);
 
 /// Marshals a parsed VAgent `Decl` into the R1 AST cell schema.
 [[nodiscard]] std::expected<zigzag::CellRef, std::string>

@@ -528,8 +528,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   EXPECT_EQ(snapSelfW.closed, snapBootW.closed);
   const std::vector<OpcodeKind> expectedWriterSpine = {
       OpcodeKind::Resolve, OpcodeKind::Resolve, OpcodeKind::ChoiceDepth,
-      OpcodeKind::Value,   OpcodeKind::Value,   OpcodeKind::Value,
-      OpcodeKind::Cut,     OpcodeKind::Value,   OpcodeKind::Return,
+      OpcodeKind::Choice,  OpcodeKind::Value,   OpcodeKind::Value,
+      OpcodeKind::Value,   OpcodeKind::Cut,     OpcodeKind::Value,
+      OpcodeKind::Return,
   };
   EXPECT_EQ(snapSelfW.spineOpKinds, expectedWriterSpine);
 
@@ -544,9 +545,9 @@ TEST(VAgentEmitterTest, BootWriterAndLinkerSelfApplicationEquivalence) {
   EXPECT_EQ(snapSelfL.closed, snapBootL.closed);
   const std::vector<OpcodeKind> expectedLinkerSpine = {
       OpcodeKind::Resolve, OpcodeKind::Resolve,     OpcodeKind::Resolve,
-      OpcodeKind::Resolve, OpcodeKind::ChoiceDepth, OpcodeKind::Value,
-      OpcodeKind::Value,   OpcodeKind::Link,        OpcodeKind::Cut,
-      OpcodeKind::Value,   OpcodeKind::Return,
+      OpcodeKind::Resolve, OpcodeKind::ChoiceDepth, OpcodeKind::Choice,
+      OpcodeKind::Value,   OpcodeKind::Value,       OpcodeKind::Link,
+      OpcodeKind::Cut,     OpcodeKind::Value,       OpcodeKind::Return,
   };
   EXPECT_EQ(snapSelfL.spineOpKinds, expectedLinkerSpine);
 
@@ -1285,9 +1286,9 @@ TEST(VAgentEmitterTest, EmitsCellListSlices) {
 
   // The first and (for positive bounds) last cell of `f[lo..hi]`.
   const auto first =
-      emit("cells:slice_first", "{ let f := cells\"$r +d.sl\"; f[lo..hi][1] }");
+      emit("cells:slice_first", "{ let f := cells\"$r/+d.sl\"; f[lo..hi][1] }");
   const auto last = emit("cells:slice_last",
-                         "{ let f := cells\"$r +d.sl\"; let s := f[lo..hi]; "
+                         "{ let f := cells\"$r/+d.sl\"; let s := f[lo..hi]; "
                          "s[hi - lo + 1] }");
   ASSERT_TRUE(first.has_value() && last.has_value());
   EXPECT_EQ(run(*first, 2, 3), rank[1]);
@@ -1358,6 +1359,38 @@ TEST(VAgentEmitterTest, EmitsComparisonsAsGoals) {
   }
 }
 
+// Each of these once became other code: an unknown call `Add`, an unknown
+// prefix `Sub`, an unknown node `()`, a hex or grouped literal 0.
+TEST(VAgentEmitterTest, RefusesByNameWhatItHasNoCodeFor) {
+  EmitterHarness h;
+  const auto expectRefusal = [&](const std::string &source,
+                                 const std::string &what) {
+    SCOPED_TRACE(source);
+    auto root = parseSourceToR1(h.arena, h.core, source);
+    ASSERT_TRUE(root) << root.error();
+    const auto out =
+        runInlangEmitter(h.arena, h.core, h.vm, h.rt(), "refuse", *root);
+    EXPECT_FALSE(out.ok);
+    EXPECT_TRUE(out.error.ends_with("has no lowering for " + what))
+        << out.error;
+  };
+  expectRefusal("foo(3, 4)", "call to 'foo'");
+  expectRefusal("1 + foo(3)", "call to 'foo'");
+  expectRefusal("zz.rotate(1)", "call to '.rotate'");
+  expectRefusal("!1", "prefix operator '!'");
+  expectRefusal("0x8000000000000000", "Int literal '0x8000000000000000'");
+  expectRefusal("match 1 with { 9_223_372_036_854_775_808 => 1\n _ => 2 }",
+                "Int literal '9_223_372_036_854_775_808'");
+  expectRefusal("cells\"home/+d.a\"", "the path 'home/+d.a'");
+
+  // A refusal leaves the next tree alone.
+  auto root = parseSourceToR1(h.arena, h.core, "1 + 2");
+  ASSERT_TRUE(root) << root.error();
+  const auto out =
+      runInlangEmitter(h.arena, h.core, h.vm, h.rt(), "after", *root);
+  EXPECT_TRUE(out.ok) << out.error;
+}
+
 TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
   const auto readStdlibSource = [](std::string_view stem) -> std::string {
     const std::string rel =
@@ -1379,10 +1412,10 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     std::string returnType;
   };
 
-  const auto extractFnFromStdlib =
+  const auto extractFn =
       [&](ArenaManifold &arena, VortexCore &core, std::string_view stem,
+          const std::string &src,
           std::string_view fnName) -> std::optional<ExtractedR1Def> {
-    const std::string src = readStdlibSource(stem);
     EXPECT_FALSE(src.empty()) << stem;
     if (src.empty()) return std::nullopt;
     auto parsed = Parser(src).parseProgram();
@@ -1448,10 +1481,11 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
   binds->limits.maxRegisterOps = 4096;
   MetaRuntime meta{core, vm, *binds};
 
-  // 1. ast:kind_tag_id (86-arm match ending in `_ => -1`, well past 60 AST
+  // 1. ast:kind_tag_id (87-arm match ending in `_ => -1`, well past 60 AST
   //    nodes — verifies the wildcard arm emits `-1`, never `"__stack_nil__"`).
   {
-    const auto def = extractFnFromStdlib(arena, core, "ast", "kind_tag_id");
+    const auto def =
+        extractFn(arena, core, "ast", readStdlibSource("ast"), "kind_tag_id");
     ASSERT_TRUE(def.has_value()) << "ast:kind_tag_id not found";
     ASSERT_NE(def->bodyRoot, noCell);
     ASSERT_NE(def->paramChain, noCell);
@@ -1486,12 +1520,24 @@ TEST(VAgentEmitterTest, EmitsLargeMatchAndNestedScanIfStdlibDefs) {
     }
   }
 
-  // 2. expand:is_cells_ident (sequential `?` scan lets + an `&` chain of
+  // 2. is_cells_ident (sequential `?` scan lets + an `&` chain of
   //    comparisons — verifies op-chain validation, that a matching row
   //    yields the last comparison's right operand, and that the others fail).
   {
+    const std::string kExpand = R"(module t:expand
+import std:goal (tab, upto)
+agent A {
+  def is_cells_ident(line: Str) {
+    let f1 := line ? (tab(upto("\t")) | "")
+    let r1 := str_slice(line, str_len(f1) + 1, str_len(line))
+    let f2 := r1 ? (tab(upto("\t")) | "")
+    let f3 := str_slice(r1, str_len(f2) + 1, str_len(r1))
+    f1 == "tok" & f2 == "Identifier" & f3 == "cells"
+  }
+}
+)";
     const auto def =
-        extractFnFromStdlib(arena, core, "expand", "is_cells_ident");
+        extractFn(arena, core, "expand", kExpand, "is_cells_ident");
     ASSERT_TRUE(def.has_value()) << "expand:is_cells_ident not found";
     ASSERT_NE(def->bodyRoot, noCell);
     ASSERT_NE(def->paramChain, noCell);

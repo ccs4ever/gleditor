@@ -1,6 +1,7 @@
 #include "common/xanadu/vagent/desugar.hpp"
 
 #include "common/xanadu/vagent/ast_clone.hpp"
+#include "common/xanadu/vagent/marshal.hpp"
 
 #include <algorithm>
 #include <map>
@@ -90,6 +91,9 @@ public:
   explicit Desugar(Program &program) : program_(program) {}
 
   void run() {
+    placeDefs();
+    for (auto &decl : program_.declarations)
+      if (decl.kind == DeclKind::Agent) startFields(decl);
     for (auto &decl : program_.declarations) {
       if (decl.kind == DeclKind::Skill) capacityConditions(decl);
       declaration(decl);
@@ -101,6 +105,168 @@ public:
 
 private:
   Program &program_;
+
+  // -- defs outside an agent
+
+  /// Adds the names @p expr uses to @p out.
+  static void names(const Expr &expr, std::set<std::string> &out) {
+    if (expr.kind == ExprKind::Identifier) out.insert(expr.text);
+    for (const auto &child : expr.children)
+      if (child) names(*child, out);
+    for (const auto *part : {&expr.scope, &expr.recipients, &expr.deadline,
+                             &expr.guard, &expr.recovery})
+      if (*part) names(**part, out);
+  }
+
+  /// Adds the names @p decl uses to @p out.
+  static void namesIn(const Decl &decl, std::set<std::string> &out) {
+    for (const auto *part : {&decl.body, &decl.guard, &decl.initializer,
+                             &decl.trigger, &decl.deadline})
+      if (*part) names(**part, out);
+    for (const auto &contract : decl.contracts)
+      if (contract.condition) names(*contract.condition, out);
+    for (const auto &clause : decl.goalClauses)
+      if (clause.condition) names(*clause.condition, out);
+    for (const auto &member : decl.members) namesIn(member, out);
+  }
+
+  /// Gives a def outside every agent to the agent, whose module exports it,
+  /// and to each skill and behavior that calls it: a call goes to a def of
+  /// its own declaration. It names nothing of the declaration it goes to, so
+  /// each copy does the same. A program of defs alone gets an agent to hold
+  /// them.
+  void placeDefs() {
+    std::vector<Decl> defs;
+    std::erase_if(program_.declarations, [&](Decl &decl) {
+      if (decl.kind != DeclKind::Method) return false;
+      defs.push_back(std::move(decl));
+      return true;
+    });
+    if (defs.empty()) return;
+    bool held = false;
+    for (auto &decl : program_.declarations) {
+      if (decl.kind != DeclKind::Agent && decl.kind != DeclKind::Skill &&
+          decl.kind != DeclKind::Behavior)
+        continue;
+      if (decl.kind == DeclKind::Agent) held = true;
+      std::set<std::string> used;
+      namesIn(decl, used);
+      if (decl.kind != DeclKind::Agent)
+        for (std::size_t before = 0; before != used.size();) {
+          before = used.size();
+          for (const auto &def : defs)
+            if (used.contains(def.name)) namesIn(def, used);
+        }
+      for (const auto &def : defs)
+        if (decl.kind == DeclKind::Agent || used.contains(def.name))
+          decl.members.push_back(cloneDecl(def));
+    }
+    if (held) return;
+    Decl holder;
+    holder.kind    = DeclKind::Agent;
+    holder.name    = kDefsHolder;
+    holder.loc     = defs.front().loc;
+    holder.members = std::move(defs);
+    program_.declarations.push_back(std::move(holder));
+  }
+
+  // -- fields that start with a computed value
+
+  /// Whether a field can hold @p value from the start, with nothing run.
+  static bool startsWhole(const Expr &value) {
+    switch (value.kind) {
+    case ExprKind::String:
+    case ExprKind::None:
+    case ExprKind::Static:
+      return true;
+    case ExprKind::Call:
+      // The agent's own cell is there before anything runs.
+      return value.children.size() == 1 &&
+             value.children.front()->kind == ExprKind::Identifier &&
+             value.children.front()->text == "agent_cell";
+    default:
+      return literalNumber(value).has_value();
+    }
+  }
+
+  /// The computed starting values of @p agent's fields go to the def
+  /// kStartFields, which the agent's creation runs. A program that imports a
+  /// def runs no creation, so a def that reads such a field asks for the
+  /// values first.
+  void startFields(Decl &agent) {
+    std::set<std::string> computed;
+    std::vector<ExprPtr> steps;
+    const auto assign = [](std::string name, ExprPtr value) {
+      const auto loc = value->loc;
+      std::vector<ExprPtr> sides;
+      sides.push_back(nameOf(std::move(name), loc));
+      sides.push_back(std::move(value));
+      return make(ExprKind::Binary, ":=", loc, std::move(sides));
+    };
+    for (auto &member : agent.members)
+      if (member.kind == DeclKind::Field && member.initializer &&
+          !startsWhole(*member.initializer)) {
+        computed.insert(member.name);
+        steps.push_back(assign(member.name, std::move(member.initializer)));
+      }
+    if (computed.empty()) return;
+    const auto loc    = agent.loc;
+    const auto number = [&](const char *text) {
+      return make(ExprKind::Integer, text, loc);
+    };
+    // First, so that a def one of the values calls does not ask again.
+    steps.insert(steps.begin(),
+                 assign(std::string{kFieldsStarted}, number("1")));
+    const auto start = [&] {
+      std::vector<ExprPtr> callee;
+      callee.push_back(nameOf(std::string{kStartFields}, loc));
+      return make(ExprKind::Call, "", loc, std::move(callee));
+    };
+    for (bool more = true; more;) {
+      more = false;
+      for (const auto &member : agent.members) {
+        if (member.kind != DeclKind::Method || computed.contains(member.name))
+          continue;
+        std::set<std::string> used;
+        namesIn(member, used);
+        if (std::ranges::none_of(used, [&](const std::string &name) {
+              return computed.contains(name);
+            }))
+          continue;
+        computed.insert(member.name);
+        more = true;
+      }
+    }
+    for (auto &member : agent.members) {
+      if (member.kind != DeclKind::Method || !member.body ||
+          !computed.contains(member.name))
+        continue;
+      std::vector<ExprPtr> sides;
+      sides.push_back(nameOf(std::string{kFieldsStarted}, loc));
+      sides.push_back(number("0"));
+      std::vector<ExprPtr> parts;
+      parts.push_back(make(ExprKind::Binary, "==", loc, std::move(sides)));
+      parts.push_back(start());
+      std::vector<ExprPtr> body;
+      body.push_back(make(ExprKind::If, "", loc, std::move(parts)));
+      body.push_back(std::move(member.body));
+      member.body = make(ExprKind::Block, "", loc, std::move(body));
+    }
+    Decl started;
+    started.kind        = DeclKind::Field;
+    started.name        = kFieldsStarted;
+    started.loc         = loc;
+    started.result      = Type{"Int", {}};
+    started.initializer = number("0");
+    agent.members.push_back(std::move(started));
+    Decl values;
+    values.kind = DeclKind::Method;
+    values.name = kStartFields;
+    values.loc  = loc;
+    values.body = make(ExprKind::Block, "", loc, std::move(steps));
+    agent.members.push_back(std::move(values));
+    agent.initializer = start();
+  }
 
   // -- requires, ensures
 

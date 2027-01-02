@@ -33,6 +33,7 @@
 #include <gleditor/cpp26.hpp>
 
 #include "common/xanadu/limit_row.hpp"
+#include "common/xanadu/vortex/cell_map.hpp"
 #include "common/xanadu/vortex/lazy_value.hpp"
 #include "common/xanadu/vortex/opcode_kind.hpp"
 #include "common/xanadu/vortex/opcode_table.hpp"
@@ -433,7 +434,9 @@ enum class VqlComparisonKind : std::int64_t {
   GreaterEqual = 5,
 };
 
-using CellReferenceMap = std::unordered_map<CellRef, std::optional<CellRef>>;
+using CellReferenceMap = CellMap<std::optional<CellRef>>;
+/// A set of slots, shared the same way.
+using ValueSlotSet = CellMap<std::monostate>;
 
 struct RankIteratorState {
   std::optional<CellRef> current;
@@ -791,8 +794,8 @@ struct ImageCallResume {
     NoStreamGroup, NotBackingKeyed)                                            \
   X(cellReferences_, cellReferences, CellReferenceMap, Persistent, Restored,   \
     NoStreamGroup, BackingKeyed)                                               \
-  X(valueReferenceSlots_, valueReferenceSlots, CellSet, Persistent, Restored,  \
-    NoStreamGroup, BackingKeyed)                                               \
+  X(valueReferenceSlots_, valueReferenceSlots, ValueSlotSet, Persistent,       \
+    Restored, NoStreamGroup, BackingKeyed)                                     \
   X(streams_, streams, StreamMap, Persistent, Restored, StreamGroup,           \
     BackingKeyed)                                                              \
   X(iterators_, iterators, IteratorMap, Persistent, Restored, StreamGroup,     \
@@ -1503,6 +1506,15 @@ public:
   /// swallowed-failure shape.
   [[nodiscard]] ExecutionResult runPipeline(CellRef paramCell);
 
+  /// The value of @p cell, a program cell an op reaches along a rank and not
+  /// as an operand: the running frame's own copy when it is one of its locals.
+  [[nodiscard]] std::optional<CellValue> renderFrameCell(CellRef cell) const;
+
+  /// Gives up the lazy values that @p cursor began to work out with @p base or
+  /// more choice points: the call that forced them is unwound, and a failure
+  /// under one of them has no one left to tell.
+  void abandonLazyRuns(CellRef cursor, std::size_t base);
+
 private:
   /// Hash for opcodeLabels_, so a string_view label finds its entry without
   /// building a std::string on every mint.
@@ -1622,9 +1634,6 @@ private:
   [[nodiscard]] std::optional<std::uint64_t>
   currentActivationId(CellRef cursor) const;
   [[nodiscard]] CellRef runtimeSlot(CellRef slot) const;
-  /// The value of @p cell, a program cell an op reaches along a rank and not
-  /// as an operand: the running frame's own copy when it is one of its locals.
-  [[nodiscard]] std::optional<CellValue> renderFrameCell(CellRef cell) const;
   [[nodiscard]] bool isGroupsPort(CellRef slot) const;
   [[nodiscard]] std::vector<CellRef> inputsOf(CellRef opcode) const;
   [[nodiscard]] std::vector<CellRef> outputsOf(CellRef opcode) const;
@@ -2009,6 +2018,9 @@ private:
   /// (bodyLocalsDimensionName), so that a body that is running when it is
   /// called finds them again.
   void keepBodyLocals(CellRef frame, CellRef head);
+  /// Give @p cursor back the variables it had when it called, @p callerVars,
+  /// under those of the whole program that the call bound (Bind's third input).
+  void restoreCallerVars(CellRef cursor, std::optional<CellRef> callerVars);
   /// Gives the registers that @p frame kept what they held.
   void restoreBodyLocals(CellRef frame);
   void writeCellReferences(std::span<const CellRef> outputSlots,

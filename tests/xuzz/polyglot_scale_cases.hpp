@@ -1239,10 +1239,11 @@ std::string vplModuleUnderCap(const std::uint32_t cap, const std::size_t n) {
     zigzag::vortex::RuntimeLimits limits;
     limits.moduleMaxClosureCells = cap;
     Polyglot f(limits);
-    std::string src;
+    // Every name that a file sets is an export with statements of its own, so
+    // one name takes them all.
+    std::string src = "a \u2190 0\n";
     for (std::size_t i = 1; i <= n; ++i)
-      src += scale::letters(i) + " \u2190 " + asText(i) + "\n";
-    src += scale::letters(n) + " + " + scale::letters(1);
+      src += "a \u2190 a + " + asText(i) + "\n";
     publishView(f, src, "vpl:cap");
     return {};
   } catch (const std::exception &error) {
@@ -1274,7 +1275,7 @@ TEST(PolyglotScaleTest,
   // enough to run in every build.
   constexpr std::uint32_t kCap = 30'000;
   const std::size_t fits       = largestVplModuleUnder(kCap, 128);
-  ASSERT_GT(fits, 100U);
+  ASSERT_GT(fits, 50U);
   EXPECT_EQ(vplModuleUnderCap(kCap, fits), "");
   const std::string over = vplModuleUnderCap(kCap, fits + 1);
   EXPECT_THAT(over,

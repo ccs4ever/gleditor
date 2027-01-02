@@ -135,6 +135,8 @@ private:
     for (auto &decl : decls) {
       owners_[&decl] = owner;
       allDecls_.push_back(&decl);
+      if (owner == nullptr && decl.kind == DeclKind::Method)
+        methods_[nullptr].emplace(decl.name, &decl);
       for (auto &member : decl.members)
         if (member.kind == DeclKind::Method)
           methods_[&decl].emplace(member.name, &member);
@@ -155,11 +157,14 @@ private:
     return std::nullopt;
   }
 
+  // The def that @p name calls in @p owner: its own, or one outside any.
   const Decl *methodOf(const Decl *owner, std::string_view name) const {
-    const auto found = methods_.find(owner);
-    if (found == methods_.end()) return nullptr;
-    const auto method = found->second.find(name);
-    return method == found->second.end() ? nullptr : method->second;
+    for (const Decl *of : {owner, static_cast<const Decl *>(nullptr)})
+      if (const auto found = methods_.find(of); found != methods_.end())
+        if (const auto method = found->second.find(name);
+            method != found->second.end())
+          return method->second;
+    return nullptr;
   }
 
   // The declaration an env scope belongs to — for scopes unrecoverable
@@ -1398,9 +1403,9 @@ private:
 
   // §5.4: a let binding left dead by full substitution is erased — and
   // the erasure cascades through let-to-let chains. Candidates are lets
-  // consumed by a splice or bound to a statically-known-shaped
-  // initializer (a literal or identifier — pure, so erasure is safe); a
-  // let whose initializer might have effects is never a candidate.
+  // consumed by a splice, or that hold a literal, by itself or through the
+  // name of another such let. Any other initializer is kept: even a name may
+  // be of an empty place, whose read fails.
   void sweepDeadLets() {
     for (;;) {
       std::set<std::pair<std::uint64_t, std::string>> refs;
@@ -1438,10 +1443,7 @@ private:
           const auto meta = metas_.find(initKey);
           if (meta != metas_.end() && meta->second.spliceOnly) continue;
         }
-        const bool candidate =
-            consumedLets_.contains(let) ||
-            let->children.front()->kind == ExprKind::Code ||
-            let->children.front()->kind == ExprKind::Identifier;
+        const bool candidate = consumedLets_.contains(let) || holdsCode(*let);
         if (!candidate || !let->stamp) continue;
         // `let f := double` holds a function that a call of `f` calls.
         if (let->children.front()->kind == ExprKind::Identifier &&
@@ -1462,20 +1464,35 @@ private:
     }
   }
 
+  /// Whether @p let is given a literal, or the name of a let that is.
+  bool holdsCode(const Expr &let) const {
+    const Expr *init = let.children.front().get();
+    for (std::size_t hops = 0; hops < lets_.size(); ++hops) {
+      if (init->kind == ExprKind::Code) return true;
+      if (init->kind != ExprKind::Identifier || !init->stamp) return false;
+      const auto found =
+          lets_.find({init->stamp->scope, std::string(sourceName(*init))});
+      if (found == lets_.end() || found->second->children.empty()) return false;
+      init = found->second->children.front().get();
+    }
+    return false;
+  }
+
   // Templates exist only at expansion time — the decl leaves the merged
   // program once every call site is expanded. Removal by index keeps
   // sibling Decls and every nested Expr address stable (a vector move
   // steals the members buffer, so member-of-member addresses survive).
   void removeTemplates() {
-    const auto sweep = [&](const auto &sweep, Decl &decl) -> void {
+    const auto sweep = [&](const auto &sweep,
+                           std::vector<Decl> &decls) -> void {
       std::vector<std::size_t> doomed;
-      for (std::size_t i = 0; i < decl.members.size(); ++i)
-        if (templates_.contains(&decl.members[i])) doomed.push_back(i);
+      for (std::size_t i = 0; i < decls.size(); ++i)
+        if (templates_.contains(&decls[i])) doomed.push_back(i);
       for (auto it = doomed.rbegin(); it != doomed.rend(); ++it)
-        decl.members.erase(decl.members.begin() + static_cast<long>(*it));
-      for (auto &member : decl.members) sweep(sweep, member);
+        decls.erase(decls.begin() + static_cast<long>(*it));
+      for (auto &decl : decls) sweep(sweep, decl.members);
     };
-    for (auto &decl : program_.declarations) sweep(sweep, decl);
+    sweep(sweep, program_.declarations);
   }
 
   void residualScan() {

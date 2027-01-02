@@ -758,7 +758,8 @@ Result<void> ModuleBuilder::addOp(const CellRef instruction) {
     return std::unexpected(
         descriptorFault("instruction " + std::to_string(instruction) +
                         " is not a cell of the source arena"));
-  if (std::ranges::find(ops_, instruction) != ops_.end()) return {};
+  // build() drops repeats: a scan here would cost a large module the square of
+  // its op count.
   ops_.push_back(instruction);
   // A module that holds a row of one of these needs the extension, whichever
   // front end wrote it.
@@ -1227,7 +1228,9 @@ Result<BuiltModule> ModuleBuilder::build() {
     const CellRef opsRecord = arena.makeCell();
     write.link(module, ModuleDim::Ops, opsRecord);
     records.clear();
-    for (const CellRef op : ops_) records.push_back(write.reference(op));
+    std::unordered_set<CellRef> written;
+    for (const CellRef op : ops_)
+      if (written.insert(op).second) records.push_back(write.reference(op));
     zigzag::expectWritten(arena.link(opsRecord, source_->dims().values,
                                      DimVector::POS, records.front()));
     for (std::size_t i = 1; i < records.size(); ++i)

@@ -26,7 +26,16 @@ struct HarmHarness {
   zigzag::ArenaManifold arena;
   zigzag::vortex::VortexCore core{arena};
   zigzag::vortex::VortexVM vm{core};
+  zigzag::vortex::VortexStdLib stdlib{core, vm};
   Compiler compiler{core, vm};
+
+  // Answers the host ops that a tuple and an index are made with.
+  HarmHarness() {
+    vm.setHostOpHandler(
+        [this](CellRef op, const std::vector<CellValue> &inputs) {
+          return stdlib.serviceHostOp(op, inputs);
+        });
+  }
 
   std::expected<CompiledStatement, Diagnostic>
   compile(std::string_view source, const CompilerBindings &bindings = {}) {

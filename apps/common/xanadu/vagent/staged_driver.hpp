@@ -5,10 +5,8 @@
 // pass module lowers, then dispatching StageRequest-named `module:def`
 // invocations through symbolNamed → `+d.values` head → runFragment.
 //
-// This is the C++ orchestration seam the in-.vagent StagedCompiler contract
-// (stdlib/compiler.vagent) names but cannot yet reach: sibling
-// `std:compiler:*` imports are capability gates, not callable exports, so the
-// host driver is what actually invokes a pass def today. Lowering every
+// A `std:compiler:*` module calls no def of another, so the host driver is what
+// invokes the passes, one after the other. Lowering every
 // module into the shared context files each `ownModule` on `home +d.stdlib`,
 // which is exactly the rank `moduleNamed`/`symbolNamed` walk — the module
 // registry the dispatch needs is a side effect of lowering, not a separate
@@ -39,7 +37,12 @@
 #include "common/xanadu/vagent/decls.hpp"
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/meta.hpp"
+#include "common/xanadu/vortex/module_abi.hpp"
 #include "common/xanadu/vortex/worker_context.hpp"
+
+namespace xanadu {
+class Store;
+}
 
 namespace xanadu::vagent {
 
@@ -77,13 +80,11 @@ struct StagedModule {
   LoweredImage image;
 };
 
-/// One lexed token — the host driver's stand-in for the stage product a
-/// `.vagent` `lex` def will eventually return as an arena manifold.
-/// `runFragment` surfaces only scalar `CellValue`s, so the driver carries
-/// the token stream as plain strings until stage products are cells.
+/// One token of a source, as std:compiler:lexer reads it.
 struct LexToken {
   std::string kind;
   std::string text;
+  SourceLocation loc{}; ///< where the text starts; for a Newline, its line end
 };
 
 /// One entry read off a `Map` product's AVL rank. @p key is the node cell
@@ -111,6 +112,28 @@ public:
   [[nodiscard]] std::expected<std::string, std::vector<Diagnostic>>
   addModule(std::string_view source);
 
+  /// Loads the modules of @p store, which storeModule() wrote, in place of
+  /// compiling their sources, and publishes them: a compiler stage among them
+  /// (inlang_stage.hpp) is the one that runs here from then on. Returns their
+  /// paths. A driver whose modules all came this way, with every stage among
+  /// them, compiles without the C++ compiler. Two threads may not read one
+  /// store at the same time.
+  [[nodiscard]] std::expected<std::vector<std::string>, std::string>
+  addStored(const xanadu::Store &store);
+
+  /// Compiles @p source, one module, with the stages written in VAgent alone:
+  /// programCells(), then compileInlangModule(). An error names what was
+  /// refused. The front end's modules must be loaded. @p imports says what
+  /// other modules export, such as moduleImports() of this driver's VM does.
+  [[nodiscard]] std::expected<LoweredImage, std::vector<std::string>>
+  compileModule(std::string_view source,
+                const ImportResolver *imports = nullptr);
+
+  /// Builds the module of @p image, which this driver lowered or compiled, and
+  /// writes it to @p store. Returns its id.
+  [[nodiscard]] std::expected<zigzag::vortex::abi::ModuleId, std::string>
+  storeModule(const LoweredImage &image, xanadu::Store &store);
+
   /// The lowered modules in load order.
   [[nodiscard]] const std::vector<StagedModule> &modules() const noexcept {
     return modules_;
@@ -132,69 +155,24 @@ public:
          std::vector<zigzag::vortex::CellValue> args = {},
          std::uint64_t maxCycles                     = 100'000);
 
-  /// Pattern A's lex stage: compose the lexer's scalar helpers
-  /// (`skip_whitespace_and_comments` → `next_token_kind`/`next_token_text`)
-  /// into a token stream for @p source. This is the orchestration half the
-  /// in-.vagent `StagedCompiler` contract cannot express yet — the loop
-  /// lives host-side while the lexing primitives stay in `.vagent`. The
-  /// lexer module must already be loaded via `addModule`. ASCII input is
-  /// assumed: the position advance is the token text's byte length, which
-  /// equals the `.vagent` `str_len` the helpers measure for single-byte
-  /// source.
-  [[nodiscard]] std::expected<std::vector<LexToken>, StageInvoke>
+  /// The tokens of @p source: `next_token` of std:compiler:lexer, which must be
+  /// loaded, for one after another. They are what Lexer::tokenize() gives, but
+  /// that a run of blank lines and comments is one Newline and that nothing
+  /// stands for the end.
+  [[nodiscard]] std::expected<std::vector<LexToken>, Diagnostic>
   lexAll(std::string_view source);
 
-  /// The parse stage over @p tokens: serializes them the way the lexer
-  /// stage does, then runs `parse_stream` in chunks of @p chunkLines
-  /// stream lines, each cut at a Newline record so the
-  /// recursion fits one fragment's cycle budget. Depth is carried across
-  /// chunks host-side — the same host-orchestrated seam as `lexAll`.
-  /// The parser module must already be loaded via `addModule`.
-  [[nodiscard]] std::expected<std::string, StageInvoke>
-  parseAll(std::span<const LexToken> tokens, std::size_t chunkLines = 24);
-
-  /// The expand and resolve stages over a parse product: both are
-  /// per-line streams, so @p product is cut every @p chunkLines lines and
-  /// each chunk runs `expand_stream` / `resolve_stream` in its own
-  /// fragment run, the outputs concatenated. The checker is not chunked
-  /// here — its packed bracket depth is a result the stream def does not
-  /// return, so a cut would lose it.
-  [[nodiscard]] std::expected<std::string, StageInvoke>
-  expandAll(std::string_view product, std::size_t chunkLines = 24);
-  [[nodiscard]] std::expected<std::string, StageInvoke>
-  resolveAll(std::string_view product, std::size_t chunkLines = 24);
-
-  /// The checker stage over a resolve product, chunked like the others.
-  /// `check_stream` carries its packed bracket depth as an argument and
-  /// reports the unclosed residue only at end of input, so the host mirrors
-  /// the depth update across `tok` bracket records to seed the next chunk
-  /// and drops the end-of-input residue record from every chunk but the
-  /// last.
-  [[nodiscard]] std::expected<std::string, StageInvoke>
-  checkAll(std::string_view product, std::size_t chunkLines = 24);
-
-  /// The AST-cell product of the declaration skeleton: builds the R1 cell
-  /// schema (`program` root; `import` and `decl.*` nodes with `+d.name`,
-  /// children on `+d.grab`/`+d.step`) in the shared arena from a parse or
-  /// resolve product's `decl` records, nesting each decl under the nearest
-  /// preceding one of lesser brace depth. Expression bodies are not in the
-  /// text product, so the skeleton stops at declarations; it is the first
-  /// cell-shaped hand-off the later stages can walk instead of text.
-  /// The `module` record names the root.
-  [[nodiscard]] std::expected<zigzag::CellRef, std::string>
-  astProduct(std::string_view product);
-
-  /// The expression-cell product of the exprparse stage: serializes
-  /// @p tokens as `kind\ttext\n` lines — Newline records kept with an
-  /// empty text field, since blocks make newlines significant and the
-  /// stage's nl flag mirrors Parser::significantNewlines_ — runs
+  /// The expression-cell product of the exprparse stage: makes
+  /// @p tokens a chain of cells — Newline ones too, since blocks make
+  /// newlines significant and the stage's nl flag mirrors
+  /// Parser::significantNewlines_ — and runs
   /// `parse_stage` in std:compiler:exprparse, which returns a
-  /// (next position, root cell) pair whose tree is already laid out as
+  /// (next token, root cell) pair whose tree is already laid out as
   /// marshalAstToR1 lays out an expression: kind tag on the node, text
   /// on +d.name even when empty, first child on +d.grab, siblings
   /// chained on +d.step. Refuses when the call refuses, an "error" node
-  /// appears anywhere in the tree, or the reported position stops short
-  /// of the stream's end. Runs exprparse inside an arena mark, snapshots the
+  /// appears anywhere in the tree, or the next token is not
+  /// the end. Runs exprparse inside an arena mark, snapshots the
   /// compact R1 tree out, releases the mark to reclaim the parser's string and
   /// frame temporaries, and re-materializes just the live R1 cells. The
   /// exprparse module must already be loaded via `addModule`. @p maxCycles sets
@@ -204,17 +182,14 @@ public:
   exprCells(std::span<const LexToken> tokens,
             std::uint64_t maxCycles = 2'000'000);
 
-  /// Full-module R1 AST assembly through the in-language frontend stages:
-  /// `std:compiler:lexer` (`lexAll`) -> `std:compiler:parser` (`parseAll` /
-  /// `astProduct` for the module/import/declaration skeleton) +
-  /// `std:compiler:exprparse` (`parse_def_stage`, `parse_var_stage`,
-  /// `parse_fields_decl_stage`) so every `decl.fn`/`decl.answer` carries its
-  /// full parameter list, return type, modifiers and parsed R1 expression body,
-  /// every `decl.field` carries its type and initializer, and every
-  /// `decl.event`/`decl.record` carries its field parameters. Parser
-  /// temporaries are reclaimed per declaration so large modules leave only the
-  /// live R1 cell tree in the shared arena. All three modules (`lexer`,
-  /// `parser`, `exprparse`) must already be loaded via `addModule`.
+  /// The R1 tree of @p source, a whole program, as parseProgramToR1 makes it:
+  /// `lexAll`, then `parse_piece` of
+  /// std:compiler:exprparse for one declaration after another, whose members it
+  /// hangs under the declaration around them. A def, field, event or record
+  /// comes with all it holds, and what holds members with its parameters and
+  /// names. Of any other declaration only the kind and the name are kept.
+  /// @p exprMaxCycles is the budget for one piece. The modules `lexer` and
+  /// `exprparse` must be loaded.
   [[nodiscard]] std::expected<zigzag::CellRef, std::string>
   programCells(std::string_view source,
                std::uint64_t exprMaxCycles = 2'000'000);
@@ -247,23 +222,26 @@ public:
   [[nodiscard]] std::vector<MapEntry>
   mapEntries(std::optional<zigzag::CellRef> mapRoot) const;
 
+  /// Reads the text of every code literal under @p root, a tree as programCells
+  /// makes it, and hangs its parameters and its expression under it, the ones
+  /// in its text too. Their places are those in the text after the literal's
+  /// own, "12:4+1:3". Answers how many there are. The modules `lexer` and
+  /// `exprparse` must be loaded.
+  [[nodiscard]] std::expected<std::size_t, std::string>
+  readCode(zigzag::CellRef root);
+
 private:
-  /// invoke() inside an arena mark that is released afterwards — for the
-  /// host loops, whose defs are pure and whose results are rendered values.
-  [[nodiscard]] StageInvoke
-  invokeScoped(std::string_view module, std::string_view def,
-               std::vector<zigzag::vortex::CellValue> args,
-               std::uint64_t maxCycles = 100'000);
+  /// The same for the one literal @p node. An error's place is in its text.
+  [[nodiscard]] std::expected<void, std::string>
+  codeCells(zigzag::CellRef node);
 
-  [[nodiscard]] std::expected<std::pair<std::int64_t, zigzag::CellRef>,
-                              std::string>
+  /// Runs the entry @p def of std:compiler:exprparse on @p tokens, after which
+  /// comes @p end, and answers how many of them it took and its tree.
+  [[nodiscard]] std::expected<std::pair<std::size_t, zigzag::CellRef>,
+                              Diagnostic>
   runExprParseStage(std::string_view def, std::span<const LexToken> tokens,
-                    std::uint64_t maxCycles, bool requireFullConsume,
-                    std::string_view contextLabel);
-
-  [[nodiscard]] std::expected<std::string, StageInvoke>
-  runLineStage(std::string_view module, std::string_view def,
-               std::string_view product, std::size_t chunkLines);
+                    SourceLocation end, std::uint64_t maxCycles,
+                    std::vector<zigzag::vortex::CellValue> more = {});
 
   /// The load-order index of the module declaring @p path, or
   /// modules_.size() when no loaded module matches.
@@ -286,6 +264,8 @@ private:
   /// Parallel to modules_: metas_[i] is module i's MetaRuntime, created
   /// on first invoke of that module's defs.
   std::vector<std::optional<MetaRuntime>> metas_;
+  /// What compileModule() registers code with.
+  std::optional<MetaRuntime> compiler_;
   std::optional<MetaBindSet> baseBinds_;
   bool bindsFailed_{false};
 };

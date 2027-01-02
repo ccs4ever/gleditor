@@ -76,6 +76,40 @@ void VortexVM::keepBodyLocals(const CellRef frame, const CellRef head) {
   }
 }
 
+void VortexVM::restoreCallerVars(const CellRef cursor,
+                                 const std::optional<CellRef> callerVars) {
+  auto &arena       = core_.arena();
+  const auto &dims  = core_.dims();
+  const DimRef vars = dims.vars;
+  // The newest binding of each of the program's variables since the call.
+  std::vector<CellRef> kept;
+  std::unordered_set<std::string_view> names;
+  for (const CellRef var : zigzag::rankAfter(arena, cursor, vars)) {
+    if (var == callerVars) break;
+    if (arena.linked(var, dims.stack, zigzag::Posward) == var &&
+        names.insert(arena.textOf(var)).second)
+      kept.push_back(var);
+  }
+  auto head = callerVars;
+  // Copies, because a choice point inside the call may still hold the rank the
+  // originals stand on.
+  for (const CellRef var : kept | std::views::reverse) {
+    const auto held = arena.linked(var, dims.values, zigzag::Posward);
+    if (!held) continue;
+    const CellRef copy  = arena.makeCell(std::string{arena.textOf(var)});
+    const CellRef value = arena.makeCell();
+    core_.writeValue(value, 0, std::nullopt, core_.render(*held).value());
+    if (const auto origin = core_.originOf(*held))
+      core_.setOrigin(value, *origin);
+    zigzag::expectWritten(
+        arena.link(copy, dims.values, zigzag::Posward, value));
+    zigzag::expectWritten(arena.link(copy, dims.stack, zigzag::Posward, copy));
+    zigzag::expectWritten(arena.link(copy, vars, zigzag::Posward, head));
+    head = copy;
+  }
+  zigzag::expectWritten(arena.link(cursor, vars, zigzag::Posward, head));
+}
+
 void VortexVM::restoreBodyLocals(const CellRef frame) {
   auto &arena      = core_.arena();
   const auto &dims = core_.dims();

@@ -1,471 +1,331 @@
 module std:compiler:lexer
 
-import std:meta
-import std:zigzag as zz
-import std:goal (tab, move, many, match, upto, any, pos)
+import std:goal (upto, many, any, find)
+import std:opcode as vx
 
-// The staged-pipeline contract, re-declared module-locally: same-named
-// event symbols are per-module, and route() dispatches on the percept
-// name — compiler.vagent's orchestrator and this agent meet on
-// "StageRequest"/"StageCompleted" across the directory boundary.
-event StageRequest { stage: Str, module: Str, agent: Str, input: Cell }
-event StageCompleted { stage: Str, product: Cell }
-
+// The lexer stage: one token at a time, over the text from a cursor on.
+// StagedDriver::lexAll moves the cursor and keeps the places. What is a token
+// and what is none follows lexer.cpp, and so do the messages.
+//
+// Two things differ, neither of which a parser can tell. A run of blank lines
+// and comments is one Newline token when a line ends in it, and `?` is of the
+// kind "Scan".
 agent Lexer {
-  var error_msg: Str := ""
-  var cur_line: Int := 1
-  var cur_col: Int := 1
-  var lex_product_text: Str := ""
+  // --- Text ------------------------------------------------------------------
 
-  // Canonical charsets (stdlib-plan §3 rule 3): each reused set is data
-  // held once; single-use sets stay inline literals in the is_* defs.
-  var IDENT_PART_CHARS: Str :=
+  def word_chars(): Str {
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
-  var DIGITS: Str := "0123456789"
-  var HEX_DIGITS: Str := "0123456789abcdefABCDEF"
-
-  // Ambient scan fragments: no subject param — `s ? is_x()` attaches
-  // the frame at the composition site; a bare call fails closed.
-  def is_whitespace(): Int { any(" \t\u{0d}") }
-  def is_newline(): Int { any("\n") }
-  def is_ident_start(): Int {
-    any("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_")
   }
-  def is_ident_part(): Int { any(IDENT_PART_CHARS) }
-  def is_digit(): Int { any(DIGITS) }
-  def is_hex_digit(): Int { any(HEX_DIGITS) }
-
-  // reserved — awaiting 5.2 dispatch
-  def scan_hex_digits(src: Str): Str {
-    src ? (tab(many(HEX_DIGITS)) | "")
+  def word_starts(): Str {
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
   }
+  def digits(): Str { "0123456789" }
+  def hex_digits(): Str { "0123456789abcdefABCDEF" }
 
-  // Scan decimal digits (with `_` separators between digits) from `i`.
-  def scan_dec_end(s: Str, i: Int, n: Int): Int {
-    if i >= n then {
-      n
-    } else {
-      let tail := str_slice(s, i, n)
-      let seg := tail ? (tab(many(DIGITS)) | "")
-      let rlen := str_len(seg)
-      if rlen == 0 then {
-        i
-      } else {
-        let j := i + rlen
-        if j + 1 < n then {
-          if str_slice(s, j, j + 1) == "_" then {
-            if str_slice(s, j + 1, j + 2) ? is_digit() then {
-              scan_dec_end(s, j + 1, n)
-            } else {
-              j
-            }
-          } else {
-            j
-          }
-        } else {
-          j
-        }
-      }
-    }
-  }
-
-  // Scan hex digits (with `_` separators between digits) from `i`.
-  def scan_hex_end(s: Str, i: Int, n: Int): Int {
-    if i >= n then {
-      n
-    } else {
-      let tail := str_slice(s, i, n)
-      let seg := tail ? (tab(many(HEX_DIGITS)) | "")
-      let rlen := str_len(seg)
-      if rlen == 0 then {
-        i
-      } else {
-        let j := i + rlen
-        if j + 1 < n then {
-          if str_slice(s, j, j + 1) == "_" then {
-            if str_slice(s, j + 1, j + 2) ? is_hex_digit() then {
-              scan_hex_end(s, j + 1, n)
-            } else {
-              j
-            }
-          } else {
-            j
-          }
-        } else {
-          j
-        }
-      }
-    }
-  }
-
-  def scan_exponent_end(s: Str, i: Int, n: Int): Int {
-    if i >= n then {
-      i
-    } else {
-      let ch := str_slice(s, i, i + 1)
-      if ch == ("e" | "E") then {
-        let j := if i + 1 < n then {
-          let sgn := str_slice(s, i + 1, i + 2)
-          if sgn == "+" then i + 2 else if sgn == "-" then i + 2 else i + 1
-        } else {
-          i + 1
-        }
-        if j < n then {
-          if str_slice(s, j, j + 1) ? is_digit() then {
-            scan_dec_end(s, j, n)
-          } else {
-            i
-          }
-        } else {
-          i
-        }
-      } else {
-        i
-      }
-    }
-  }
-
-  def is_duration_suffix(suf: Str) {
-    suf == ("ms" | "s" | "min")
-  }
-
-  // Mirror lexer.cpp:171-178: collect the full identifier-part suffix after a
-  // decimal number and consume it only when the entire run is a valid
-  // duration unit (`ms`, `s`, `min`) — so `1s_foo` does not swallow `s`.
-  def scan_duration_end(s: Str, i: Int, n: Int): Int {
-    if i >= n then {
-      i
-    } else {
-      let tail := str_slice(s, i, n)
-      let suf := tail ? (tab(many(IDENT_PART_CHARS)) | "")
-      if is_duration_suffix(suf) then {
-        i + str_len(suf)
-      } else {
-        i
-      }
-    }
-  }
-
-  def scan_number(rest: Str): Str {
-    let n := str_len(rest)
-    let p2 := if n >= 2 then str_slice(rest, 0, 2) else ""
-    if p2 == ("0x" | "0X") then {
-      if n >= 3 then {
-        if str_slice(rest, 2, 3) ? is_hex_digit() then {
-          str_slice(rest, 0, scan_hex_end(rest, 2, n))
-        } else {
-          str_slice(rest, 0, scan_dec_end(rest, 0, n))
-        }
-      } else {
-        str_slice(rest, 0, scan_dec_end(rest, 0, n))
-      }
-    } else {
-      let i1 := scan_dec_end(rest, 0, n)
-      let i2 := if i1 + 1 < n then {
-        if str_slice(rest, i1, i1 + 1) == "." then {
-          if str_slice(rest, i1 + 1, i1 + 2) ? is_digit() then {
-            scan_dec_end(rest, i1 + 1, n)
-          } else {
-            i1
-          }
-        } else {
-          i1
-        }
-      } else {
-        i1
-      }
-      let i3 := scan_exponent_end(rest, i2, n)
-      let i4 := scan_duration_end(rest, i3, n)
-      str_slice(rest, 0, i4)
-    }
-  }
-
-  def number_kind(tok: Str): Str {
-    let n := str_len(tok)
-    let p2 := if n >= 2 then str_slice(tok, 0, 2) else ""
-    if p2 == ("0x" | "0X") then {
-      "Integer"
-    } else {
-      let tail1 := if n >= 1 then str_slice(tok, n - 1, n) else ""
-      let tail3 := if n >= 3 then str_slice(tok, n - 3, n) else ""
-      if tail1 == "s" | tail3 == "min" then {
-        "Duration"
-      } else {
-        let pre := tok ? (tab(upto(".eE")) | tok)
-        if str_len(pre) < n then "Float" else "Integer"
-      }
-    }
-  }
-
-  def qmark_kind(rest: Str, next2: Str): Str {
-    if next2 == "??" then {
-      "DoubleQuestion"
-    } else if next2 == "?." then {
-      "QuestionDot"
-    } else if str_len(rest) >= 2 then {
-      if str_slice(rest, 1, 2) ? is_ident_start() then "LogicVariable" else "Scan"
-    } else {
-      "Scan"
-    }
-  }
-
-  def qmark_text(rest: Str, next2: Str): Str {
-    if next2 == "??" then {
-      "??"
-    } else if next2 == "?." then {
-      "?."
-    } else if str_len(rest) >= 2 then {
-      if str_slice(rest, 1, 2) ? is_ident_start() then {
-        let tail := str_slice(rest, 1, str_len(rest))
-        "?" ++ (tail ? (tab(many(IDENT_PART_CHARS)) | ""))
-      } else {
-        "?"
-      }
-    } else {
-      "?"
-    }
-  }
-
-  def at_kind(rest: Str): Str {
-    if str_len(rest) >= 2 then {
-      if str_slice(rest, 1, 2) ? is_ident_part() then "MicroVersion" else "At"
-    } else {
-      "At"
-    }
-  }
-
-  def at_text(rest: Str): Str {
-    if str_len(rest) >= 2 then {
-      if str_slice(rest, 1, 2) ? is_ident_part() then {
-        let tail := str_slice(rest, 1, str_len(rest))
-        "@" ++ (tail ? (tab(many(IDENT_PART_CHARS)) | ""))
-      } else {
-        "@"
-      }
-    } else {
-      "@"
-    }
-  }
-
-  // The 65-word isReservedWord oracle (token.cpp:9–73) — the stale
-  // 30-disjunct table omitted goal/predicate/believe/for/in/with and
-  // the decl keywords; match keeps the dispatch deterministic.
-  def is_keyword(w: Str) {
-    w == ("achieve" | "adopt" | "agent" | "answer" | "ask" |
-          "await" | "behavior" | "believe" | "believes" | "by" |
-          "capacity" | "case" | "consume" | "default" | "def" | "do" |
-          "drop" | "effect" | "else" | "emit" | "event" | "extends" |
-          "fail" | "findall" | "for" | "forget" | "goal" | "if" |
-          "implements" | "import" | "in" | "install" | "key" | "let" |
-          "Map" | "match" | "mount" | "native" | "none" | "not" |
-          "on" | "plan" | "predicate" | "question" | "record" |
-          "return" | "revise" | "self" | "skill" | "spawn" | "stop" |
-          "tell" | "terminate" | "then" | "to" | "uninstall" |
-          "unmount" | "untell" | "uses" | "var" | "where" | "while" |
-          "with" | "within" | "yield")
-  }
-
-  def punct_kind(c: Str, rest: Str, next2: Str, next3: Str): Str {
-    match c with {
-      "\"" => "String"
-      "(" => "OpenParen"
-      ")" => "CloseParen"
-      "[" => "OpenBracket"
-      "]" => "CloseBracket"
-      "{" => "OpenBrace"
-      "}" => "CloseBrace"
-      "," => "Comma"
-      ":" => if next2 == ":=" then "Assign" else "Colon"
-      ";" => "Semicolon"
-      "." => if next3 == "..." then "Ellipsis" else if next2 == ".." then "DotDot" else "Dot"
-      "+" => if next2 == "++" then "Concat" else "Plus"
-      "-" => if next2 == "->" then "Arrow" else "Minus"
-      "*" => "Star"
-      "/" => "Slash"
-      "%" => "Percent"
-      "=" => if next2 == "==" then "Equal" else if next2 == "=>" then "FatArrow" else "Assign"
-      "!" => if next2 == "!=" then "NotEqual" else "Bang"
-      "<" => if next2 == "<=" then "LessEqual" else if next2 == "<-" then "RevAssign" else "Less"
-      ">" => if next2 == ">=" then "GreaterEqual" else "Greater"
-      "&" => "Ampersand"
-      "|" => "Alternation"
-      "?" => qmark_kind(rest, next2)
-      "@" => at_kind(rest)
-      _ => "Unknown"
-    }
-  }
-
-  def punct_text(c: Str, rest: Str, next2: Str, next3: Str): Str {
-    match c with {
-      ":" => if next2 == ":=" then ":=" else ":"
-      "." => if next3 == "..." then "..." else if next2 == ".." then ".." else "."
-      "+" => if next2 == "++" then "++" else "+"
-      "-" => if next2 == "->" then "->" else "-"
-      "=" => if next2 == "==" then "==" else if next2 == "=>" then "=>" else "="
-      "!" => if next2 == "!=" then "!=" else "!"
-      "<" => if next2 == "<=" then "<=" else if next2 == "<-" then "<-" else "<"
-      ">" => if next2 == ">=" then ">=" else ">"
-      "?" => qmark_text(rest, next2)
-      "@" => at_text(rest)
-      _ => c
-    }
-  }
-
-  def next_token_kind(src: Str, p: Int, len: Int): Str {
-    if p >= len then {
-      "EOF"
-    } else {
-      let rest := str_slice(src, p, len)
-      let c := str_slice(rest, 0, 1)
-      if c == "\n" then {
-        "Newline"
-      } else if c ? is_ident_start() then {
-        let id := rest ? (tab(many(IDENT_PART_CHARS)) | "")
-        if is_keyword(id) then "Keyword" else "Identifier"
-      } else if c ? is_digit() then {
-        number_kind(scan_number(rest))
-      } else {
-        let rlen := str_len(rest)
-        let next2 := if rlen >= 2 then str_slice(rest, 0, 2) else rest
-        let next3 := if rlen >= 3 then str_slice(rest, 0, 3) else rest
-        punct_kind(c, rest, next2, next3)
-      }
-    }
-  }
-
-  // Index of the closing quote in `s` (the text after the opener),
-  // stepping over backslash escapes; n when the literal is unterminated.
-  def string_close(s: Str, i: Int, n: Int): Int {
-    if i >= n then {
-      n
-    } else {
-      let c := str_slice(s, i, i + 1)
-      if c == "\"" then {
-        i
-      } else if c == "\\" then {
-        string_close(s, i + 2, n)
-      } else {
-        string_close(s, i + 1, n)
-      }
-    }
-  }
-
-  // A string literal's full source text, quotes included — without
-  // this the interior shatters into identifier/punctuation tokens.
-  // `\"` and `\\` escapes are stepped over. An unterminated literal
-  // runs to end-of-input.
-  def string_literal_text(rest: Str): Str {
-    let inner := str_slice(rest, 1, str_len(rest))
-    let n := str_len(inner)
-    let close := string_close(inner, 0, n)
-    if close < n then {
-      "\"" ++ str_slice(inner, 0, close) ++ "\""
-    } else {
-      "\"" ++ inner
-    }
-  }
-
-  def next_token_text(src: Str, p: Int, len: Int): Str {
-    if p >= len then {
-      ""
-    } else {
-      let rest := str_slice(src, p, len)
-      let c := str_slice(rest, 0, 1)
-      if c == "\n" then {
-        "\n"
-      } else if c == "\"" then {
-        string_literal_text(rest)
-      } else if c ? is_ident_start() then {
-        rest ? (tab(many(IDENT_PART_CHARS)) | "")
-      } else if c ? is_digit() then {
-        scan_number(rest)
-      } else {
-        let rlen := str_len(rest)
-        let next2 := if rlen >= 2 then str_slice(rest, 0, 2) else rest
-        let next3 := if rlen >= 3 then str_slice(rest, 0, 3) else rest
-        punct_text(c, rest, next2, next3)
-      }
-    }
-  }
-
-  def skip_whitespace_and_comments(src: Str, p: Int, len: Int): Int {
-    if p >= len then {
-      p
-    } else {
-      let rest := str_slice(src, p, len)
-      let c := str_slice(rest, 0, 1)
-      // `//` is the C++ lexer's line comment; the slice stays inside the
-      // text because StrSlice backtracks past the end.
-      let two := if str_len(rest) >= 2 then str_slice(rest, 0, 2) else ""
-      if c ? is_whitespace() then {
-        skip_whitespace_and_comments(src, p + 1, len)
-      } else if c == "#" | two == "//" then {
-        let line_rest := rest ? (tab(upto("\n")) | "")
-        if str_len(line_rest) > 0 then {
-          skip_whitespace_and_comments(src, p + str_len(line_rest), len)
-        } else {
-          len
-        }
-      } else {
-        p
-      }
-    }
-  }
-
-  // The real lex stage: lex_from walks the position like the host
-  // driver's lexAll loop — skip whitespace/comments, read kind and
-  // text, advance — accumulating "kind\ttext\n" lines. The product
-  // cell's text is that serialization; parse consumes the same
-  // format. Recursion is per token, so deep sources recurse deep —
-  // the same shape skip_whitespace_and_comments already takes per
+  // What ends the plain part of a string: a quote, a backslash or a control
   // character.
-  def lex_from(src: Str, pos: Int, len: Int, acc: Str): Str {
-    let p := skip_whitespace_and_comments(src, pos, len)
-    if p >= len then {
-      acc
-    } else {
-      let kind := next_token_kind(src, p, len)
-      let text := next_token_text(src, p, len)
-      // Newline serializes as "Newline\t\n" — kind and tab but no text
-      // field. Emitting the raw "\n" text would double the record's
-      // terminator and leave a phantom blank line for every EOL.
-      let rec := if kind == "Newline" then {
-        "Newline\t\n"
-      } else {
-        kind ++ "\t" ++ text ++ "\n"
-      }
-      lex_from(src, p + str_len(text), len, acc ++ rec)
+  def string_stops(): Str {
+    "\"\\\u{00}\u{01}\u{02}\u{03}\u{04}\u{05}\u{06}\u{07}\u{08}\t\n\u{0b}\u{0c}\u{0d}\u{0e}\u{0f}\u{10}\u{11}\u{12}\u{13}\u{14}\u{15}\u{16}\u{17}\u{18}\u{19}\u{1a}\u{1b}\u{1c}\u{1d}\u{1e}\u{1f}"
+  }
+
+  // The character at `i`, or "" past the end.
+  def at(s: Str, i: Int): Str { str_slice(s, i, i + 1) | "" }
+
+  def from(s: Str, i: Int): Str { str_slice(s, i, str_len(s)) | "" }
+
+  // How many characters of `set` s starts with.
+  def run_of(s: Str, set: Str): Int { (s ? many(set)) - 1 | 0 }
+
+  // How many characters of s come before the first of `set`.
+  def run_to(s: Str, set: Str): Int { (s ? upto(set)) - 1 | str_len(s) }
+
+  // Whether `c`, which may be "", is one of `set`.
+  def one_of(c: Str, set: Str) { c ? any(set) }
+
+  // --- A token ---------------------------------------------------------------
+
+  // The first token of `src`: its kind, where it ends, and its text, which is
+  // what stands before that end. `after` is the kind of the token before it.
+  // For "EOF" and "Newline" the text is what ends no line but follows it. For
+  // "Error" it says what is wrong, and the end is where.
+  def next_token(src: Str, after: Str): (Str, Int, Str) {
+    let w := (src ? many(" \t\n\u{0b}\u{0c}\u{0d}")) - 1 | 0
+    let p := if str_slice(src, w, w + 1) == "/" then layout_end(src, w) else w
+    if p == 0 then token_at(src, 0, after)
+    else {
+      let gap := str_slice(src, 0, p)
+      if gap ? upto("\n\u{0d}") then
+        ("Newline", p, from(gap, run_to(gap, "\n\u{0d}")))
+      else token_at(str_slice(src, p, str_len(src)) | "", p, after)
     }
   }
 
-  // lex_all takes the product Cell, not its text: member-call args
-  // reach spine defs through the type-blind slot channel (a Str lands
-  // as its int64 referent), while Cell args carry the referent a Cell
-  // param wants. text_of inside keeps `t` a meta-verb let — the only
-  // let kind a spine body binds — and str_len(t) rides the member
-  // call's compound-arg subfrag channel.
-  def lex_all(c: Cell): Cell {
-    let t := zz.text_of(c)
-    let acc := lex_from(t, 0, str_len(t), "")
-    let cell := zz.make_cell(acc ++ "")
-    cell
+  // The end of the spaces, line ends and comments from `i` on. A comment that
+  // does not end stops it.
+  def layout_end(s: Str, i: Int): Int {
+    let p := i + run_of(from(s, i), " \t\n\u{0b}\u{0c}\u{0d}")
+    if at(s, p) == "/" then {
+      let c := at(s, p + 1)
+      if c == "/" then layout_end(s, p + run_to(from(s, p), "\n\u{0d}"))
+      else if c == "*" then {
+        let q := (from(s, p + 2) ? find("*/")) + p + 3 | 0
+        if q == 0 then p else layout_end(s, q)
+      } else p
+    } else p
   }
 
-  // Stage-entry: the lex stage's real body — hand the input cell to
-  // lex_all and return the token-stream cell as the product.
-  // lex_product_text keeps the serialized stream on the agent record
-  // so a driver can audit what the stage produced.
-  def run_stage(c: Cell): Cell {
-    let anchor := agent_cell()
-    let r := lex_all(c)
-    r
+  // This, `word` and `kind_in` run for nearly every token, so they say what
+  // `run_of`, `at` and the sets say without a call.
+  def token_at(s: Str, p: Int, after: Str): (Str, Int, Str) {
+    let w :=
+      (s ? many("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789")) - 1 | 0
+    let c := str_slice(s, 0, 1) | ""
+    if w > 0 then {
+      if c ? any("0123456789") then number(s, p, w) else word(s, p, w, after)
+    } else if c == "\"" then string_from(s, p, 0, 1)
+    else if c == "" then ("EOF", p, "")
+    else punct(s, p, c, at(s, 1), after)
   }
 
-  on StageRequest as a where a.agent == "Lexer" {
-    let st := a.stage
-    let src := a.input
-    let product := run_stage(src)
-    lex_product_text := zz.text_of(product)
-    emit StageCompleted{stage: st, product: product}
+  // The first `n` characters of `s`, which starts at `p`, as a token.
+  def token(kind: Str, s: Str, p: Int, n: Int): (Str, Int, Str) {
+    (kind, p + n, str_slice(s, 0, n))
+  }
+
+  def wrong(p: Int, what: Str): (Str, Int, Str) { ("Error", p, what) }
+
+  // --- Words -----------------------------------------------------------------
+
+  def word(s: Str, p: Int, w: Int, after: Str): (Str, Int, Str) {
+    let text := str_slice(s, 0, w)
+    let c := str_slice(s, w, w + 1) | ""
+    let kind := if is_keyword(text) then "Keyword" else "Identifier"
+    if c == "\"" & kind == "Identifier" then string_from(s, p, w, w + 1)
+    else if c == "." & text == "d" & after != "Dot" & names_end(s, 1) > 1 then
+      token("Dimension", s, p, names_end(s, 1))
+    else (kind, p + w, text)
+  }
+
+  // token.cpp's isReservedWord.
+  def is_keyword(text: Str) {
+    " achieve adopt agent answer ask await behavior believe believes by capacity case consume default def do drop effect else emit event extends fail findall for forget goal if implements import in install key let Map match mount native none not on plan predicate question record return revise self skill spawn stop tell terminate then to uninstall unmount untell uses var where while with within yield "
+      ? find(" " ++ text ++ " ")
+  }
+
+  // The end of the `.name`s from `i` on: `d.a.b` is one dimension.
+  def names_end(s: Str, i: Int): Int {
+    if at(s, i) == "." then {
+      let w := run_of(from(s, i + 1), word_chars())
+      if w > 0 then names_end(s, i + 1 + w) else i
+    } else i
+  }
+
+  // --- Numbers ---------------------------------------------------------------
+
+  def number(s: Str, p: Int, w: Int): (Str, Int, Str) {
+    let n := run_of(s, digits())
+    if n == w & n < 19 & at(s, n) != "." then token("Integer", s, p, n)
+    else if at(s, 1) == ("x" | "X") & at(s, 0) == "0" then {
+      let e := digits_end(s, 2, hex_digits())
+      if e == 2 then wrong(p + 2, "expected a digit in numeric literal")
+      else if e < 0 then lone_separator(p, e)
+      else if run_of(from(s, e), word_chars()) > 0 then
+        wrong(p, "invalid numeric literal suffix")
+      else if hex_fits(without_zeros(plain(str_slice(s, 2, e)))) then
+        token("Integer", s, p, e)
+      else wrong(p, "integer literal is out of range")
+    } else {
+      let e := digits_end(s, 0, digits())
+      if e < 0 then lone_separator(p, e)
+      else if at(s, e) == "." & one_of(at(s, e + 1), digits()) then {
+        let f := digits_end(s, e + 1, digits())
+        if f < 0 then lone_separator(p, f) else exponent(s, p, f, 1)
+      } else exponent(s, p, e, 0)
+    }
+  }
+
+  // The end of the digits from `i` on, with a `_` between any two. For one that
+  // is not between two it is its place, less than 0.
+  def digits_end(s: Str, i: Int, set: Str): Int {
+    let e := i + run_of(from(s, i), set)
+    if e > i & at(s, e) == "_" then {
+      if one_of(at(s, e + 1), set) then digits_end(s, e + 1, set) else -1 - e
+    } else e
+  }
+
+  def lone_separator(p: Int, e: Int): (Str, Int, Str) {
+    wrong(p - 1 - e, "numeric separators must occur between digits")
+  }
+
+  def exponent(s: Str, p: Int, i: Int, floating: Int): (Str, Int, Str) {
+    if at(s, i) == ("e" | "E") then {
+      let from_ := if at(s, i + 1) == ("+" | "-") then i + 2 else i + 1
+      let e := digits_end(s, from_, digits())
+      if e == from_ then
+        wrong(p + from_, "expected a digit in numeric literal")
+      else if e < 0 then lone_separator(p, e)
+      else unit(s, p, e, 1)
+    } else unit(s, p, i, floating)
+  }
+
+  // The number that ends at `e`, and the unit of time after it.
+  def unit(s: Str, p: Int, e: Int, floating: Int): (Str, Int, Str) {
+    let n := run_of(from(s, e), word_chars())
+    let name := str_slice(s, e, e + n)
+    let text := plain(str_slice(s, 0, e))
+    if n > 0 & not name == ("ms" | "s" | "min") then
+      wrong(p, "invalid numeric literal suffix")
+    else if floating == 1 & not vx.float_of(text) then
+      wrong(p, "floating literal is out of range")
+    else if floating == 0 & not int_fits(text) then
+      wrong(p, "integer literal is out of range")
+    else token(if n > 0 then "Duration"
+               else if floating == 1 then "Float" else "Integer", s, p, e + n)
+  }
+
+  // Without its `_`s.
+  def plain(s: Str): Str {
+    let n := run_to(s, "_")
+    if n == str_len(s) then s else str_slice(s, 0, n) ++ plain(from(s, n + 1))
+  }
+
+  def without_zeros(s: Str): Str { from(s, run_of(s, "0")) }
+
+  // The largest Int, and one more, of which `-` makes the smallest.
+  def int_fits(s: Str) {
+    str_to_int(s) >= 0 & 1 | without_zeros(s) == "9223372036854775808" & 1
+  }
+
+  def hex_fits(s: Str) {
+    str_len(s) < 16 & 1 | s == "8000000000000000" & 1 |
+      str_len(s) == 16 & one_of(at(s, 0), "1234567")
+  }
+
+  // --- Strings ---------------------------------------------------------------
+
+  // The string whose quote is at `open`, behind the word that tells its
+  // language, if any. `i` is how far it has been read.
+  def string_from(s: Str, p: Int, open: Int, i: Int): (Str, Int, Str) {
+    let e := i + run_to(from(s, i), string_stops())
+    let c := at(s, e)
+    if c == "\"" then
+      token(if open == 0 then "String" else "PrefixedString", s, p, e + 1)
+    else if c == "" then wrong(p + open, "unterminated string literal")
+    else if c != "\\" then
+      wrong(p + e, "unescaped control character in string")
+    else {
+      let what := at(s, e + 1)
+      if what == ("n" | "t" | "\"" | "\\") then string_from(s, p, open, e + 2)
+      else if what == "" then wrong(p + open, "unterminated string literal")
+      else if what != "u" then wrong(p + e, "unknown string escape")
+      else if at(s, e + 2) != "{" then
+        wrong(p + e, "Unicode escape requires '{'")
+      else {
+        let n := run_of(from(s, e + 3), hex_digits())
+        if n > 6 then wrong(p + e, "Unicode escape has too many digits")
+        else if n == 0 & 1 | at(s, e + 3 + n) != "}" & 1 then
+          wrong(p + e, "invalid Unicode escape")
+        else if not is_scalar(without_zeros(str_slice(s, e + 3, e + 3 + n)))
+          then wrong(p + e, "Unicode escape is not a scalar value")
+        else string_from(s, p, open, e + 4 + n)
+      }
+    }
+  }
+
+  // Whether the hex digits `s` name a character: up to 10ffff, and none of
+  // d800 to dfff.
+  def is_scalar(s: Str) {
+    let n := str_len(s)
+    n < 4 | n == 5 | n == 6 & str_slice(s, 0, 2) == "10" & n |
+      n == 4 & not (one_of(at(s, 0), "dD") &
+                    one_of(at(s, 1), "89abcdefABCDEF")) & n
+  }
+
+  // --- Marks -----------------------------------------------------------------
+
+  def punct(s: Str, p: Int, c: Str, d1: Str, after: Str): (Str, Int, Str) {
+    let two := if one_of(d1, "=+>.-?") then kind_in(pairs(), c ++ d1) else ""
+    if c == ("+" | "-" | "~") & d1 == "d" & after != "Dot" &
+       names_end(s, 2) > 2 then token("Dimension", s, p, names_end(s, 2))
+    else if c == "?" & one_of(d1, word_starts()) then
+      token("LogicVariable", s, p, 1 + run_of(from(s, 1), word_chars()))
+    else if c == "@" & one_of(d1, word_chars()) then {
+      let n := run_of(from(s, 1), word_chars())
+      version(p, n, str_slice(s, 1, 1 + n))
+    } else if two == "DotDot" & at(s, 2) == "." then token("Ellipsis", s, p, 3)
+    else if two != "" then token(two, s, p, 2)
+    else {
+      let one := kind_in(marks(), c)
+      if one == "" then wrong(p, no_mark(c))
+      else if c == ("|" | "&") & d1 == c | c ++ d1 == "/*" then
+        wrong(p, no_mark(c))
+      else token(one, s, p, 1)
+    }
+  }
+
+  // Each mark, with the name of its kind behind it.
+  def pairs(): Str {
+    " :=Assign ++Concat ==Equal =>FatArrow ..DotDot !=NotEqual <=LessEqual >=GreaterEqual <-RevAssign ??DoubleQuestion ?.QuestionDot "
+  }
+  def marks(): Str {
+    " (OpenParen )CloseParen ,Comma :Colon .Dot {OpenBrace }CloseBrace +Plus -Minus |Alternation &Ampersand <Less >Greater [OpenBracket ]CloseBracket ;Semicolon *Star /Slash %Percent !Bang ?Scan @At "
+  }
+
+  // The name that `table` has behind `mark`, or "".
+  def kind_in(table: Str, mark: Str): Str {
+    let i := table ? find(" " ++ mark) | 0
+    if i == 0 then "" else {
+      let name := str_slice(table, i + str_len(mark), str_len(table))
+      str_slice(name, 0, (name ? upto(" ")) - 1)
+    }
+  }
+
+  // Why `c` is no mark, or not here.
+  def no_mark(c: Str): Str {
+    match c with {
+      "=" => "equality is spelled '=='"
+      "|" => "use '|' or '++', not '||'"
+      "&" => "conjunction is spelled '&'"
+      "$" => "'$' names are reserved for agent state"
+      "/" => "unterminated block comment"
+      _ => "unexpected character in source"
+    }
+  }
+
+  // --- Versions --------------------------------------------------------------
+
+  // `@HEAD`, or a microversion in the form that names it: `@A01b2` is `@a1b2`.
+  def version(p: Int, n: Int, text: Str): (Str, Int, Str) {
+    if text == ("HEAD" | "head") then ("MicroVersion", p + 1 + n, "@" ++ text)
+    else {
+      let id := if text == "0" then "0" else segments(text, 0) | ""
+      if id == "" then
+        wrong(p, "Invalid MicroVersion literal syntax: '@" ++ text ++ "'")
+      else ("MicroVersion", p + 1 + n, "@" ++ id)
+    }
+  }
+
+  // MicroversionId::parse: letters and a number each, where only the first may
+  // want the letters. Fails for what is none.
+  def segments(s: Str, count: Int): Str {
+    if s == "" then "" else {
+      let w := run_of(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+      let n := run_of(from(s, w), digits())
+      let digits_ := str_slice(s, w, w + n)
+      if w <= 6 & (w > 0 & 1 | count == 0 & 1) & str_to_int(digits_) > 0 &
+         str_to_int(digits_) <= 4294967295 then
+        lower(str_slice(s, 0, w)) ++ without_zeros(digits_) ++
+          segments(from(s, w + n), count + 1)
+      else fail
+    }
+  }
+
+  def lower(s: Str): Str {
+    if s == "" then "" else {
+      let i := ("ABCDEFGHIJKLMNOPQRSTUVWXYZ" ? upto(at(s, 0))) - 1 | -1
+      (if i < 0 then at(s, 0)
+       else str_slice("abcdefghijklmnopqrstuvwxyz", i, i + 1)) ++
+        lower(from(s, 1))
+    }
   }
 }

@@ -677,11 +677,6 @@ agent MetaUser {
 
   const auto record = finalizeProgramImage(h.compiler);
   ASSERT_TRUE(record.has_value());
-  const auto floor =
-      h.fieldValue(*record, fragmentRecordDims(h.core).imageFloor);
-  ASSERT_TRUE(floor);
-  EXPECT_EQ(h.arena.asInt64(*floor).value_or(-1),
-            static_cast<std::int64_t>(h.compiler.imageFloor()));
   const auto opsHead =
       h.fieldValue(*record, fragmentRecordDims(h.core).imageOps);
   ASSERT_TRUE(opsHead);

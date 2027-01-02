@@ -184,14 +184,14 @@ struct FragmentBodyRequest {
   // map carries alias → field so the find hop names the field, not
   // the alias.
   const std::map<std::string, std::string, std::less<>> *capFieldNames{};
-  // Each statement of the body keeps what it did when a later one fails.
-  bool stepwise{false};
   // §5.2's spine-let frame — set only when this body is one +d.step
   // scalar segment of a spine body: `bindings` is the body's accumulated
   // let table (inherited reads merge into `bindings`; this segment's own
-  // top-level lets append when `exportLets`), and the shared cells join
-  // `temps_` so the caller-save spill still covers them.
+  // top-level lets append when `exportLets`), and the shared cells are
+  // written where the frame says.
   const SpineFrame *spine{};
+  // Each statement of the body keeps what it did when a later one fails.
+  bool stepwise{false};
 };
 
 // First Vortex-lowering iteration: scalar literals/typed bindings, arithmetic,
@@ -264,12 +264,10 @@ public:
 
   // The program-image bookkeeping §6.6's programRef record reads: ops
   // minted in mint order (the canonical post-fold positions for a
-  // linearly-appended session image) plus the emission floor — the arena
-  // cell count before this compiler's first emission.
+  // linearly-appended session image).
   [[nodiscard]] const std::vector<zigzag::CellRef> &programOps() const {
     return programOps_;
   }
-  [[nodiscard]] std::size_t imageFloor() const { return imageFloor_; }
   [[nodiscard]] zigzag::vortex::VortexCore &core() const { return core_; }
 
   // Emission bookkeeping the compiler.cpp Emitter and fragment.cpp
@@ -281,32 +279,13 @@ public:
   std::optional<zigzag::vortex::ShapeFrames> &shapeFrames() {
     return shapeFrames_;
   }
-  void noteEmissionStart() {
-    if (!imageFloorSet_) {
-      imageFloor_    = core_.arena().cellCount();
-      imageFloorSet_ = true;
-    }
-  }
 
 private:
-  /// The cells that code writes: every op's outputs, and the ones it writes
-  /// the content of, which have to be there.
-  struct ReachedCells {
-    std::vector<zigzag::CellRef> written;
-    std::vector<zigzag::CellRef> opened;
-  };
-  /// The cells of every op the code at @p entry can reach, through the defs it
-  /// calls as well, which it readies to run in a frame. The refusal says why
-  /// they are not known.
-  std::expected<ReachedCells, std::string> reachedCells(zigzag::CellRef entry);
-
   zigzag::vortex::VortexCore &core_;
   zigzag::vortex::VortexVM &vm_;
   ScalarCompilerLimits limits_;
   std::vector<zigzag::CellRef> programOps_;
   std::optional<zigzag::vortex::ShapeFrames> shapeFrames_;
-  std::size_t imageFloor_{0};
-  bool imageFloorSet_{false};
 };
 
 } // namespace xanadu::vagent

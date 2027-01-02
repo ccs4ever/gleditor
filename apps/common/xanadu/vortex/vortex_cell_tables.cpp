@@ -213,8 +213,11 @@ VortexVM *VortexVM::pruneAssemblyState() {
     } else if constexpr (isCellSet<Table>) {
       std::erase_if(table, gone);
     } else if constexpr (CellKeyedMap<Table>) {
-      std::erase_if(table,
-                    [&](const auto &entry) { return gone(entry.first); });
+      const auto stale = [&](const auto &entry) { return gone(entry.first); };
+      if constexpr (requires { table.eraseIf(stale); })
+        table.eraseIf(stale);
+      else
+        std::erase_if(table, stale);
     }
     // The resume values are keyed by token id; pruneResumeState drops those
     // whose token cell is gone.
@@ -259,7 +262,7 @@ VortexVM *VortexVM::rekeyAfterReclaim(const Reclaimed &reclaimed) {
   auto memoizedOps         = renamedMap(memoizedOps_, rename, keep);
   auto cursorPC            = renamedMap(cursorPC_, rename, cell);
   auto cellReferences      = renamedMap(cellReferences_, rename, cell);
-  auto valueReferenceSlots = renamedSet(valueReferenceSlots_, rename);
+  auto valueReferenceSlots = renamedMap(valueReferenceSlots_, rename, keep);
   auto streams             = renamedMap(
       streams_, rename, [&](std::shared_ptr<std::vector<CellRef>> &payload) {
         if (!payload) return true;

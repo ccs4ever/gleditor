@@ -1,20 +1,30 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "common/xanadu/vagent/frontend.hpp"
 #include "common/xanadu/vagent/inlang_parser.hpp"
+#include "common/xanadu/vagent/lexer.hpp"
+#include "common/xanadu/vagent/parser.hpp"
 #include "common/xanadu/vagent/r1_ast.hpp"
+#include "common/xanadu/vagent/records.hpp"
 #include "common/xanadu/vagent/staged_driver.hpp"
 #include "common/xanadu/vagent/token.hpp"
 #include "common/xanadu/vortex/vortex_core.hpp"
 #include "common/xanadu/zigzag/arena_manifold.hpp"
+#include "common/xanadu/zigzag/cell_views.hpp"
 #include "common/xanadu/zigzag/dim_vector.hpp"
 
 namespace {
@@ -71,14 +81,13 @@ TEST(VAgentInlangFrontendTest, ParseProgramToR1Module) {
 }
 
 TEST(VAgentInlangFrontendTest, StdlibPassModulesStayDiagnosticsClean) {
-  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the twelve
+  // P1 gate (design/vagent-stdlib-refactoring-plan.md §8): the
   // std:compiler pass modules must stay diagnostics-clean through the
   // C++ frontend and parse to R1 through the in-language bridge — the
   // baseline every WS1–WS4 phase is measured against. std:agent modules
   // (mind, arbitration) are covered by VAgentCognitiveTest.
   static const char *kModules[] = {
-      "ast",    "checker",  "compiler", "coordinator", "decls",   "emitter",
-      "expand", "fragment", "lexer",    "parser",      "resolve", "exprparse",
+      "ast", "checker", "expr_emitter", "exprparse", "lexer", "program",
   };
   for (const char *name : kModules) {
     const std::string path =
@@ -101,74 +110,6 @@ TEST(VAgentInlangFrontendTest, StdlibPassModulesStayDiagnosticsClean) {
     auto r1 = parseProgramToR1(arena, core, source);
     ASSERT_TRUE(r1.has_value()) << path << ": " << r1.error();
     EXPECT_TRUE(arena.contains(*r1));
-  }
-}
-
-TEST(VAgentInlangFrontendTest,
-     StagedDriverDeclSkeletonMatchesCppAcrossAllCompilerModules) {
-  StagedDriver driver;
-  const auto read = [](const char *name) {
-    std::ifstream input(std::string("apps/common/xanadu/vagent/stdlib/") +
-                        name + ".vagent");
-    std::stringstream buffer;
-    buffer << input.rdbuf();
-    return buffer.str();
-  };
-  for (const char *name : {"lexer", "parser"}) {
-    auto modRes = driver.addModule(read(name));
-    if (!modRes) {
-      std::string detail;
-      for (const auto &d : modRes.error()) detail += formatDiagnostic(d) + '\n';
-      FAIL() << name << ":\n" << detail;
-    }
-  }
-
-  auto &ctx        = driver.context();
-  const auto &dims = ctx.core.dims();
-  const std::function<void(zigzag::CellRef, int, std::vector<std::string> &)>
-      walk = [&](zigzag::CellRef node, int depth,
-                 std::vector<std::string> &out) {
-        const auto kind = ctx.arena.textOf(node);
-        const bool keep =
-            kind == "program" || kind == "import" || kind.starts_with("decl.");
-        if (keep) {
-          const auto name = ctx.arena.linked(node, dims.name, zigzag::Posward);
-          out.push_back(std::to_string(depth) + " " + kind + " " +
-                        (name ? ctx.arena.textOf(*name) : std::string{}));
-        }
-        if (!keep) return;
-        for (auto child = ctx.arena.linked(node, dims.grab, zigzag::Posward);
-             child;
-             child = ctx.arena.linked(*child, dims.step, zigzag::Posward))
-          walk(*child, depth + 1, out);
-      };
-
-  for (const char *module :
-       {"ast", "expand", "resolve", "checker", "lexer", "parser", "fragment",
-        "decls", "emitter", "expr_emitter", "exprparse", "compiler",
-        "coordinator"}) {
-    SCOPED_TRACE(module);
-    const std::string source = read(module);
-    const auto cpp           = parseProgramToR1(ctx.arena, ctx.core, source);
-    ASSERT_TRUE(cpp) << cpp.error();
-
-    const auto tokens = driver.lexAll(source);
-    ASSERT_TRUE(tokens) << tokens.error().detail;
-    const auto parsed = driver.parseAll(*tokens);
-    ASSERT_TRUE(parsed) << parsed.error().detail;
-    const auto cells = driver.astProduct(*parsed);
-    ASSERT_TRUE(cells) << cells.error();
-
-    std::vector<std::string> want, got;
-    walk(*cpp, 0, want);
-    walk(*cells, 0, got);
-    ASSERT_FALSE(got.empty());
-    std::size_t at = 0;
-    while (at < got.size() && at < want.size() && got[at] == want[at]) ++at;
-    EXPECT_TRUE(got == want)
-        << "first difference at " << at << ": got "
-        << (at < got.size() ? got[at] : "<end>") << " / want "
-        << (at < want.size() ? want[at] : "<end>");
   }
 }
 
@@ -202,6 +143,7 @@ TEST(VAgentInlangFrontendTest,
                            ctx.arena.textOf(node) + " " +
                            (name ? ctx.arena.textOf(*name) : std::string{});
         if (type) line += " :" + ctx.arena.textOf(*type);
+        line += " @" + placeOf(ctx.arena, ctx.core, node);
         out.push_back(std::move(line));
         for (auto child = ctx.arena.linked(node, dims.grab, zigzag::Posward);
              child;
@@ -303,6 +245,11 @@ TEST(VAgentInlangFrontendTest,
       "while i < n do { i := i + 1 }",
       "for x in xs do { total := total + x }",
       "for (k, v) in m do { acc := acc + v }",
+      "cells\"home/d.vars\"",
+      "\"\\u{0}\\u{1f}\\u{7F}\\u{80}\\u{e9}\\u{7ff}|\\u{800}\\u{20ac}\\u{ffFF}"
+      "\\n\"",
+      "\"\\u{10000}\\u{1f600}\\u{10ffff}\\u{000041}\\\"\\\\\\t\"",
+      "((a) | b) + -(c - 1)",
   };
 
   for (const char *source : kCorpus) {
@@ -346,6 +293,438 @@ TEST(VAgentInlangFrontendTest,
   }
 }
 
+// next_token gives the tokens of the C++ lexer, at the same places, and refuses
+// what it refuses in the same words.
+TEST(VAgentInlangFrontendTest, LexerReadsWhatTheCppLexerReads) {
+  StagedDriver driver;
+  const auto read = [](const std::string_view name) {
+    std::ifstream file{
+        std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+    return std::string{std::istreambuf_iterator<char>{file}, {}};
+  };
+  ASSERT_TRUE(driver.addModule(read("lexer")));
+
+  using enum TokenKind;
+  const std::map<TokenKind, std::string_view> names{
+      {Identifier, "Identifier"},
+      {Keyword, "Keyword"},
+      {KwMap, "Keyword"},
+      {KwMatch, "Keyword"},
+      {KwWith, "Keyword"},
+      {KwDefault, "Keyword"},
+      {KwCase, "Keyword"},
+      {IntegerLiteral, "Integer"},
+      {FloatLiteral, "Float"},
+      {StringLiteral, "String"},
+      {PrefixedStringLiteral, "PrefixedString"},
+      {DurationLiteral, "Duration"},
+      {Dimension, "Dimension"},
+      {Newline, "Newline"},
+      {OpenParen, "OpenParen"},
+      {CloseParen, "CloseParen"},
+      {OpenBracket, "OpenBracket"},
+      {CloseBracket, "CloseBracket"},
+      {OpenBrace, "OpenBrace"},
+      {CloseBrace, "CloseBrace"},
+      {Comma, "Comma"},
+      {Semicolon, "Semicolon"},
+      {Colon, "Colon"},
+      {Dot, "Dot"},
+      {DotDot, "DotDot"},
+      {Ellipsis, "Ellipsis"},
+      {Assign, "Assign"},
+      {RevAssign, "RevAssign"},
+      {Alternation, "Alternation"},
+      {Concat, "Concat"},
+      {Bang, "Bang"},
+      {Plus, "Plus"},
+      {Minus, "Minus"},
+      {Star, "Star"},
+      {Slash, "Slash"},
+      {Percent, "Percent"},
+      {Equal, "Equal"},
+      {NotEqual, "NotEqual"},
+      {Less, "Less"},
+      {LessEqual, "LessEqual"},
+      {Greater, "Greater"},
+      {GreaterEqual, "GreaterEqual"},
+      {Ampersand, "Ampersand"},
+      {FatArrow, "FatArrow"},
+      {QuestionDot, "QuestionDot"},
+      {DoubleQuestion, "DoubleQuestion"},
+      {At, "At"},
+      {MicroVersionLiteral, "MicroVersion"},
+      {LogicVariable, "LogicVariable"},
+      {Question, "Scan"},
+  };
+  const auto shown = [](const std::string_view kind, const std::string &text,
+                        const SourceLocation &loc) {
+    return std::format("{} {} {}:{}/{}", kind, kind == "Newline" ? "" : text,
+                       loc.line, loc.column, loc.offset);
+  };
+  const auto same = [&](const std::string &source) {
+    std::vector<std::string> want, got;
+    if (const auto tokens = Lexer{source}.tokenize()) {
+      for (const auto &token : *tokens) {
+        // A run of line ends is one Newline of the stage, and no token of it
+        // stands for the end.
+        if (token.kind == EndOfFile ||
+            (token.kind == Newline && !want.empty() &&
+             want.back().starts_with("Newline")))
+          continue;
+        want.push_back(shown(names.at(token.kind), token.text, token.loc));
+      }
+    } else {
+      want.push_back(formatDiagnostic(tokens.error()));
+    }
+    if (const auto tokens = driver.lexAll(source))
+      for (const auto &token : *tokens)
+        got.push_back(shown(token.kind, token.text, token.loc));
+    else
+      got.push_back(formatDiagnostic(tokens.error()));
+    EXPECT_EQ(got, want) << source;
+  };
+
+  for (const char *const source :
+       {"",
+        "   ",
+        "\n",
+        "\r\n x\r y\n\n z",
+        " \t\v\f a",
+        "// c",
+        "// c\nx",
+        "# x",
+        "a // b\r\nc",
+        "/* a */b",
+        "/* a\n b */ c",
+        "/* a",
+        "x /* a\n",
+        "/* a * / */ 1",
+        "/**/x",
+        "/***/x",
+        "a/b",
+        "a / *b",
+        "x.d.y",
+        "d.step",
+        "-d.step",
+        "+d.a.b.c",
+        "~d.x",
+        "~x",
+        "~",
+        "- d.x",
+        "a.d.b",
+        "a. d.b",
+        "a.\nd.b",
+        "d . x",
+        "d.",
+        "d.+",
+        "-d",
+        "ad.x",
+        "d.1",
+        "d.a. b",
+        "x-d.y",
+        "d..e",
+        "0",
+        "42",
+        "1_000",
+        "1__0",
+        "1_",
+        "1_ 0",
+        "_1",
+        "1_a",
+        "0x1F",
+        "0X_1",
+        "0x",
+        "0xg",
+        "0x1g",
+        "0x1_f",
+        "0x1_",
+        "0x1ms",
+        "1.5",
+        "1.",
+        "1..2",
+        "1...2",
+        "1.5.2",
+        "1.e3",
+        "1e3",
+        "1e",
+        "1e+",
+        "1e+5",
+        "1E-5",
+        "1.5e+3x",
+        "1e3ms",
+        "5s",
+        "5ms",
+        "5min",
+        "5m",
+        "5sec",
+        "1_0s",
+        "1.5s",
+        "1s_foo",
+        "1.5_0",
+        "1.5_",
+        "1.a",
+        "007",
+        "9223372036854775807",
+        "9223372036854775808",
+        "9223372036854775809",
+        "0009223372036854775808",
+        "18446744073709551616",
+        "99999999999999999999999",
+        "0x7fffffffffffffff",
+        "0x8000000000000000",
+        "0x8000000000000001",
+        "0x00008000000000000000",
+        "0xffffffffffffffff",
+        "0x10000000000000000",
+        "1e308",
+        "1e309",
+        "1e-400",
+        "1.7976931348623157e308",
+        "123456789012345678",
+        "1234567890123456789",
+        "1234567890123456789 ",
+        "1234567890123456789.5",
+        "\"\"",
+        "\"a b\"",
+        "\"a\\\"b\"",
+        "\"a\\\\\"",
+        "\"\\n\\t\"",
+        "\"\\q\"",
+        "\"\\u{41}\"",
+        "\"\\u{1F600}\"",
+        "\"\\u{110000}\"",
+        "\"\\u{10ffff}\"",
+        "\"\\u{d800}\"",
+        "\"\\u{dfff}\"",
+        "\"\\u{D7FF}\"",
+        "\"\\u{e000}\"",
+        "\"\\u{0000d800}\"",
+        "\"\\u{00d800}\"",
+        "\"\\u{}\"",
+        "\"\\u{41\"",
+        "\"\\u41\"",
+        "\"\\u",
+        "\"\\u{",
+        "\"\\u{1234567}\"",
+        "\"\\u{0}\"",
+        "\"abc",
+        "\"abc\\",
+        "\"a\nb\"",
+        "\"a\tb\"",
+        "\"a\x01"
+        "b\"",
+        "\"a\x1f"
+        "b\"",
+        "\"a\x7f"
+        "b\"",
+        "\"caf\xc3\xa9\" x",
+        "\xc3\xa9",
+        "x \"\\q\" \"",
+        "\"\\0\"",
+        "cells\"home/d.x\"",
+        "code\"1 + 2\" x",
+        "code \"1\"",
+        "if\"x\"",
+        "a1\"x\"",
+        "x\"abc",
+        "x\"\\q\"",
+        "d\"x\"",
+        "( ) [ ] { } , ; : . .. ... := + ++ - * / % ? ?? ?. ! != < <= <- > >= "
+        "== => | &",
+        "=",
+        "= =",
+        "a = b",
+        "||",
+        "a || b",
+        "&&",
+        "|&",
+        "$x",
+        "$",
+        "'",
+        "`",
+        "\\",
+        "^",
+        "->",
+        "?x",
+        "?x1 ? y",
+        "?_",
+        "? x",
+        "?1",
+        "???",
+        "??x",
+        "?.x",
+        "a?b",
+        "!x",
+        "!==",
+        "<<-",
+        "===",
+        "=>=",
+        "....",
+        ".....",
+        "::=",
+        "+++",
+        "+=",
+        "@",
+        "@HEAD",
+        "@head",
+        "@Head",
+        "@1",
+        "@0",
+        "@a1",
+        "@A1b2",
+        "@01",
+        "@a01b002",
+        "@a0",
+        "@a",
+        "@1b",
+        "@1b2c3",
+        "@12a",
+        "@4294967295",
+        "@4294967296",
+        "@_",
+        "@a_1",
+        "@ 1",
+        "@zz9",
+        "@00",
+        "@0a1",
+        "match with default case Map match2 _match withx",
+        "let if then else while do for in to by none self fail",
+        "agent skill Agent true false",
+        "a_b C9 _ __ x_"})
+    same(source);
+  using namespace std::string_literals;
+  same("\"a\0b\""s);
+  same("a\0b"s);
+  // What is longer than the text the stage is given at a time, or ends where
+  // that does.
+  same("x " + std::string(900, ' ') + "y");
+  same('"' + std::string(700, 'q') + "\\n\" z");
+  same("// " + std::string(2000, 'c') + "\nx");
+  same(std::string(300, 'w') + " " + std::string(255, '1'));
+  same(std::string(250, ' ') + "...");
+  same(std::string(252, ' ') + "1.5e+3s");
+  same(std::string(254, ' ') + "\"ab\"");
+  same(std::string(600, '\n') + "$");
+  same(read("program"));
+}
+
+/// The tree under @p node, a line for each node: its kind, name, type and
+/// place, without the @p outer that all places start with, and its records.
+void showTree(const zigzag::ArenaManifold &arena,
+              const zigzag::vortex::VortexCore &core,
+              const zigzag::CellRef node, const std::string &outer,
+              const std::size_t depth, std::vector<std::string> &out) {
+  const auto &dims = core.dims();
+  const auto along = [&](const zigzag::CellRef from, const zigzag::DimRef dim) {
+    const auto cell = arena.linked(from, dim, zigzag::Posward);
+    return cell ? std::string{arena.textOf(*cell)} : "-";
+  };
+  auto place = placeOf(arena, core, node);
+  if (place.starts_with(outer)) place.erase(0, outer.size());
+  out.push_back(std::format("{}{} {} {} {}", std::string(depth, ' '),
+                            arena.textOf(node), along(node, dims.name),
+                            along(node, dims.values), place));
+  if (const auto keys = core.findDimension(kRecordKeyDimName))
+    for (const auto record : zigzag::rankAfter(arena, node, *keys)) {
+      out.push_back(std::format("{}.{}", std::string(depth, ' '),
+                                arena.textOf(record)));
+      if (const auto value = arena.linked(record, dims.values, zigzag::Posward))
+        showTree(arena, core, *value, outer, depth + 1, out);
+    }
+  if (const auto first = arena.linked(node, dims.grab, zigzag::Posward))
+    for (const auto child : zigzag::rank(arena, *first, dims.step))
+      showTree(arena, core, child, outer, depth + 1, out);
+}
+
+TEST(VAgentInlangFrontendTest, ReadsTheTextOfACodeLiteralAsCppDoes) {
+  StagedDriver driver;
+  for (const char *name : {"lexer", "exprparse"}) {
+    std::ifstream file{
+        std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+    const std::string source{std::istreambuf_iterator<char>{file}, {}};
+    ASSERT_TRUE(driver.addModule(source)) << name;
+  }
+  auto &ctx        = driver.context();
+  auto &arena      = ctx.arena;
+  const auto &dims = ctx.core.dims();
+  // The literal, as the text between its quotes is written.
+  const auto literalOf = [&](const std::string_view text) {
+    std::string quoted;
+    for (const char c : text)
+      if (c == '\n')
+        quoted += "\\n";
+      else if (c == '"' || c == '\\')
+        (quoted += '\\') += c;
+      else
+        quoted += c;
+    const auto tree = driver.programCells(
+        std::format("agent A {{\n  def f(): Cell {{ code\"{}\" }}\n}}", quoted));
+    EXPECT_TRUE(tree) << tree.error();
+    auto cell = *tree;
+    while (arena.textOf(cell) != "code")
+      cell = *arena.linked(cell, dims.grab, zigzag::Posward);
+    return cell;
+  };
+  const std::string outer = "2:19+";
+
+  for (const std::string_view text :
+       {"1 + 2", "n: Int | n + 1", "a: Int, b: Map<Str, List<Int>> | b",
+        "a: Int,\n b: Int |\n a\n+ b", "\n\n  1\n\n", "f(1, x); ;",
+        "#label 1", "  #l2 n: Int | n", "c: Code<Int> | splice c + 1",
+        "{ let x := 7\nx + 1 }",
+        "match n with { 1 => 2\nm where m > 2 => m\n_ => fail }",
+        "p: (Int, Str) | { let (a, b) := p else fail\na }",
+        "{ for (k, v) in m do { t := t + v }\nt }", "cells\"$x/+d.a\"",
+        "x: Cell | code\"y + 1\"", "s ? { tab(upto(\"=\")) }"}) {
+    SCOPED_TRACE(text);
+    const auto cpp = Parser::parseCodeBody(text);
+    ASSERT_TRUE(cpp) << formatDiagnostic(cpp.error());
+    const auto node = literalOf(text);
+    ASSERT_EQ(driver.readCode(node).value_or(0),
+              text.contains("code\"") ? 2 : 1);
+
+    std::vector<zigzag::CellRef> under;
+    for (const auto cell :
+         zigzag::rank(arena, *arena.linked(node, dims.grab, zigzag::Posward),
+                      dims.step))
+      under.push_back(cell);
+    ASSERT_EQ(under.size(), cpp->parameters.size() + 1);
+    for (std::size_t at = 0; at < cpp->parameters.size(); ++at) {
+      const auto &want = cpp->parameters[at];
+      EXPECT_EQ(arena.textOf(under[at]), "param");
+      EXPECT_EQ(arena.textOf(*arena.linked(under[at], dims.name,
+                                           zigzag::Posward)),
+                want.name);
+      const auto type = parseTypeString(arena.textOf(
+          *arena.linked(under[at], dims.values, zigzag::Posward)));
+      ASSERT_TRUE(type);
+      EXPECT_EQ(typeName(*type), typeName(want.type));
+      EXPECT_EQ(placeOf(arena, ctx.core, under[at]),
+                std::format("{}{}:{}", outer, want.loc.line, want.loc.column));
+    }
+    std::vector<std::string> got, wanted;
+    showTree(arena, ctx.core, under.back(), outer, 0, got);
+    const auto body = marshalAstToR1(arena, ctx.core, *cpp->body);
+    ASSERT_TRUE(body) << body.error();
+    showTree(arena, ctx.core, *body, "", 0, wanted);
+    // C++ leaves the text in a literal inside this one for later.
+    if (text.contains("code\"")) got.resize(1);
+    EXPECT_EQ(got, wanted);
+  }
+
+  for (const std::string_view text :
+       {"", "1 +", "1 2", "n: Int n", "n: Int", "n: | n", "a: Int, | a",
+        "a: Int, 5 | a", "# 1", "#1 2", "@", "\"abc", "if x then"}) {
+    SCOPED_TRACE(text);
+    const auto cpp = Parser::parseCodeBody(text);
+    ASSERT_FALSE(cpp);
+    const auto read = driver.readCode(literalOf(text));
+    ASSERT_FALSE(read);
+    EXPECT_EQ(read.error(), outer + formatDiagnostic(cpp.error()));
+  }
+}
+
 TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
   StagedDriver driver;
   const auto read = [](const char *name) {
@@ -355,7 +734,7 @@ TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
     buffer << input.rdbuf();
     return buffer.str();
   };
-  for (const char *name : {"lexer", "parser", "exprparse"}) {
+  for (const char *name : {"lexer", "exprparse"}) {
     auto modRes = driver.addModule(read(name));
     ASSERT_TRUE(modRes) << name;
   }
@@ -385,29 +764,7 @@ TEST(VAgentInlangFrontendTest, DurationLiteralsAndEffectPreemptsParity) {
     EXPECT_EQ(ctx.arena.textOf(*gotName), ctx.arena.textOf(*wantName));
   }
 
-  // Boundary check: `1s_foo` must not swallow `s` from `s_foo`, and hex
-  // literals must not consume a duration suffix.
-  {
-    const auto tokens = driver.lexAll("1s_foo");
-    ASSERT_TRUE(tokens) << tokens.error().detail;
-    ASSERT_EQ(tokens->size(), 2u);
-    EXPECT_EQ(tokens->at(0).kind, "Integer");
-    EXPECT_EQ(tokens->at(0).text, "1");
-    EXPECT_EQ(tokens->at(1).kind, "Identifier");
-    EXPECT_EQ(tokens->at(1).text, "s_foo");
-  }
-  {
-    const auto tokens = driver.lexAll("0x1ms");
-    ASSERT_TRUE(tokens) << tokens.error().detail;
-    ASSERT_EQ(tokens->size(), 2u);
-    EXPECT_EQ(tokens->at(0).kind, "Integer");
-    EXPECT_EQ(tokens->at(0).text, "0x1");
-    EXPECT_EQ(tokens->at(1).kind, "Identifier");
-    EXPECT_EQ(tokens->at(1).text, "ms");
-  }
-
-  // `effect preempts def` skips `effect` + `preempts` cleanly in
-  // parser.vagent and round-trips through programCells matching C++
+  // `effect preempts def` round-trips through programCells matching C++
   // parseProgramToR1 (C++ parser.cpp admits `effect` on `def` only).
   // Include `requires x < 10` and `ensures x >= 0` contracts to verify `<` in
   // a contract condition never confuses the body-brace slicer.
@@ -471,15 +828,15 @@ agent Worker {
   ASSERT_TRUE(m2.result && w2.result);
   EXPECT_EQ(typeName(*m2.result), typeName(*w2.result));
 
-  // Verify parser.vagent also skips `effect preempts` cleanly before `answer`.
-  const std::string ansSrc =
-      "agent A {\n  effect preempts answer q(k: Str): Str { k }\n}\n";
-  const auto ansTokens = driver.lexAll(ansSrc);
-  ASSERT_TRUE(ansTokens) << ansTokens.error().detail;
-  const auto ansParsed = driver.parseAll(*ansTokens);
-  ASSERT_TRUE(ansParsed) << ansParsed.error().detail;
-  EXPECT_NE(ansParsed->find("decl\tanswer\tq\t1"), std::string::npos)
-      << *ansParsed;
+  // The stage takes `effect preempts` before `answer` too.
+  const auto answer = driver.programCells(
+      "agent A {\n  effect preempts answer q(k: Str): Str { k }\n}\n");
+  ASSERT_TRUE(answer) << answer.error();
+  const auto owner = ctx.arena.linked(*answer, dims.grab, zigzag::Posward);
+  ASSERT_TRUE(owner);
+  const auto member = ctx.arena.linked(*owner, dims.grab, zigzag::Posward);
+  ASSERT_TRUE(member);
+  EXPECT_EQ(ctx.arena.textOf(*member), "decl.answer");
 }
 
 TEST(VAgentInlangFrontendTest,
@@ -508,6 +865,7 @@ TEST(VAgentInlangFrontendTest,
                            ctx.arena.textOf(node) + " " +
                            (name ? ctx.arena.textOf(*name) : std::string{});
         if (type) line += " :" + ctx.arena.textOf(*type);
+        line += " @" + placeOf(ctx.arena, ctx.core, node);
         out.push_back(std::move(line));
         for (auto child = ctx.arena.linked(node, dims.grab, zigzag::Posward);
              child;
@@ -555,9 +913,12 @@ TEST(VAgentInlangFrontendTest,
     const char *def;
   };
   static constexpr Case kCases[] = {
-      {"lexer", "scan_number"},         {"lexer", "number_kind"},
-      {"checker", "infer_binary_type"}, {"checker", "r1_check_scan_builtin"},
-      {"checker", "r1_infer_call"},     {"exprparse", "parse_type"},
+      {"lexer", "number"},
+      {"lexer", "string_from"},
+      {"checker", "infer_binary_type"},
+      {"checker", "r1_check_scan_builtin"},
+      {"checker", "r1_infer_call"},
+      {"exprparse", "parse_type"},
   };
 
   for (const auto &c : kCases) {
@@ -594,7 +955,7 @@ TEST(VAgentInlangFrontendTest,
     buffer << input.rdbuf();
     return buffer.str();
   };
-  for (const char *name : {"lexer", "parser", "exprparse"}) {
+  for (const char *name : {"lexer", "exprparse"}) {
     auto modRes = driver.addModule(read(name));
     if (!modRes) {
       std::string detail;
@@ -603,12 +964,12 @@ TEST(VAgentInlangFrontendTest,
     }
   }
 
-  auto &ctx        = driver.context();
-  const auto &dims = ctx.core.dims();
+  auto &ctx          = driver.context();
+  const auto &dims   = ctx.core.dims();
+  const auto records = recordKeyDim(ctx.core);
 
   // Walk any expression/decl subtree in preorder recording kind, +d.name,
-  // +d.values, and AST-bearing +d.vars slots (excluding source coordinates
-  // line/col, which the in-language token stream does not carry).
+  // +d.values, its place and AST-bearing record slots.
   const std::function<void(zigzag::CellRef, int, std::vector<std::string> &)>
       walkTree = [&](zigzag::CellRef node, int depth,
                      std::vector<std::string> &out) {
@@ -618,15 +979,14 @@ TEST(VAgentInlangFrontendTest,
         std::string line = std::to_string(depth) + " " + kind + " " +
                            (name ? ctx.arena.textOf(*name) : std::string{});
         if (val) line += " :" + ctx.arena.textOf(*val);
+        line += " @" + placeOf(ctx.arena, ctx.core, node);
         out.push_back(std::move(line));
         // For decl.handler we compare the skeleton only (handlers use `emit`
         // and trigger/guard clauses not yet lowered by exprparse).
         if (kind == "decl.handler") return;
-        for (auto rec = ctx.arena.linked(node, dims.vars, zigzag::Posward); rec;
-             rec      = ctx.arena.linked(*rec, dims.vars, zigzag::Posward)) {
-          const auto rk = ctx.arena.textOf(*rec);
-          if (rk == "line" || rk == "col") continue;
-          const auto rv = ctx.arena.linked(*rec, dims.values, zigzag::Posward);
+        for (const auto rec : zigzag::rankAfter(ctx.arena, node, records)) {
+          const auto rk = ctx.arena.textOf(rec);
+          const auto rv = ctx.arena.linked(rec, dims.values, zigzag::Posward);
           if (rk == "initializer" || rk == "guard" || rk == "deadline") {
             out.push_back(std::to_string(depth + 1) + " @" + rk);
             if (rv) walkTree(*rv, depth + 2, out);
@@ -641,7 +1001,7 @@ TEST(VAgentInlangFrontendTest,
           walkTree(*child, depth + 1, out);
       };
 
-  for (const char *module : {"ast", "lexer", "expand", "parser", "checker"}) {
+  for (const char *module : {"ast", "lexer", "program", "checker"}) {
     SCOPED_TRACE(module);
     const std::string source = read(module);
     const auto cpp           = parseProgramToR1(ctx.arena, ctx.core, source);
@@ -700,6 +1060,190 @@ TEST(VAgentInlangFrontendTest,
       }
     }
     EXPECT_GT(fnCount, 0u);
+  }
+}
+
+// parse_piece reads one declaration after another, of every kind.
+TEST(VAgentInlangFrontendTest, ProgramCellsReadsEveryKindOfDeclaration) {
+  StagedDriver driver;
+  const auto read = [](const std::string_view name) {
+    std::ifstream file{
+        std::format("apps/common/xanadu/vagent/stdlib/{}.vagent", name)};
+    return std::string{std::istreambuf_iterator<char>{file}, {}};
+  };
+  for (const auto *const name : {"lexer", "exprparse"})
+    ASSERT_TRUE(driver.addModule(read(name))) << name;
+  auto &ctx           = driver.context();
+  const auto &dims    = ctx.core.dims();
+  const auto lines = [&](const zigzag::CellRef root) {
+    std::vector<std::string> out;
+    const auto walk = [&](this const auto &self, const zigzag::CellRef node,
+                          const int depth) -> void {
+      const std::string kind{ctx.arena.textOf(node)};
+      const auto name = ctx.arena.linked(node, dims.name, zigzag::Posward);
+      out.push_back(std::format("{} {} {} {}", depth, kind,
+                                name ? ctx.arena.textOf(*name) : "",
+                                placeOf(ctx.arena, ctx.core, node)));
+      // The two parsers write a node's records in orders of their own.
+      std::map<std::string, std::optional<zigzag::CellRef>> records;
+      for (const auto rec :
+           zigzag::rankAfter(ctx.arena, node, recordKeyDim(ctx.core)))
+        records.emplace(ctx.arena.textOf(rec),
+                        ctx.arena.linked(rec, dims.values, zigzag::Posward));
+      for (const auto &[label, held] : records) {
+        const bool told = label.starts_with("name.") || label == "binding";
+        out.push_back(std::format("{} @{} {}", depth, label,
+                                  told && held ? ctx.arena.textOf(*held) : ""));
+        if (label == "priority" && held)
+          out.back() += std::to_string(ctx.arena.asInt64(*held).value_or(-1));
+        if (held && holdsTree(label)) self(*held, depth + 1);
+      }
+      if (const auto first = ctx.arena.linked(node, dims.grab, zigzag::Posward))
+        for (const auto child : zigzag::rank(ctx.arena, *first, dims.step))
+          self(child, depth + 1);
+    };
+    walk(root, 0);
+    return out;
+  };
+  const std::string sample = R"vagent(module demo:all
+import std:goal (tab, upto as till)
+import std:zigzag as zz
+
+event Tick
+event Order extends Base { id: Int, by: Str }
+record Point { x: Int, y: Int }
+predicate fact(key v: Int, w: Str)
+question size(v: Str): Map<Str, [Int]>
+goal clean(room: Str) achieve {
+  succeed when room == "x"
+  drop when room == "y"
+}
+goal idle() maintain
+capacity Store extends Kept, Named {
+  def put(k: Str): ()
+  effect def get(k: Str): Str within 5s requires k != ""
+
+  def last(): Int
+}
+native skill Disk implements Store, Named
+skill Memory(size: Int) implements Store {
+  var held: Map<Str, Str> := Map{}
+  on install { emit Tick {} }
+  on uninstall { () }
+  def put(k: Str): () { () }
+}
+behavior Calm(level: Int) {
+  var a: Int := 1
+  on Tick where a > 2 priority 3 { a := a + 1 }
+  answer size(v: Str): Int { 1 }
+}
+agent Bot(name: Str) {
+  uses Store, Named
+  install Memory(3)
+  behavior Calm(1)
+  believe fact(1, "a")
+  var n: Int := 0
+  var m: [Int] := [
+    1,
+    2
+  ]
+  on Order{id: ?i, by: ?b} where i > 0 {
+    let x := { 1 }
+    tell parent fact(x)
+  }
+  on Order [ n > 0 ] { n := n + 1 }
+  on +fact(?v, ?w) priority 1 { () }
+  on Tick as t { () }
+  goal deep(k: Int) perform
+  plan p for clean(?r) where r != "" { () }
+  plan q for idle {
+    case 1 => { () }
+    default => ()
+  }
+  plan r for idle { () }
+  def one(): Int { 1 } def two(p: Point): Int { p.x }
+  effect preempts def three(): Int { 3 }
+  def four(
+    a: Int,
+    b: Int
+  ): Int
+    requires a > 1
+  {
+    a
+  }
+}
+)vagent";
+  const std::string actions = R"vagent(module demo:acts
+agent Bot {
+  on Order{id: ?i, by: "x"} where i > 0 priority 1_0 {
+    emit Tick{} in inner for peer
+    b := spawn Bot(1, x) in outer
+    let j := achieve clean("x") by self within 5s else fail
+    let k := ask peer.size("v") within 2s
+    let f := await fact(?v, "w") within 1s else none
+    await Tick as t within 1s
+    drop j
+    stop b
+    consume
+    yield
+  }
+  on Order as o [ n > 0 ] {
+    believe fact(1, "b")
+    revise fact(1, "c")
+    forget fact(?v, _)
+    tell parent fact(x + 1)
+    untell o.by fact(1)
+    let m := install Memory(3)
+    uninstall m
+    mount Calm(1)
+    unmount Calm
+    terminate
+  }
+  on -fact(1, _) { () }
+}
+)vagent";
+  for (const auto &source :
+       {sample, actions, read("mind"), read("arbitration")}) {
+    const auto made = driver.programCells(source);
+    ASSERT_TRUE(made) << made.error();
+    const auto cpp = parseProgramToR1(ctx.arena, ctx.core, source);
+    ASSERT_TRUE(cpp) << cpp.error();
+    EXPECT_EQ(lines(*made), lines(*cpp));
+  }
+
+  const std::pair<std::string_view, std::string_view> refused[] = {
+      {"module m\nagent A {", "2:10: Syntax: no '}' ends decl.agent"},
+      {"module m\nagent { }", "2:7: Syntax: expected a name after 'agent'"},
+      {"module m\nagent A ( ) x",
+       "2:13: Syntax: expected '{' before declaration members"},
+      {"module m\nagent A { event T }",
+       "2:11: Syntax: unexpected member declaration"},
+      {"module m\nagent A { on T where x }",
+       "2:24: Syntax: expected '{' before a body"},
+      {"module m\nagent A { goal g() }",
+       "2:20: Syntax: expected goal kind 'achieve', 'perform' or 'maintain'"},
+      {"module m\nvary x", "2:1: Syntax: expected a top-level declaration"},
+      {"module m\nagent A { } }",
+       "2:13: Syntax: expected a top-level declaration"},
+      {"agent A { }\nmodule m",
+       "2:1: Syntax: 'module' comes before everything else"},
+      {"module m\nnative agent A { }",
+       "2:8: Syntax: expected 'skill' after 'native'"},
+      {"import std:\nagent A { }", "1:12: Syntax: expected a module path"},
+      {"module m\nagent A {\n  def f(): Int {\n    let a := [1, 2\n    a\n  "
+       "}\n}",
+       "5:5: Syntax: expected ']' after a list"},
+      {"module m\nagent A {\n  def f(): Int {\n    g(1, a.2)\n  }\n}",
+       "4:12: Syntax: expected a field or module-path word"},
+      {"module m\nagent A {\n  def f(): Int {\n    if a then b +\n  }\n}",
+       "5:3: Syntax: expected an expression"},
+      {"module m\nagent A {\n  def f(): Int {\n    x\n  }\n  /* here\n}",
+       "6:3: Lexical: unterminated block comment"},
+  };
+  for (const auto &[source, why] : refused) {
+    const auto made = driver.programCells(source);
+    ASSERT_FALSE(made) << source;
+    EXPECT_EQ(made.error(), why) << source;
   }
 }
 

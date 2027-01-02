@@ -73,6 +73,8 @@ inline constexpr std::array kValidatableKinds{
     OpcodeKind::Cut,
     OpcodeKind::ChoiceDepth,
     OpcodeKind::Linked,
+    OpcodeKind::SameCell, // whether a record has a field
+    OpcodeKind::IsAbsent, // whether a place holds none
     OpcodeKind::Find,
     OpcodeKind::FieldSet,
     OpcodeKind::RunCall,
@@ -101,6 +103,31 @@ inline constexpr std::array kValidatableKinds{
     OpcodeKind::ScanPos,
     OpcodeKind::ScanSubject,
 };
+
+/// What only the compiler puts in a fragment: the code of lazy values, of
+/// functions and of calls into other modules. Code that a program makes while
+/// it runs may not have it.
+inline constexpr std::array kCompiledKinds{
+    OpcodeKind::CreateClosure,
+    OpcodeKind::ApplyClosure,
+    OpcodeKind::Delay,
+    OpcodeKind::Force,
+    OpcodeKind::ForceDeep,
+    OpcodeKind::StreamClear,
+    OpcodeKind::StreamAppend,
+    OpcodeKind::StreamBegin,
+    OpcodeKind::IteratorNext,
+    OpcodeKind::Collect,
+    OpcodeKind::Keep,
+    OpcodeKind::MakeReference,
+    OpcodeKind::CellOfReference,
+    OpcodeKind::InvokeFrame,
+    OpcodeKind::LinkedCallEach,
+    OpcodeKind::HostRequest,
+};
+[[nodiscard]] constexpr bool vagentCompiles(const OpcodeKind kind) {
+  return std::ranges::contains(kCompiledKinds, kind);
+}
 
 /// The structural writes a pure-flagged fragment refuses. Clone also carries
 /// `sourceMutatingFrom` and VAgent has never counted it impure, so the set is
@@ -159,22 +186,22 @@ inline constexpr std::size_t kHostCallMaxInputs = 4;
   return kind == OpcodeKind::Nop && outputs == 1 &&
          inputs <= kHostCallMaxInputs;
 }
-/// The BIND and RESOLVE around a call keep all that a register holds, which one
-/// operand more says.
-[[nodiscard]] constexpr bool
-vagentWholeRegisterShape(const OpcodeKind kind, const std::size_t inputs,
-                         const std::size_t outputs) {
-  return outputs == 1 && ((kind == OpcodeKind::Bind && inputs == 3) ||
-                          (kind == OpcodeKind::Resolve && inputs == 2));
+/// A Link with no cell to put there reads the neighbor instead, which writes
+/// nothing: VAgent admits that shape beside the write's (4, 1), for a loop to
+/// go along a list.
+inline constexpr std::size_t kLinkReadInputs = 3;
+[[nodiscard]] constexpr bool vagentReadsLink(const OpcodeKind kind,
+                                             const std::size_t inputs) {
+  return kind == OpcodeKind::Link && inputs == kLinkReadInputs;
 }
 [[nodiscard]] constexpr bool vagentAcceptsOperands(const OpcodeKind kind,
                                                    const std::size_t inputs,
                                                    const std::size_t outputs) {
-  return vagentValidates(kind) &&
-         ((vagentInputShape(kind).accepts(inputs) &&
-           vagentOutputShape(kind).accepts(outputs)) ||
-          vagentHostCallShape(kind, inputs, outputs) ||
-          vagentWholeRegisterShape(kind, inputs, outputs));
+  return vagentValidates(kind) && ((vagentInputShape(kind).accepts(inputs) &&
+                                    vagentOutputShape(kind).accepts(outputs)) ||
+                                   (vagentReadsLink(kind, inputs) &&
+                                    vagentOutputShape(kind).accepts(outputs)) ||
+                                   vagentHostCallShape(kind, inputs, outputs));
 }
 
 } // namespace xanadu::vagent
