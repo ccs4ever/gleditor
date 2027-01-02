@@ -59,6 +59,7 @@ std::vector<fs::path> sourcesIn(const fs::path &folder, const fs::path &name) {
 /// Whether @p name stays inside the folder it is looked for in.
 bool staysInside(const fs::path &name) {
   return !name.empty() && name.is_relative() &&
+         name.lexically_normal() != "." &&
          std::ranges::none_of(name,
                               [](const auto &part) { return part == ".."; });
 }
@@ -139,14 +140,25 @@ std::string moduleName(const std::string_view path) {
                                                      : path.substr(colon + 1)};
 }
 
-std::expected<fs::path, std::string>
-ModuleSearch::find(const std::string &path, const fs::path &importing) const {
-  const fs::path name{moduleName(path)};
+bool isModulePath(const std::string_view path) {
+  return staysInside(moduleName(path));
+}
+
+std::vector<fs::path>
+ModuleSearch::foldersFrom(const fs::path &importing) const {
   // An empty path is the current folder, as it is for a file named without
   // one.
   std::vector<fs::path> folders{importing.empty() ? fs::path{"."} : importing};
   for (const auto &folder : folders_)
     if (!std::ranges::contains(folders, folder)) folders.push_back(folder);
+  return folders;
+}
+
+std::expected<std::optional<fs::path>, std::string>
+ModuleSearch::lookFor(const std::string &path,
+                      const fs::path &importing) const {
+  const fs::path name{moduleName(path)};
+  const auto folders = foldersFrom(importing);
   if (staysInside(name)) {
     for (const auto &folder : folders) {
       auto found = sourcesIn(folder, name);
@@ -161,9 +173,17 @@ ModuleSearch::find(const std::string &path, const fs::path &importing) const {
     for (const auto &folder : folders)
       if (isStoreFolder(folder / name)) return folder / name;
   }
+  return std::nullopt;
+}
+
+std::expected<fs::path, std::string>
+ModuleSearch::find(const std::string &path, const fs::path &importing) const {
+  auto found = lookFor(path, importing);
+  if (!found) return std::unexpected(std::move(found.error()));
+  if (*found) return std::move(**found);
   return std::unexpected(std::format(
       "no module \"{}\" in {}: name its folder with --library DIR or in {}",
-      path, joined(folders, ", "), kModulePathVariable));
+      path, joined(foldersFrom(importing), ", "), kModulePathVariable));
 }
 
 std::string ModuleSearch::pathOf(const fs::path &file) const {

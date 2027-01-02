@@ -120,24 +120,6 @@ int main(int argc, char *argv[]) {
     return 1;
   }
 
-  // Parse AST
-  std::shared_ptr<xanadu::vpl::Program> ast;
-  try {
-    xanadu::vpl::Parser parser(vplText);
-    ast = parser.parseProgram();
-    if (!ast) {
-      std::cerr << "Parse error: received null AST from parser\n";
-      return 1;
-    }
-  } catch (const std::exception &err) {
-    std::cerr << "Parse error: " << err.what() << "\n";
-    return 1;
-  }
-
-  if (program.get<bool>("--dump-ast")) {
-    std::cout << xanadu::vpl::VPLCompiler::renderAST(*ast) << "\n";
-  }
-
   const auto outPath    = program.get<std::string>("--output");
   const auto modulePath = program.get<std::string>("--module");
   // The author's own, so that the saved store has its text when another program
@@ -186,6 +168,24 @@ int main(int argc, char *argv[]) {
     std::cerr << "vplc: " << provided.error() << "\n";
     return 1;
   }
+  // After the imports are there: a name that imports a value is no function.
+  std::shared_ptr<xanadu::vpl::Program> ast;
+  try {
+    xanadu::vpl::Parser parser(vplText, xanadu::vpl::importedValues(vm));
+    ast = parser.parseProgram();
+    if (!ast) {
+      std::cerr << "Parse error: received null AST from parser\n";
+      return 1;
+    }
+  } catch (const std::exception &err) {
+    std::cerr << "Parse error: " << err.what() << "\n";
+    return 1;
+  }
+
+  if (program.get<bool>("--dump-ast")) {
+    std::cout << xanadu::vpl::VPLCompiler::renderAST(*ast) << "\n";
+  }
+
   xanadu::vpl::VPLCompiler compiler(core, vm);
 
   xanadu::vpl::CompilationOptions options;
