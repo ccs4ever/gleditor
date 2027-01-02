@@ -203,10 +203,8 @@ compileInVagent(const std::string_view source, const LocalRunOptions &options) {
   if (options.imports.provide)
     if (auto provided = options.imports.provide(self->context().vm); !provided)
       return std::unexpected(provided.error());
-  auto image = self->compile(source);
+  auto image = self->compile(source, true);
   if (!image) return std::unexpected(image.error().front());
-  if (image->agents.empty())
-    return std::unexpected("the program declares no agent");
   return Compiled{
       .self = std::move(self), .scratch = nullptr, .image = *std::move(image)};
 }
@@ -231,9 +229,7 @@ compileOver(const xanadu::Store &lineage, const DimensionFiling &filed,
   auto artifacts =
       compileArtifacts(source, {}, importing ? &resolver : nullptr);
   if (!artifacts) return std::unexpected(diagnostics(artifacts.error()));
-  if (std::ranges::none_of(
-          artifacts->program.declarations,
-          [](const Decl &decl) { return decl.kind == DeclKind::Agent; }))
+  if (!declaresAgent(artifacts->program))
     return refused("the program declares no agent to run; another program can "
                    "import what it declares");
   auto image = lowerProgram(artifacts->program, context.core, context.vm, {},

@@ -22,6 +22,9 @@
 
 namespace xanadu::vagent {
 
+/// Whether @p program has an agent that a runner can start.
+[[nodiscard]] bool declaresAgent(const Program &program);
+
 class SelfCompiler {
 public:
   /// Where it compiles, and where the modules that a source imports are looked
@@ -33,8 +36,10 @@ public:
   /// Compiles @p source, a whole program, over the modules published on
   /// context(), once the C++ front end finds nothing wrong with it. An error is
   /// "LINE:COLUMN: why", one for each body refused.
+  /// A program @p toRun has to declare an agent: the stages give a program of
+  /// defs alone one of their own.
   [[nodiscard]] std::expected<LoweredImage, std::vector<std::string>>
-  compile(std::string_view source);
+  compile(std::string_view source, bool toRun = false);
 
 private:
   /// Makes the stages that read a source, once.

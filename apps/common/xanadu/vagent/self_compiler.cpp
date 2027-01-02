@@ -1,5 +1,6 @@
 #include "common/xanadu/vagent/self_compiler.hpp"
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <ranges>
@@ -31,15 +32,23 @@ std::expected<void, std::string> SelfCompiler::addReaders() {
   return {};
 }
 
+bool declaresAgent(const Program &program) {
+  return std::ranges::contains(program.declarations, DeclKind::Agent,
+                               &Decl::kind);
+}
+
 std::expected<LoweredImage, std::vector<std::string>>
-SelfCompiler::compile(const std::string_view source) {
+SelfCompiler::compile(const std::string_view source, const bool toRun) {
   const auto resolver = moduleImports(context().vm);
   // checker.vagent lets some mistakes through that the C++ checker refuses, and
   // such a program would run and answer wrongly.
-  if (const auto checked = vagent::compile(source, {}, &resolver); !checked)
+  const auto checked = vagent::compile(source, {}, &resolver);
+  if (!checked)
     return std::unexpected(checked.error() |
                            std::views::transform(formatDiagnostic) |
                            std::ranges::to<std::vector>());
+  if (toRun && !declaresAgent(*checked))
+    return std::unexpected(std::vector<std::string>{"it declares no agent"});
   if (const auto ready = addReaders(); !ready)
     return std::unexpected(std::vector{ready.error()});
   return driver_.compileModule(source, &resolver);
