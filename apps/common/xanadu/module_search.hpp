@@ -63,6 +63,9 @@ inline constexpr const char *kModulePathVariable = "VORTEX_PATH";
 
 /// The name a module is looked for by: `a/b` of `lib:a/b`.
 [[nodiscard]] std::string moduleName(std::string_view path);
+/// Whether an import can find a module at @p path: its name is a place inside
+/// the folder it is looked for in.
+[[nodiscard]] bool isModulePath(std::string_view path);
 
 class ModuleSearch {
 public:
@@ -77,6 +80,10 @@ public:
   /// do, naming them.
   [[nodiscard]] std::expected<std::filesystem::path, std::string>
   find(const std::string &path, const std::filesystem::path &importing) const;
+  /// The same, or nothing when nothing answers to @p path.
+  [[nodiscard]] std::expected<std::optional<std::filesystem::path>, std::string>
+  lookFor(const std::string &path,
+          const std::filesystem::path &importing) const;
 
   /// The path a module in @p file is imported by from anywhere: its place in
   /// the first of the folders that holds it, or else its own name, after
@@ -84,6 +91,10 @@ public:
   [[nodiscard]] std::string pathOf(const std::filesystem::path &file) const;
 
 private:
+  /// The folders an import written in a file of @p importing is looked for in.
+  [[nodiscard]] std::vector<std::filesystem::path>
+  foldersFrom(const std::filesystem::path &importing) const;
+
   std::vector<std::filesystem::path> folders_;
 };
 

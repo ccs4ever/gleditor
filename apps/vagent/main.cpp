@@ -91,13 +91,26 @@ using zigzag::vortex::mesh::ActorMessage;
 using zigzag::vortex::mesh::ActorPid;
 using zigzag::vortex::mesh::MeshActorRuntime;
 
+/// What standard input holds, or nothing when it cannot be read. It is read
+/// once, so that a run can look at the program before an engine takes it.
+const std::optional<std::string> &standardInput() {
+  static const auto held = []() -> std::optional<std::string> {
+    std::string text{std::istreambuf_iterator<char>(std::cin), {}};
+    if (std::cin.bad()) return std::nullopt;
+    return text;
+  }();
+  return held;
+}
+
 bool readSource(std::string_view path, std::string &source) {
   if (path == "-") {
-    source.assign(std::istreambuf_iterator<char>(std::cin), {});
-    if (std::cin.bad()) {
+    const auto &text = standardInput();
+    if (!text) {
       std::cerr << "vagent: cannot read standard input\n";
       return false;
     }
+    source = *text;
+    xanadu::dropInterpreterLine(source);
     return true;
   }
   std::ifstream input{std::string(path)};
@@ -235,11 +248,7 @@ constexpr int exitError = 1;
 constexpr int exitUsage = 2;
 
 std::optional<std::string> readFile(const std::string &path) {
-  if (path == "-") {
-    std::string text{std::istreambuf_iterator<char>(std::cin), {}};
-    if (std::cin.bad()) return std::nullopt;
-    return text;
-  }
+  if (path == "-") return standardInput();
   std::ifstream in(path, std::ios::binary);
   if (!in) {
     return std::nullopt;
@@ -1116,10 +1125,9 @@ int runPackageInspect(int argc, char **argv) {
 }
 
 /// Whether the agent in @p path imports a module that has a file of its own.
-/// Standard input is read once, by the run, so it is taken to import none.
 bool importsModules(const std::string &path) {
-  if (path == "-") return false;
-  const auto source = xanadu::readSourceFile(path);
+  auto source = readFile(path);
+  if (source) xanadu::dropInterpreterLine(*source);
   return source &&
          std::ranges::any_of(
              xanadu::importsOf(xanadu::ModuleLanguage::Vagent, *source),

@@ -290,8 +290,9 @@ copyWithDependencies(const VortexCore &from, const abi::ModuleDimensions &dims,
 /// Publishes @p module, read from a store onto @p core, after the ones of
 /// @p waiting, the store's others, that it depends on, wherever they are in
 /// the store. Each is taken from there as it is reached, so a store whose
-/// records go in a circle ends in a refusal. The catalog's own modules stay
-/// the ones the core has.
+/// records go in a circle ends in a refusal. A module of the catalog that the
+/// core has stays the core's; the store has those that a compiler adds as a
+/// module needs them (Prolog's library).
 std::expected<void, std::string>
 publishSaved(VortexCore &core, const abi::ModuleDimensions &dims,
              std::vector<zigzag::CellRef> &waiting,
@@ -305,7 +306,8 @@ publishSaved(VortexCore &core, const abi::ModuleDimensions &dims,
     if (!wanted || abi::findModuleById(core, dims, *wanted)) continue;
     const auto found = std::ranges::find_if(waiting, [&](const auto other) {
       return abi::recordedModuleId(core, dims, other) == wanted &&
-             !core.arena().textOf(other).starts_with(kCatalogPrefix);
+             !(core.arena().textOf(other).starts_with(kCatalogPrefix) &&
+               abi::findModuleByPath(core, core.arena().textOf(other)));
     });
     if (found == waiting.end()) continue;
     const auto dependency = *found;
@@ -570,6 +572,11 @@ ModuleHost::provideFile(const fs::path &file, std::optional<std::string> path) {
     if (!named) return named;
     path = std::move(*named);
   }
+  if (!isModulePath(*path))
+    return std::unexpected(std::format(
+        "{}: no import can find a module at \"{}\"; its name has to be a "
+        "place inside a folder of modules, such as lib:geo or lib:shapes/geo",
+        file.string(), *path));
   std::vector<std::string> trail;
   if (auto loaded = loadFrom(*path, file, trail); !loaded)
     return std::unexpected(loaded.error());
@@ -727,8 +734,10 @@ ModuleHost::takeSaved(const std::string &path, const fs::path &folder,
           const zigzag::CellRef module) -> std::expected<void, std::string> {
         const std::string name{at.core.arena().textOf(module)};
         if (each == *id || ofTheCatalog(name)) return {};
-        if (const auto found = search_.find(name, folder.parent_path()))
-          if (auto done = loadFrom(name, *found, trail); !done) return done;
+        const auto found = search_.lookFor(name, folder.parent_path());
+        if (!found) return std::unexpected(found.error());
+        if (*found)
+          if (auto done = loadFrom(name, **found, trail); !done) return done;
         const auto here = provided_.try_emplace(
             name, ProvidedModule{.id = each, .from = folder});
         if (here.first->second.id == each) return {};

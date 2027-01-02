@@ -215,6 +215,22 @@ TEST_F(VortexProgramsTest, AnAgentIsHandedItsArgumentsAndLimits) {
   EXPECT_THAT(refused.output, HasSubstr("no.such.row"));
 }
 
+// Standard input can be read once, and its imports pick the engine.
+TEST_F(VortexProgramsTest, AnAgentFromStandardInputMayImport) {
+  const auto folder =
+      script("geo.vql", "def pure inc($a: Int): Int := $a + 1;").parent_path();
+  const auto agent =
+      script("in.vagent", "#!/usr/bin/env vortex\n"
+                          "module app:in\nimport lib:geo (inc)\n"
+                          "agent In {\n  var found: Int := 0\n"
+                          "  on Initialize { found := inc(41) }\n"
+                          "}\n");
+  EXPECT_THAT(command("vortex", "--language vagent - < " + quoted(agent),
+                      "cd " + quoted(folder))
+                  .output,
+              HasSubstr("var found = 42"));
+}
+
 // -- vortexc ------------------------------------------------------------------
 
 TEST_F(VortexProgramsTest, AModuleOfEveryLanguageIsSavedAndImportedBack) {
@@ -324,6 +340,81 @@ TEST_F(VortexProgramsTest, AModuleTakesThePathItIsGiven) {
             "42\n");
   EXPECT_EQ(command("vortexc", "--module my:geo " + file + " " + file).exitCode,
             1);
+}
+
+// A module is saved in the folder given and nowhere else.
+TEST_F(VortexProgramsTest, AModuleIsNotSavedOutsideTheFolderGiven) {
+  const auto file    = add("geo.vql", "def pure inc($a: Int): Int := $a + 1;");
+  const auto outside = root_ / "outside";
+  const auto to      = " -o " + quoted(built()) + " ";
+  for (const auto &arguments :
+       {"--module lib:../outside" + to + quoted(file),
+        "--module 'lib:" + outside.string() + "'" + to + quoted(file),
+        "--module lib:. " + to + quoted(file),
+        "--module lib: " + to + quoted(file)}) {
+    const auto made = command("vortexc", arguments);
+    EXPECT_EQ(made.exitCode, 1) << arguments;
+    EXPECT_THAT(made.output, HasSubstr("inside a folder of modules"))
+        << arguments;
+  }
+  EXPECT_FALSE(fs::exists(outside));
+  EXPECT_FALSE(fs::exists(built()));
+}
+
+// The library predicates a Prolog module uses are a module that its compiler
+// adds, which no other language's program has.
+TEST_F(VortexProgramsTest, ASavedModuleBringsTheLibraryItsCompilerAdds) {
+  add("has.pl", "has(X, Y) :- memberchk(X, [1, 2, 3]), Y is X + 40.\n");
+  const auto made =
+      command("vortexc", fromLibrary() + " -o " + quoted(built()) + " lib:has");
+  EXPECT_EQ(made.exitCode, 0) << made.output;
+  const auto from = "--library " + quoted(built()) + " ";
+  EXPECT_EQ(command("vortex",
+                    from + quoted(script("ask.icn", "import \"lib:has\" (has)\n"
+                                                    "has(2, _)\n")))
+                .output,
+            "42\n");
+  EXPECT_EQ(
+      command("vortex",
+              from + quoted(script("ask.pl",
+                                   ":- import(\"lib:has\", [has]).\n"
+                                   "main :- has(2, Y), memberchk(Y, [42]),"
+                                   " writeln(Y).\n")))
+          .output,
+      "42\n");
+}
+
+TEST_F(VortexProgramsTest, ASavedModuleIsRefusedOverTwoSourcesOfOnePath) {
+  add("low.vql", "def pure inc($a: Int): Int := $a + 1;");
+  add("top.icn", "import \"lib:low\" (inc)\nprocedure up(n) inc(n) end\n");
+  EXPECT_EQ(
+      command("vortexc", fromLibrary() + " -o " + quoted(built()) + " lib:top")
+          .exitCode,
+      0);
+  const auto asks =
+      quoted(script("ask.vql", "import \"lib:top\" (up); return up(41)"));
+  const auto ask = [&] {
+    return command("vortex", "--library " + quoted(built()) + " " + asks)
+        .output;
+  };
+  EXPECT_EQ(ask(), "42\n");
+  script("low.vql", "def pure inc($a: Int): Int := $a + 1;");
+  script("low.pl", "inc(X, Y) :- Y is X + 1.\n");
+  const auto said =
+      command("vortex", "--library " + quoted(built()) + " --library " +
+                            quoted(root_ / "scripts") + " " + asks)
+          .output;
+  EXPECT_THAT(said, AllOf(HasSubstr("low.vql"), HasSubstr("low.pl")));
+}
+
+// A module that is one value is imported as that value, not as a function.
+TEST_F(VortexProgramsTest, VplcTakesAnImportedValue) {
+  add("four.vql", "def base() := 4;");
+  const auto asks =
+      quoted(add("ask.vpl", "import 'lib:four' (base)\nbase + 1\n"));
+  EXPECT_EQ(command("vortex", asks).output, "5\n");
+  const auto made = command("vplc", asks);
+  EXPECT_EQ(made.exitCode, 0) << made.output;
 }
 
 } // namespace
