@@ -91,13 +91,26 @@ using zigzag::vortex::mesh::ActorMessage;
 using zigzag::vortex::mesh::ActorPid;
 using zigzag::vortex::mesh::MeshActorRuntime;
 
+/// What standard input holds, or nothing when it cannot be read. It is read
+/// once, so that a run can look at the program before an engine takes it.
+const std::optional<std::string> &standardInput() {
+  static const auto held = []() -> std::optional<std::string> {
+    std::string text{std::istreambuf_iterator<char>(std::cin), {}};
+    if (std::cin.bad()) return std::nullopt;
+    return text;
+  }();
+  return held;
+}
+
 bool readSource(std::string_view path, std::string &source) {
   if (path == "-") {
-    source.assign(std::istreambuf_iterator<char>(std::cin), {});
-    if (std::cin.bad()) {
+    const auto &text = standardInput();
+    if (!text) {
       std::cerr << "vagent: cannot read standard input\n";
       return false;
     }
+    source = *text;
+    xanadu::dropInterpreterLine(source);
     return true;
   }
   std::ifstream input{std::string(path)};
@@ -110,13 +123,17 @@ bool readSource(std::string_view path, std::string &source) {
     std::cerr << path << ": cannot read source file\n";
     return false;
   }
+  xanadu::dropInterpreterLine(source);
   return true;
 }
 
-/// Builds the modules @p source imports, or says why one cannot be.
+/// Builds the modules @p source, read from @p path, imports, or says why one
+/// cannot be.
 bool provideModules(const xanadu::ProgramModules &modules,
                     std::string_view path, const std::string &source) {
-  const auto provided = modules.provide(xanadu::ModuleLanguage::Vagent, source);
+  const auto provided =
+      modules.provide(xanadu::ModuleLanguage::Vagent, source,
+                      std::filesystem::path(path).parent_path());
   if (!provided) std::cerr << path << ": " << provided.error() << '\n';
   return provided.has_value();
 }
@@ -231,11 +248,7 @@ constexpr int exitError = 1;
 constexpr int exitUsage = 2;
 
 std::optional<std::string> readFile(const std::string &path) {
-  if (path == "-") {
-    std::string text{std::istreambuf_iterator<char>(std::cin), {}};
-    if (std::cin.bad()) return std::nullopt;
-    return text;
-  }
+  if (path == "-") return standardInput();
   std::ifstream in(path, std::ios::binary);
   if (!in) {
     return std::nullopt;
@@ -1111,20 +1124,32 @@ int runPackageInspect(int argc, char **argv) {
   return exitOk;
 }
 
+/// Whether the agent in @p path imports a module that has a file of its own.
+bool importsModules(const std::string &path) {
+  auto source = readFile(path);
+  if (source) xanadu::dropInterpreterLine(*source);
+  return source &&
+         std::ranges::any_of(
+             xanadu::importsOf(xanadu::ModuleLanguage::Vagent, *source),
+             [](const std::string &import) {
+               return !import.starts_with("std:");
+             });
+}
+
 int runRun(const argparse::ArgumentParser &command,
            const xanadu::EngineLimits &limits,
            const std::vector<std::string> &scriptArgs,
            const xanadu::ModuleOptions &moduleOptions) {
   const auto path = command.get<std::string>("file");
-  // Only the lineage runner loads the modules that these options name.
-  const bool usesModules = !moduleOptions.files.empty() ||
-                           !moduleOptions.libraries.empty() ||
-                           !moduleOptions.grants.empty();
-  const auto engine = command.present<std::string>("--engine")
-                          .value_or(usesModules ? "lineage" : "runtime");
-  if (usesModules && engine != "lineage") {
-    std::cerr << "vagent: --with, --library and --grant need "
-                 "--engine=lineage\n";
+  // Only the lineage runner loads modules.
+  const bool givesModules =
+      !moduleOptions.libraries.empty() || !moduleOptions.grants.empty();
+  const auto engine =
+      command.present<std::string>("--engine")
+          .value_or(givesModules || importsModules(path) ? "lineage"
+                                                         : "runtime");
+  if (givesModules && engine != "lineage") {
+    std::cerr << "vagent: --library and --grant need --engine=lineage\n";
     return exitUsage;
   }
   if (engine == "lineage") {
@@ -1265,11 +1290,12 @@ int runRun(const argparse::ArgumentParser &command,
     }
     program = std::make_shared<CompiledProgram>(std::move(*compiled));
   } else {
-    const auto text = readFile(path);
+    auto text = readFile(path);
     if (!text) {
       std::cerr << "vagent: cannot read " << path << '\n';
       return exitUsage;
     }
+    xanadu::dropInterpreterLine(*text);
     auto compiled = CompiledProgram::fromSource(*text, path);
     if (!compiled) {
       std::cerr << compiled.error() << '\n';
@@ -1377,11 +1403,12 @@ int runTui(const argparse::ArgumentParser &command) {
   hostOptions.manualClock = true;
 
   if (!path.empty()) {
-    const auto text = readFile(path);
+    auto text = readFile(path);
     if (!text) {
       std::cerr << "vagent: cannot read " << path << '\n';
       return exitUsage;
     }
+    xanadu::dropInterpreterLine(*text);
     auto compiled = CompiledProgram::fromSource(*text, path);
     if (!compiled) {
       std::cerr << compiled.error() << '\n';
@@ -1939,12 +1966,11 @@ int main(int argc, char **argv) {
       "--engine=runtime and supports --engine=lineage for the single-node "
       "lineage/metaprogramming runner. Global limit options are --settings, "
       "--no-settings, repeatable --limit KEY=VALUE, and --show-limits. "
-      "Module options, for check and the lineage runner: --with PATH=FILE "
-      "(repeatable), such as lib:geo=geo.vql, lets a program import the "
-      "module at PATH from a source file in any of the languages; --library "
-      "DIR (repeatable) finds lib:geo as geo with a language's extension in "
-      "DIR; --grant PATH=SERVICE (repeatable) grants a module a service it "
-      "asks for. vagent mesh ... runs the mesh commands.");
+      "An import of lib:geo, by check and the lineage runner, finds geo with "
+      "the extension of any of the languages beside the program, in each "
+      "--library DIR (repeatable) and in each folder of VORTEX_PATH; --grant "
+      "PATH=SERVICE (repeatable) grants a module a service it asks for. "
+      "vagent mesh ... runs the mesh commands.");
 
   argparse::ArgumentParser checkCommand("check-runtime");
   checkCommand.add_description(
@@ -1965,7 +1991,8 @@ int main(int argc, char **argv) {
   runCommand.add_argument("file").help("vagent source file");
   runCommand.add_argument("--engine")
       .help("execution engine: runtime (default) or lineage, which is the "
-            "default with --with, --library or --grant");
+            "default for an agent that imports a module and with --library or "
+            "--grant");
   runCommand.add_argument("--agent")
       .help("agent type to start")
       .default_value(std::string{});

@@ -10,11 +10,11 @@ The design document defines the exact contract; this guide teaches how to use it
 distinctions matter.
 
 The unified `vagent` command provides both `check` and `check-runtime`; `run` defaults to the actor
-runtime and accepts `--engine=lineage` for the single-node lineage runner, the default when
-`--with`, `--library` or `--grant` names modules. `vagent check` uses the bounded frontend, so
-successful checking there does not establish runtime compatibility. Examples in this guide retain
-their stated validation level. See the [implementation progress](../design/vagent-implementation.md)
-for this integration boundary.
+runtime and accepts `--engine=lineage` for the single-node lineage runner, the default for an agent
+that imports a module and with `--library` or `--grant`. `vagent check` uses the bounded frontend,
+so successful checking there does not establish runtime compatibility. Examples in this guide
+retain their stated validation level. See the [implementation
+progress](../design/vagent-implementation.md) for this integration boundary.
 
 ## Contents
 
@@ -1680,13 +1680,14 @@ capacities and goals. A capacity method can be qualified when used capacities ha
 name. Native skill bindings use qualified names too, so host and source must agree on the artifact's
 module identity.
 
-`vagent check` and `vagent run` find the source of an imported module by `--with PATH=FILE` or
-`--library DIR`, both repeatable: `--with lib:geo=geo.vql` names one file, and `--library modules`
-finds `lib:geo` as `modules/geo` with the extension of whichever of the six Vortex languages it is
-written in. An agent calls such a module's exports by name, wherever they are written, and a module
-written in VAgent has to open with the `module` line that its importers use. What such an export
-writes is printed once the turn that called it has finished, and a turn that fails prints nothing.
-An export that reads input fails the turn, since an agent is told things by events.
+`vagent check` and `vagent run` find the source of an imported module, `lib:geo`, as the file `geo`
+with the extension of whichever of the six Vortex languages it is written in. They look beside the
+agent's own file first, then in each `--library DIR` (repeatable) in order, then in each folder of
+the environment variable `VORTEX_PATH`. `vortex agent.vagent` runs the same way. An agent calls such
+a module's exports by name, wherever they are written, and a module written in VAgent has to open
+with the `module` line that its importers use. What such an export writes is printed once the turn
+that called it has finished, and a turn that fails prints nothing. An export that reads input fails
+the turn, since an agent is told things by events.
 
 An import may be renamed and typed: `import lib:geo (add as plus "Int Int -> Int")`. Without a
 signature of its own it takes the one its module publishes, and otherwise every argument and the
@@ -3057,8 +3058,9 @@ management, and the TUI; examples below distinguish syntax checking from runtime
 
 `vagent run` refuses a program with a part that has no compiled form, and names its line and column;
 so does a mesh job, and so does an import of a `def` that has none. A turn that fails says why, and
-a handler or plan body that fails is reported as undone. An import of another file needs `--with` or
-`--library` to say where it is, and gives callable exports, not declarations.
+a handler or plan body that fails is reported as undone. An import of a file that is not beside the
+agent needs `--library` or `VORTEX_PATH` to say where it is, and an import gives callable exports,
+not declarations.
 
 ### Command line reference
 

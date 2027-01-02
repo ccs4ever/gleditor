@@ -29,6 +29,7 @@ description: >-
 - `apps/common/ui/` — shared xanalogical UI (`hypertime_graph.cpp`, `quotation_builder_overlay.cpp`,
   `store_object_manager.cpp`, link-panel and page-break presentations).
 - `apps/xuzz/` — the program: `main.cpp`, `xuzz_app.cpp`, `cli.cpp`, and `view_coordinator.cpp`.
+- `apps/vortex`, `vortexc` — the runner and the module compiler of every Vortex language.
 - `apps/vquery`, `vqueryc`, `vpl`, `vplc`, `vprolog`, `vlace`, `vlacec`, `vicon`, `viconc`, `vagent`
   — query and language front ends over the shared engine.
 - There is no `assets/zigzag/` any more: the YAML slice format is deleted and every slice is a
